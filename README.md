@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cyyier/pa/main/site/Pa.png" alt="Pa logo" width="72" />
+  <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/Pa.png" alt="Pa logo" width="72" />
 </p>
 
 <h1 align="center">Pa</h1>
@@ -9,7 +9,7 @@
   <a href="https://palang.dev">Website</a> ·
   <a href="https://palang.dev/quickstart">Quickstart</a> ·
   <a href="https://palang.dev/architecture">Architecture</a> ·
-  <a href="https://github.com/cyyier/pa/blob/main/CHANGELOG.md">Changelog</a>
+  <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
 ---
@@ -90,7 +90,7 @@ pa/
 ## Building from Source & Testing
 
 ```bash
-git clone https://github.com/cyyier/pa.git && cd pa
+git clone https://github.com/palang-dev/pa.git && cd pa
 uv venv --python 3.12 .venv        # or any CPython 3.10–3.14 with Python.h + shared libpython
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -110,7 +110,7 @@ pytest -q                          # run full compiler, runtime, LSP, doctor, an
 - **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), `.paw` zero-copy CPython bridge with two-way customs, `--shared` guarded C-ABI libraries, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 
 **Planned:**
-- Growing the [`libpa`](https://github.com/cyyier/libpa) ecosystem (`levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`) for pre-compiled Python acceleration wheels and pure `.pa` libraries.
+- Growing the [`libpa`](https://github.com/palang-dev/libpa) ecosystem (`levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`) for pre-compiled Python acceleration wheels and pure `.pa` libraries.
 - *(Low priority)* Nested `Vec` fields inside `@struct` with recursive RAII destructors (Pa recommends flat SoA arrays or CSR `Vec[Vec[T]]`).
 
 **Non-goals (won't do):**
@@ -120,4 +120,4 @@ pytest -q                          # run full compiler, runtime, LSP, doctor, an
 
 ## License
 
-MIT — see [LICENSE](https://github.com/cyyier/pa/blob/main/LICENSE). Release process: [RELEASING.md](https://github.com/cyyier/pa/blob/main/RELEASING.md).
+MIT — see [LICENSE](https://github.com/palang-dev/pa/blob/main/LICENSE). Release process: [RELEASING.md](https://github.com/palang-dev/pa/blob/main/RELEASING.md).

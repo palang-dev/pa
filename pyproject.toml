@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "cyyier" }]
+authors = [{ name = "Pa Authors" }]
 keywords = ["compiler", "llvm", "python", "systems-programming", "ffi", "language"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -38,9 +38,9 @@ release = ["build", "twine"]
 
 [project.urls]
 Homepage = "https://palang.dev"
-Repository = "https://github.com/cyyier/pa"
-Issues = "https://github.com/cyyier/pa/issues"
-Changelog = "https://github.com/cyyier/pa/blob/main/CHANGELOG.md"
+Repository = "https://github.com/palang-dev/pa"
+Issues = "https://github.com/palang-dev/pa/issues"
+Changelog = "https://github.com/palang-dev/pa/blob/main/CHANGELOG.md"
 
 [project.scripts]
 pac = "pa_lang.cli:main"

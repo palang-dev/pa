@@ -21,9 +21,9 @@ One version number, kept in sync by `tests/test_release.py`:
    ```
 5. Commit, tag and push: `git tag -a vX.Y.Z -m "Pa X.Y.Z" && git push origin main vX.Y.Z`.
    The `release` workflow then builds everything, attaches the wheel/sdist/`.vsix` to a GitHub release and
-   publishes to PyPI through trusted publishing (configure the project once on pypi.org: owner `cyyier`, repo `pa`,
+   publishes to PyPI through trusted publishing (configure the project once on pypi.org: owner `palang-dev`, repo `pa`,
    workflow `release.yml`, environment `pypi`).
-6. VS Code Marketplace / Open VSX (manual, needs a publisher account named `cyyier` and a PAT):
+6. VS Code Marketplace / Open VSX (manual, needs a publisher account named `palang-dev` and a PAT):
    `npx @vscode/vsce publish` / `npx ovsx publish`.
 
 ## Support matrix

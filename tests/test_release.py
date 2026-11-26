@@ -41,10 +41,10 @@ def test_pac_version_flag():
 def test_project_metadata_is_complete():
     p = project()
     assert p["name"] == "pa-compiler" and p["license"] == "MIT" and p["license-files"] == ["LICENSE"]
-    assert p["authors"] == [{"name": "cyyier"}] and p["readme"] == "README.md"
+    assert p["authors"] == [{"name": "Pa Authors"}] and p["readme"] == "README.md"
     assert p["urls"]["Homepage"] == "https://palang.dev"
-    assert p["urls"]["Repository"] == "https://github.com/cyyier/pa"
-    assert p["urls"]["Issues"] == "https://github.com/cyyier/pa/issues"
+    assert p["urls"]["Repository"] == "https://github.com/palang-dev/pa"
+    assert p["urls"]["Issues"] == "https://github.com/palang-dev/pa/issues"
     for os_cls in ("Operating System :: POSIX :: Linux",
                    "Operating System :: MacOS",
                    "Operating System :: Microsoft :: Windows"):
@@ -56,16 +56,16 @@ def test_project_metadata_is_complete():
 
 def test_license_file_is_mit_with_the_author():
     text = read("LICENSE")
-    assert text.startswith("MIT License") and "Copyright (c) 2026 cyyier" in text
+    assert text.startswith("MIT License") and "Copyright (c) 2026 Pa Authors" in text
     assert read("vscode-pa", "LICENSE") == text
 
 
 def test_vscode_extension_metadata_points_at_the_real_project():
     pj = json.loads(read("vscode-pa", "package.json"))
-    assert pj["license"] == "MIT" and pj["publisher"] == "cyyier"
+    assert pj["license"] == "MIT" and pj["publisher"] == "palang-dev"
     assert pj["homepage"] == "https://palang.dev"
-    assert pj["repository"]["url"] == "https://github.com/cyyier/pa.git"
-    assert pj["bugs"]["url"] == "https://github.com/cyyier/pa/issues"
+    assert pj["repository"]["url"] == "https://github.com/palang-dev/pa.git"
+    assert pj["bugs"]["url"] == "https://github.com/palang-dev/pa/issues"
     assert "example.invalid" not in json.dumps(pj)
 
 

@@ -3,12 +3,12 @@
   "displayName": "Pa Language",
   "description": "Pa (.pa / .paw): syntax, inferred-type inlay hints, memory-audit hover and diagnostics via `pac lsp`",
   "version": "0.1.1",
-  "publisher": "cyyier",
+  "publisher": "palang-dev",
   "license": "MIT",
   "icon": "icons/pa.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/cyyier/pa.git",
+    "url": "https://github.com/palang-dev/pa.git",
     "directory": "vscode-pa"
   },
   "engines": {
@@ -184,11 +184,11 @@
     "@vscode/vsce": "^3.0.0"
   },
   "author": {
-    "name": "cyyier"
+    "name": "Pa Authors"
   },
   "homepage": "https://palang.dev",
   "bugs": {
-    "url": "https://github.com/cyyier/pa/issues"
+    "url": "https://github.com/palang-dev/pa/issues"
   },
   "keywords": [
     "pa",
