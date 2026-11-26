@@ -157,7 +157,7 @@ def main(argv=None) -> int:
     l.set_defaults(fn=cmd_lsp)
     sk = sub.add_parser("skill", help="print or install Pa's AI agent SKILL.md files")
     sk.add_argument("name", nargs="?", default="all",
-                    help="skill name: pa-coder | py-to-pa | cpp-to-pa | all (default: all)")
+                    help="skill name: pa-coder | pa-py | py-to-pa | cpp-to-pa | all (default: all)")
     sk.add_argument("--list", action="store_true", help="list bundled skills")
     sk.add_argument("-o", "--output", help="write SKILL.md content to a file instead of stdout")
     sk.add_argument("--install", metavar="TARGET",

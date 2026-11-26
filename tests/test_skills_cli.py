@@ -80,12 +80,12 @@ def test_skill_install_idempotent_preserves_custom_and_supports_copilot(tmp_path
     # 1st install -> installed
     assert pac_main(["skill", "--install", "claude"]) == 0
     out1 = capsys.readouterr().out
-    assert out1.count("installed") == 3
+    assert out1.count("installed") == len(SKILL_ORDER)
 
     # 2nd install -> up-to-date, custom skill untouched
     assert pac_main(["skill", "--install", "claude"]) == 0
     out2 = capsys.readouterr().out
-    assert out2.count("up-to-date") == 3
+    assert out2.count("up-to-date") == len(SKILL_ORDER)
     assert custom_skill.read_text(encoding="utf-8") == "# user custom skill\n"
 
     # Simulate stale managed skill -> updated
@@ -94,7 +94,7 @@ def test_skill_install_idempotent_preserves_custom_and_supports_copilot(tmp_path
     assert pac_main(["skill", "--install", "claude"]) == 0
     out3 = capsys.readouterr().out
     assert "updated" in out3
-    assert out3.count("up-to-date") == 2
+    assert out3.count("up-to-date") == len(SKILL_ORDER) - 1
     assert "# pa-coder" in managed.read_text(encoding="utf-8")
     assert custom_skill.read_text(encoding="utf-8") == "# user custom skill\n"
 

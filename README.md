@@ -47,9 +47,15 @@ pac run hello.pa               # dev mode (bounds checks, auto-cleanup)
 pac run --mode prod hello.pa   # prod mode (LLVM -O2)
 ```
 
-### 2. Zero-Copy Python Extension (`pac build --shared`)
+### 2. Zero-Copy Python Acceleration (`from pa_lang import pa` & `pac build --shared`)
 
-Compile `@export` functions into a self-contained `.so` / `.pyd` module (zero `ctypes`, zero extra Windows DLLs) and `import` directly from Python:
+For stateless single-expression hot loops directly inside Python, use the fast lane (`from pa_lang import pa`, which compiles non-capturing `lambda` expressions into cached `.so`/`.pyd` kernels); for complex stateful/early-exit loops, compile `@export` `.pa` functions with `--shared`:
+
+```python
+from pa_lang import pa
+
+out = pa.map(lambda x: (x - 128.0) * 0.5, buf)   # auto-compiles & caches .so/.pyd
+```
 
 ```bash
 pac build --shared --mode prod kernel.pa -o pa_kernel.so   # or pa_kernel.pyd on Windows
@@ -70,8 +76,9 @@ pa/
 │   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core & embedded CPython zero-copy .paw bridge
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, doctor, bundle, skill
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
+│   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + cache)
 │   └── skills/                            # Bundled SKILL.md assets shipped inside the wheel
-├── skills/                                # Source AI skills (pa-coder, py-to-pa, cpp-to-pa)
+├── skills/                                # Source AI skills (pa-coder, pa-py, py-to-pa, cpp-to-pa)
 ├── vscode-pa/                             # VS Code extension (TextMate grammar, LSP client, grammar tests)
 ├── examples/                              # pipeline_demo, hashlib_pa (Python port), raytracer (C++ port)
 ├── site/                                  # palang.dev static site (index, quickstart, architecture)

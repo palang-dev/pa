@@ -5,6 +5,8 @@ description: Refactor an existing Python repository to Pa for speed, using a thr
 
 # py-to-pa
 
+> **Scope — Whole-Module Porting**: Use `py-to-pa` when converting an entire Python module or repository to Pa (`--shared` `.so`/`.pyd` or standalone `.pa` + `.paw`). For accelerating isolated hot loops in place inside an existing `.py` script, use the lighter **`pa-py`** skill (`libpa` → `pa.map` → `loop-template/`) first.
+
 ## Output Rule (Mandatory for Python Acceleration)
 - **`--shared` (`.so` / `.pyd`) is the ONLY default build target** when accelerating Python code: mark hot kernels with `@export` and compile via `pac build --shared --mode prod <mod>.pa -o <mod>.so` (or `<mod>.pyd` on Windows — self-contained with zero extra DLLs), then `import <mod>` directly in Python with zero `ctypes`.
 - **Never** generate standalone `.exe` / executable binaries for Python acceleration tasks (only use `pac run` / `pac build -o <bin>` if the user explicitly asks to rewrite the entire app as a standalone CLI).

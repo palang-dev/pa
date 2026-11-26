@@ -271,10 +271,10 @@
             <div class="p-5">
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-accent font-semibold">STEP 02 · INSTALL BUILT-IN AGENT SKILLS</span>
-                <span class="font-mono text-[11px] text-[#5EEAD4]">3 skills bundled</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4]">4 skills bundled</span>
               </div>
               <p class="text-xs leading-relaxed text-ink-secondary mb-4">
-                Install all three bundled <code class="font-mono text-ink-primary">SKILL.md</code> guides in one command.
+                Install all four bundled <code class="font-mono text-ink-primary">SKILL.md</code> guides in one command.
                 Supported targets: <code class="font-mono text-ink-primary">claude</code>, <code class="font-mono text-ink-primary">cursor</code>,
                 <code class="font-mono text-ink-primary">codex</code>, <code class="font-mono text-ink-primary">copilot</code>,
                 <code class="font-mono text-ink-primary">github</code>, <code class="font-mono text-ink-primary">antigravity</code>, or any custom directory.
@@ -293,18 +293,22 @@
                 </div>
                 <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pac skill --install claude</span>            <span class="tok-cm"># project-local (.claude/skills/)</span>
 <span class="tok-op">$</span> <span class="tok-id">pac skill --install cursor --global</span>   <span class="tok-cm"># user-global (~/.cursor/skills/)</span>
-<span class="tok-op">$</span> <span class="tok-id">pac skill --list</span>                      <span class="tok-cm"># pa-coder · py-to-pa · cpp-to-pa</span></code></pre>
+<span class="tok-op">$</span> <span class="tok-id">pac skill --list</span>                      <span class="tok-cm"># pa-coder · pa-py · py-to-pa · cpp-to-pa</span></code></pre>
               </div>
 
               <!-- Real Bundled Skill Pills -->
-              <div class="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono text-[11px]">
+              <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono text-[11px]">
                 <div class="bg-canvas border hairline rounded px-3 py-2">
                   <div class="text-accent font-semibold">pa-coder</div>
                   <div class="text-ink-muted mt-0.5 font-sans text-[11px]">0-to-1 Pa projects &amp; <code class="font-mono text-ink-secondary">.paw</code></div>
                 </div>
                 <div class="bg-canvas border hairline rounded px-3 py-2">
+                  <div class="text-[#5EEAD4] font-semibold">pa-py</div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">In-place Python fast lane (<code class="font-mono text-ink-secondary">from pa_lang import pa</code>) &amp; <code class="font-mono text-ink-secondary">loop-template/</code></div>
+                </div>
+                <div class="bg-canvas border hairline rounded px-3 py-2">
                   <div class="text-[#5EEAD4] font-semibold">py-to-pa</div>
-                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">Port Python hot loops to <code class="font-mono text-ink-secondary">.so</code></div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">Port full Python modules to <code class="font-mono text-ink-secondary">.so</code></div>
                 </div>
                 <div class="bg-canvas border hairline rounded px-3 py-2">
                   <div class="text-ink-primary font-semibold">cpp-to-pa</div>
@@ -313,7 +317,7 @@
               </div>
             </div>
             <div class="px-5 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
-              Omit the skill name to install all three, or pass one explicitly (e.g. <span class="text-ink-secondary">pac skill py-to-pa --install codex</span>).
+              Omit the skill name to install all four, or pass one explicitly (e.g. <span class="text-ink-secondary">pac skill pa-py --install codex</span>).
             </div>
           </div>
 

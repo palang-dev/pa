@@ -46,7 +46,7 @@ Changelog = "https://github.com/cyyier/pa/blob/main/CHANGELOG.md"
 pac = "pa_lang.cli:main"
 
 [tool.setuptools]
-packages = ["pa_lang"]
+packages = ["pa_lang", "pa_lang.pa"]
 
 [tool.setuptools.dynamic]
 version = { attr = "pa_lang.__version__" }

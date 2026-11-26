@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-SKILL_ORDER = ("pa-coder", "py-to-pa", "cpp-to-pa")
+SKILL_ORDER = ("pa-coder", "pa-py", "py-to-pa", "cpp-to-pa")
 
 AGENT_TARGETS = {
     "claude": (".claude/skills", "~/.claude/skills"),

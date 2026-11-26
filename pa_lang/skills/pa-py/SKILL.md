@@ -1,0 +1,47 @@
+---
+name: pa-py
+description: Python-First in-place acceleration for existing .py scripts without rewriting the project. Follows a 4-tier ladder: prebuilt libpa wheels -> from pa_lang import pa fast lane (pa.map/filter/reduce with non-capturing lambda) -> loop-template/ custom .so/.pyd -> full module migration with py-to-pa.
+---
+
+# pa-py
+
+> **Scope — Python-First (`.py` host)**: Use `pa-py` when the user wants to keep their existing Python codebase and accelerate slow `for` loops or numeric kernels in place. For 0-to-1 `.pa`-led projects, use `pa-coder`.
+
+## 4-Tier Acceleration Ladder (lightest to heaviest)
+
+Choose the lightest tier that cleanly covers the hot loop:
+
+### Tier 1 (Prefer First): Prebuilt `libpa` Wheels (`<name>-pa`)
+- If an existing `libpa` package covers the algorithm (e.g., `levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`), install and import it directly — zero compiler setup needed:
+  ```python
+  import levenshtein_pa
+  dists = levenshtein_pa.levenshtein_batch(query, candidates)
+  ```
+
+### Tier 2 (Default Fast Lane): `from pa_lang import pa` (`pa.map` / `pa.filter` / `pa.reduce`)
+- For **stateless, single-expression element-wise** transforms, predicates, or reductions over contiguous buffers (`np.ndarray`, `array.array`, `bytes`, `memoryview`):
+  ```python
+  from pa_lang import pa
+  out = pa.map(lambda x: (x - 128.0) * 0.5, buf)          # compiles & caches .so/.pyd on first call
+  hits = pa.filter(lambda x: x > 0.0, buf)
+  total = pa.reduce(lambda acc, x: acc + x * x, buf, 0.0)
+  ```
+- **Guardrails**:
+  - `lambda` **must be non-capturing** (only parameters, finite int/float/bool constants, module-level scalar constants, scalar casts, `abs`/`min`/`max`, and `math.*`). Closures, comprehensions, subscripts, or external objects raise `PaLambdaError`.
+  - Input must be C-contiguous (`np.ascontiguousarray(arr)` if sliced, or `array.array` instead of a Python `list`), or `PaBoundaryError` is raised.
+  - Use `mode="dev"` during testing to trap `NaN`/`Inf` at the boundary; default `mode="prod"` runs unboxed at full LLVM `-O2` speed and caches under `~/.cache/pa/` (override with `PA_CACHE_DIR`).
+  - Note: pure `.pa` source files still forbid `lambda` (`PA_E003`); `pa` translates the single expression into a standard `.pa` loop behind the scenes.
+
+### Tier 3 (Complex Batch Loops): `loop-template/` Custom `.so` / `.pyd`
+- Escalate to `loop-template/` whenever the loop involves **any** of:
+  - multi-variable state machines, prefix/window/cross-element indexing, or multiple correlated arrays;
+  - early-exit / pruning (`break` / `continue` across candidates) or `@struct` records;
+  - `PaLambdaError` (closure capture, multi-statement logic, or > 6 branches).
+- Clone/copy the package's `loop-template/custom_batch.pa`, edit **only** the `# === BEGIN USER LOOP BODY ===` section (zero-copy `span[...]` In/Out buffers are already wired), and compile a direct-import native module:
+  ```bash
+  pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so   # .pyd on Windows
+  ```
+- **Never** emit a standalone `.exe` / executable for Python acceleration — always use `--shared`.
+
+### Tier 4 (Whole-Module Port): Switch to `py-to-pa`
+- If you are refactoring an entire Python module, pipeline, or service to `.pa` (not just isolated hot loops), switch to the **`py-to-pa`** skill.
