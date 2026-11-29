@@ -1,26 +1,27 @@
 # Pa Quickstart
 
-Go from zero to a native LLVM-compiled binary with a zero-copy Python `.paw` bridge in five minutes.
+Go from zero to native LLVM execution (`pac run`), in-place Python acceleration (`from pa_lang import pa`, `libpa`, and `--shared`), and zero-copy `.paw` bridges in five minutes.
 
-> **Platform:** Linux x86-64, CPython 3.11–3.13 (headers + shared `libpython`), `gcc`.
-> Full specification: [ARCHITECTURE.md](ARCHITECTURE.md).
+> **Platform:** Linux x86-64, macOS (arm64 / x86-64), or Windows x64; CPython 3.10–3.14 (headers + shared `libpython`); `gcc`, `clang`, or MSVC `cl`.
+> Full specification: <https://palang.dev/architecture>.
 
 ---
 
 ## 1. Install & Verify
 
-Install `pa-compiler` (which provides the `pac` CLI) and verify your local toolchain:
+Install `pa-compiler` (which provides the `pac` CLI and `from pa_lang import pa`), verify your local toolchain, and optionally install the bundled AI coding skills:
 
 ```bash
 pip install pa-compiler
 pac doctor
+pac skill --install claude     # also: cursor, codex, copilot, antigravity
 ```
 
-`pac doctor` checks `gcc`, `llvmlite`, `Python.h`, and a shared `libpython3.X.so`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
+`pac doctor` checks `gcc`/`clang`/`cl`, `llvmlite`, `Python.h`, and shared `libpython`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
 
 ---
 
-## 2. Your First Native Binary
+## 2. Instant Native Execution (`pac run`)
 
 Create `hello.pa`. Every `.pa` file is 100% valid Python syntax (`ast.parse` compatible). Function bodies carry no type annotations—only declare return types (`-> T`):
 
@@ -39,11 +40,13 @@ def main() -> int:
     return 0
 ```
 
-Check, compile to native machine code (`LLVM -O2`), and run:
+Run directly in one step (compiles in a temp dir with zero leftover binary artifacts) or build a distributable binary:
 
 ```bash
-pac check hello.pa
-pac build hello.pa -o hello && ./hello
+pac run hello.pa               # dev mode: bounds checks, auto-cleanup
+pac run --mode prod hello.pa   # prod mode: LLVM -O2 (~1.7 MB peak RSS)
+# Or emit a standalone binary explicitly:
+pac build --mode prod hello.pa -o hello && ./hello
 ```
 
 Output:
@@ -52,7 +55,35 @@ Output:
 30.0
 ```
 
-Because `hello.pa` imports no `.paw` modules, `./hello` is a pure native ELF executable and links **zero** `libpython`.
+Because `hello.pa` imports no `.paw` modules, it compiles to pure native machine code and links **zero** `libpython`.
+
+---
+
+## 2.5 In-Place Python Acceleration (`libpa` & `from pa_lang import pa`)
+
+Accelerate existing Python scripts without rewriting your project by climbing the 4-tier **`pa-py`** ladder:
+
+1. **Tier 1 — Prebuilt [`libpa`](https://github.com/palang-dev/libpa) wheels** (no compiler needed):
+   ```bash
+   pip install levenshtein-pa
+   ```
+   ```python
+   import levenshtein_pa
+   dists = levenshtein_pa.levenshtein_batch("kitten", ["sitting", "mitten", "kitchen"])
+   ```
+2. **Tier 2 — Python Fast Lane (`from pa_lang import pa`)**: compile stateless single-expression non-capturing `lambda` loops over C-contiguous buffers (`np.ndarray`, `array.array`, `bytes`, `memoryview`) into private `0700`-cached `.so`/`.pyd` kernels:
+   ```python
+   import array
+   from pa_lang import pa
+
+   buf = array.array("d", [100.0, 128.0, 160.0, 200.0])
+   out = pa.map(lambda x: (x - 128.0) * 0.5, buf)
+   hits = pa.filter(lambda x: x > 0.0, out)
+   total = pa.reduce(lambda acc, x: acc + x * x, hits, 0.0)
+   ```
+   > **Guardrails:** `lambda` must be non-capturing (no closures/comprehensions/subscripts — raises `PaLambdaError`); inputs must be C-contiguous (`PaBoundaryError`); pass `mode="dev"` to trap `NaN`/`Inf` at the boundary. Pure `.pa` files still forbid `lambda` (`PA_E003`).
+3. **Tier 3 — Custom batch loops (`loop-template/`)**: for stateful, multi-array, or early-exit loops, edit the marked loop body in a `libpa` package's `loop-template/custom_batch.pa` and build with `pac build --shared --mode prod`.
+4. **Tier 4 — Whole-module `@export` port**: compile custom `.pa` modules via `pac build --shared` (see Section 6).
 
 ---
 
@@ -131,9 +162,9 @@ How the boundary works:
 
 ---
 
-## 5. Dev vs. Prod Modes & AI Diagnostics
+## 5. Dev vs. Prod Modes, Security Hardening & AI Diagnostics
 
-Use `--mode dev` (default) while developing and testing, then build `--mode prod` to ship:
+Use `--mode dev` (default) while developing and testing, then build `--mode prod` (or `--mode prod --bounds-check` for untrusted inputs) to ship:
 
 ```bash
 # Machine-readable JSON repair tickets for AI coding agents
@@ -142,17 +173,24 @@ pac check --ai-diagnostic .
 # Development build: bounds checks, deep .paw lint, full boundary customs
 pac build main.pa --mode dev -o app_dev
 
-# Production build: C-like indexing speed, lean boundary checks
+# Production build: C-like indexing speed, lean boundary checks, redacted fault snapshots
 pac build main.pa --mode prod -o app
+
+# Safe production build: LLVM -O2 + runtime index bounds checks for untrusted inputs
+pac build main.pa --mode prod --bounds-check -o app_safe
 ```
 
-If a `.paw` function violates its contract at run time (e.g., returns `None` or `NaN` where `float` was declared), the binary exits with code `70` and writes `pa_boundary_fault.json` containing the exact `in_payload_snapshot` for deterministic replay.
+Key safety guarantees enforced by the compiler and runtime:
+- **Checked memory primitives:** `span()` and overlap-safe `copy()` are bounds-checked in both `dev` and `prod`; heap `Vec`/`String` allocations guard `count * elem_size` overflow and OOM `NULL`; bit shifts guard out-of-range counts.
+- **No raw pointers or dangling spans:** `alloc()`/`free()` are disabled by default (`PA_E006`, opt-in via `--allow-unsafe`); mutating a `Vec` while a `span` borrowing it is live fails statically (`PA_E041`).
+- **Sensitive data & `.paw` hygiene:** use `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte equality) for secrets—never hand-write custom crypto in `.pa`/`.paw`. `.paw` modules are statically audited against `eval`/`exec`/`os.system`/`pickle`/`subprocess(..., shell=True)`/unsafe `yaml.load` (`PA_E091`).
+- **Fault snapshots:** boundary violations exit standalone binaries with code `70` and write `pa_boundary_fault.json`. In `dev` mode this includes a full `in_payload_snapshot` for replay; in `prod` mode raw values are redacted by default (`snapshot_redacted: true`) so sensitive inputs do not leak to disk (set `PA_FAULT_SNAPSHOT=1` to opt in).
 
 ---
 
-## 6. Shipping & Relocatable Binaries
+## 6. Shipping & Direct-Import Python Modules
 
-A default `pac build` bakes your machine's CPython paths as fallbacks. To deploy a `.paw`-using binary to another Linux machine:
+A default `pac build` bakes your machine's CPython paths as fallbacks. To deploy a `.paw`-using binary to another machine:
 
 ```bash
 pac build main.pa --mode prod --relocatable -o app
@@ -162,21 +200,23 @@ pac bundle ./app --with-stdlib           # copy libpython + trimmed stdlib next 
 
 Provide third-party packages (such as `numpy`) at run time via `PA_PYPATH` or an active `VIRTUAL_ENV`.
 
-### Embedding Pa in FastAPI / Python Apps
+### Embedding Pa in FastAPI / Python Apps (`--shared` & `--abi3`)
 
-Export functions with `@export` and compile a guarded shared library:
+Export functions with `@export` and compile a self-contained direct-import extension module (add `--abi3` for forward-compatible `cp311-abi3` wheels across Python 3.11+):
 
 ```bash
-pac build lib.pa --shared -o lib.so
+pac build lib.pa --shared --mode prod -o lib.so          # or lib.pyd on Windows
+pac build lib.pa --shared --abi3 --mode prod -o lib.so   # Python 3.11+ Limited API
 ```
 
-Faults inside `@export` functions are caught by a `setjmp` guard and stored in thread-local storage (`pa_error_code()`, `pa_error_message()`, `pa_error_json()`) instead of terminating the host process. See [examples/web_shell/](examples/web_shell/).
+The generated CPython wrapper enforces `PyBUF_WRITABLE` on mutated `span[T]` params, strict `dtype`/`itemsize`/endianness checks, overlapping-buffer alias rejection, and narrow-integer `OverflowError` guards. Runtime faults inside `@export` functions automatically unwind local RAII `Vec`/`String` buffers before `longjmp` and raise Python `RuntimeError` instead of terminating the host process.
 
 ---
 
 ## 7. Next Steps
 
-- **Run the examples:** `examples/pipeline_demo/`, `examples/utm/`, `examples/levenshtein/`, `examples/kdtree/`, `examples/delaunator/`.
-- **AI coding skills:** Load [skills/pa-coder/SKILL.md](skills/pa-coder/SKILL.md) for new projects, [skills/py-to-pa/SKILL.md](skills/py-to-pa/SKILL.md) to accelerate existing Python repos, or [skills/cpp-to-pa/SKILL.md](skills/cpp-to-pa/SKILL.md) to migrate C++.
+- **Run the examples:** [examples/pipeline_demo/](examples/pipeline_demo/), [examples/hashlib_pa/](examples/hashlib_pa/), [examples/raytracer/](examples/raytracer/).
+- **Explore prebuilt packages:** [`libpa`](https://github.com/palang-dev/libpa) (`pip install levenshtein-pa`, plus customizable `loop-template/`).
+- **AI coding skills:** Install via `pac skill --install <target>` — [pa-coder](skills/pa-coder/SKILL.md) (new `.pa` projects), [pa-py](skills/pa-py/SKILL.md) (4-tier Python-first acceleration), [py-to-pa](skills/py-to-pa/SKILL.md) (whole-module Python port), and [cpp-to-pa](skills/cpp-to-pa/SKILL.md) (C++ migration).
 - **VS Code extension:** Install from [vscode-pa/](vscode-pa/) for `pac lsp` diagnostics, hover memory audit cards, and inlay hints.
-- **Full specification:** [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Full specification:** <https://palang.dev/architecture>.

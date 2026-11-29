@@ -494,9 +494,9 @@
             </div>
 
             <div class="mt-5 pt-4 border-t hairline text-xs text-ink-secondary leading-relaxed">
-              Need a distributable standalone binary? Compile explicitly with
-              <code class="font-mono text-[11px] text-ink-primary">pac build --mode prod main.pa -o app</code>. For binaries that embed
-              <code class="font-mono text-[11px] text-ink-primary">.paw</code> modules across machines, add
+              Processing untrusted inputs in production? Add <code class="font-mono text-[11px] text-ink-primary">--bounds-check</code>
+              (<code class="font-mono text-[11px] text-ink-primary">pac build --mode prod --bounds-check main.pa -o app</code>).
+              For binaries embedding <code class="font-mono text-[11px] text-ink-primary">.paw</code> modules across machines, add
               <code class="font-mono text-[11px] text-ink-primary">--relocatable</code> and run <code class="font-mono text-[11px] text-ink-primary">pac bundle app --with-stdlib</code>.
             </div>
           </article>
@@ -505,46 +505,50 @@
           <article id="shipping" class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between gap-2 mb-3">
-                <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">PATH B · NATIVE .SO / .PYD FOR PYTHON</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">PATH B · PYTHON FAST LANE &amp; .SO / .PYD</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  self-contained · direct import
+                  pa.map + --shared --abi3
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                Drop-in native extension module for Python hot loops
+                Accelerate Python loops in-place or ship <code class="font-mono text-base">@export</code> modules
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                Replace Cython, pybind11, or <code class="font-mono text-xs text-ink-primary">ctypes</code> wiring.
-                Mark functions with <code class="font-mono text-xs text-ink-primary">@export</code> and compile with
-                <code class="font-mono text-xs text-ink-primary">pac build --shared</code> to emit a self-contained
-                <code class="font-mono text-xs text-ink-primary">.so</code> / <code class="font-mono text-xs text-ink-primary">.pyd</code> module (zero external DLLs on Windows).
+                For stateless single-expression hot loops over contiguous buffers, start with the
+                <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> fast lane
+                (<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>
+                using non-capturing <code class="font-mono text-xs text-ink-primary">lambda</code>s cached in a private <code class="font-mono text-xs text-ink-primary">0700</code> dir).
+                For stateful or early-exit loops, use <code class="font-mono text-xs text-ink-primary">libpa</code>&rsquo;s
+                <code class="font-mono text-xs text-ink-primary">loop-template/</code> or compile <code class="font-mono text-xs text-ink-primary">@export</code>
+                functions with <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code>.
               </p>
 
-              <!-- Code: pa_kernel.pa -->
+              <!-- Code: Fast Lane -->
               <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
                 <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                  <span>pa_kernel.pa</span>
+                  <span>in-place fast lane (non-capturing lambda)</span>
                   <button
                     type="button"
                     class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
-                    data-copy="@export&#10;def dot_scale(xs: span[float], k: float) -> float:&#10;    acc = 0.0&#10;    for i in range(len(xs)):&#10;        acc += xs[i] * k&#10;    return acc"
+                    data-copy="import array&#10;from pa_lang import pa&#10;&#10;buf = array.array('d', [100.0, 128.0, 160.0, 200.0])&#10;out = pa.map(lambda x: (x - 128.0) * 0.5, buf)&#10;hits = pa.filter(lambda x: x > 0.0, out)&#10;total = pa.reduce(lambda acc, x: acc + x * x, hits, 0.0)"
                   >
                     <i data-lucide="copy" class="w-3 h-3"></i>
                     <span>Copy</span>
                   </button>
                 </div>
-                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">@export</span>
-<span class="tok-kw">def</span> <span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">:</span> <span class="tok-id">span</span><span class="tok-op">[</span><span class="tok-id">float</span><span class="tok-op">],</span> <span class="tok-id">k</span><span class="tok-op">:</span> <span class="tok-id">float</span><span class="tok-op">) -&gt;</span> <span class="tok-id">float</span><span class="tok-op">:</span>
-    <span class="tok-id">acc</span> <span class="tok-op">=</span> <span class="tok-id">0.0</span>
-    <span class="tok-kw">for</span> <span class="tok-id">i</span> <span class="tok-kw">in</span> <span class="tok-id">range</span><span class="tok-op">(</span><span class="tok-id">len</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">)):</span>
-        <span class="tok-id">acc</span> <span class="tok-op">+=</span> <span class="tok-id">xs</span><span class="tok-op">[</span><span class="tok-id">i</span><span class="tok-op">] *</span> <span class="tok-id">k</span>
-    <span class="tok-kw">return</span> <span class="tok-id">acc</span></code></pre>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">array</span>
+<span class="tok-kw">from</span> <span class="tok-id">pa_lang</span> <span class="tok-kw">import</span> <span class="tok-id">pa</span>
+
+<span class="tok-id">buf</span> <span class="tok-op">=</span> <span class="tok-id">array</span><span class="tok-op">.</span><span class="tok-id">array</span><span class="tok-op">(</span><span class="tok-id">"d"</span><span class="tok-op">, [</span><span class="tok-id">100.0</span><span class="tok-op">,</span> <span class="tok-id">128.0</span><span class="tok-op">,</span> <span class="tok-id">160.0</span><span class="tok-op">,</span> <span class="tok-id">200.0</span><span class="tok-op">])</span>
+<span class="tok-id">out</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">map</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">x</span><span class="tok-op">: (</span><span class="tok-id">x</span> <span class="tok-op">-</span> <span class="tok-id">128.0</span><span class="tok-op">) *</span> <span class="tok-id">0.5</span><span class="tok-op">,</span> <span class="tok-id">buf</span><span class="tok-op">)</span>
+<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">filter</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">x</span> <span class="tok-op">&gt;</span> <span class="tok-id">0.0</span><span class="tok-op">,</span> <span class="tok-id">out</span><span class="tok-op">)</span>
+<span class="tok-id">total</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">reduce</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">acc</span><span class="tok-op">,</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">acc</span> <span class="tok-op">+</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span><span class="tok-op">,</span> <span class="tok-id">hits</span><span class="tok-op">,</span> <span class="tok-id">0.0</span><span class="tok-op">)</span></code></pre>
               </div>
 
               <!-- Build Shared + Direct Python Import -->
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
                 <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                  <span>compile &amp; import directly in Python</span>
+                  <span>or compile @export .pa &amp; import directly</span>
                   <button
                     type="button"
                     class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
@@ -556,19 +560,16 @@
                 </div>
                 <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac build --shared --mode prod pa_kernel.pa -o pa_kernel.so</span>
 
-<span class="tok-kw">import</span> <span class="tok-id">array</span><span class="tok-op">,</span> <span class="tok-id">pa_kernel</span>
-
-<span class="tok-cm"># Zero-copy buffer protocol (array.array or NumPy float64 ndarray)</span>
-<span class="tok-id">buf</span> <span class="tok-op">=</span> <span class="tok-id">array</span><span class="tok-op">.</span><span class="tok-id">array</span><span class="tok-op">(</span><span class="tok-id">"d"</span><span class="tok-op">, [</span><span class="tok-id">1.5</span><span class="tok-op">,</span> <span class="tok-id">2.5</span><span class="tok-op">,</span> <span class="tok-id">3.5</span><span class="tok-op">,</span> <span class="tok-id">4.5</span><span class="tok-op">])</span>
-<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">))</span>   <span class="tok-cm"># 24.0</span></code></pre>
+<span class="tok-kw">import</span> <span class="tok-id">pa_kernel</span>
+<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">))</span>   <span class="tok-cm"># hardened Py_buffer ABI</span></code></pre>
               </div>
             </div>
 
             <div class="mt-5 pt-4 border-t hairline text-xs text-ink-secondary leading-relaxed">
-              Need the reverse direction (Pa calling NumPy, PyTorch, or SQLite)? Place third-party Python imports inside a typed
-              <code class="font-mono text-[11px] text-ink-primary">&lt;tool&gt;.paw</code> module with a locked <code class="font-mono text-[11px] text-ink-primary">In -&gt; Out</code> signature;
-              Pa passes zero-copy read-only <code class="font-mono text-[11px] text-ink-primary">memoryview</code> buffers and traps boundary faults into
-              <code class="font-mono text-[11px] text-ink-primary">pa_boundary_fault.json</code>.
+              Generated <code class="font-mono text-[11px] text-ink-primary">@export</code> wrappers enforce writable-buffer checks,
+              strict <code class="font-mono text-[11px] text-ink-primary">dtype</code>/endianness validation, overlap rejection,
+              narrow-int <code class="font-mono text-[11px] text-ink-primary">OverflowError</code>, and leak-free RAII unwinds on faults.
+              For prebuilt wheels first, browse <a href="libpa.html" class="text-accent hover:underline">libpa</a>.
             </div>
           </article>
 
@@ -630,51 +631,50 @@
             <!-- Row 2: Read-Only Borrows & mut() -->
             <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
               <div class="md:col-span-3">
-                <div class="font-mono text-xs font-semibold text-ink-primary">02 · Borrows &amp; mut()</div>
-                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E050 · PA_E089</div>
+                <div class="font-mono text-xs font-semibold text-ink-primary">02 · Borrows, mut() &amp; Spans</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E050 · PA_E041 · PA_E089</div>
               </div>
               <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python Habit</span>
-                Passing a list to a helper lets that helper mutate it silently; <code class="font-mono text-ink-primary">b = a</code> aliases the same list.
+                Passing a list lets helpers mutate it silently; <code class="font-mono text-ink-primary">b = a</code> aliases; slices stay valid after <code class="font-mono text-ink-primary">append</code>.
               </div>
               <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa Reality</span>
-                Containers borrow read-only by default (<code class="font-mono text-ink-secondary">const T&amp;</code>). In-place mutation must be marked explicitly at the call site with
-                <code class="font-mono text-accent">mut(xs)</code>, aliasing a mutable borrow is rejected, and <code class="font-mono text-ink-secondary">b = a</code> deep-copies.
+                Containers borrow read-only (<code class="font-mono text-ink-secondary">const T&amp;</code>). Mutations require
+                <code class="font-mono text-accent">mut(xs)</code>, aliasing a mutable borrow (even via a local <code class="font-mono text-ink-secondary">span</code>)
+                is rejected (<code class="font-mono text-ink-secondary">PA_E089</code>), mutating a <code class="font-mono text-ink-secondary">Vec</code> while a <code class="font-mono text-ink-secondary">span</code> borrows it fails statically (<code class="font-mono text-ink-secondary">PA_E041</code>), and <code class="font-mono text-ink-secondary">b = a</code> deep-copies.
               </div>
             </div>
 
-            <!-- Row 3: Deterministic RAII & Indexing -->
+            <!-- Row 3: Deterministic RAII, Bounds & Sensitive Data -->
             <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
               <div class="md:col-span-3">
-                <div class="font-mono text-xs font-semibold text-ink-primary">03 · Flat RAII &amp; Bounds</div>
-                <div class="font-mono text-[11px] text-ink-muted mt-0.5">0 GC · PA_E073</div>
+                <div class="font-mono text-xs font-semibold text-ink-primary">03 · Flat RAII, Bounds &amp; Secrets</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E006 · PA_E073 · zeroize</div>
               </div>
               <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python Habit</span>
-                A garbage collector frees heap objects unpredictably, and <code class="font-mono text-ink-primary">a[-1]</code> indexes from the end.
+                GC frees objects unpredictably, <code class="font-mono text-ink-primary">a[-1]</code> wraps, and manual zeroing loops can be optimized away.
               </div>
               <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa Reality</span>
-                Fixed lists (&le; 64 KB) stay on the stack; dynamic <code class="font-mono text-ink-secondary">Vec[T]</code> auto-frees deterministically at scope exit.
-                Indexing is strictly <code class="font-mono text-accent">0 &lt;= i &lt; len</code> (use <code class="font-mono text-ink-secondary">a[len(a) - 1]</code>, bounds-checked in <code class="font-mono text-ink-secondary">--mode dev</code>).
+                Fixed lists (&le; 64 KB) stay on the stack; dynamic <code class="font-mono text-ink-secondary">Vec[T]</code> auto-frees via RAII (even across <code class="font-mono text-ink-secondary">--shared</code> faults); raw <code class="font-mono text-ink-secondary">alloc</code>/<code class="font-mono text-ink-secondary">free</code> are disabled by default (<code class="font-mono text-ink-secondary">PA_E006</code>). <code class="font-mono text-accent">span()</code>/<code class="font-mono text-accent">copy()</code> and heap allocs are always bounds/overflow-checked; add <code class="font-mono text-ink-secondary">--bounds-check</code> for safe <code class="font-mono text-ink-secondary">prod</code> indexing. Use <code class="font-mono text-accent">zeroize(mut(buf))</code> and <code class="font-mono text-accent">ct_eq(a, b)</code> for secrets.
               </div>
             </div>
 
-            <!-- Row 4: .pa vs .paw Isolation Wall -->
+            <!-- Row 4: .pa vs .paw Isolation & Security Wall -->
             <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
               <div class="md:col-span-3">
-                <div class="font-mono text-xs font-semibold text-ink-primary">04 · .pa / .paw Wall</div>
-                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E001 · PA_E002</div>
+                <div class="font-mono text-xs font-semibold text-ink-primary">04 · .pa / .paw Security Wall</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E001 · PA_E002 · PA_E091</div>
               </div>
               <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python Habit</span>
-                Import <code class="font-mono text-ink-primary">numpy</code>, <code class="font-mono text-ink-primary">sqlite3</code>, or any third-party package directly inside compute loops.
+                Import <code class="font-mono text-ink-primary">numpy</code>, <code class="font-mono text-ink-primary">sqlite3</code>, or call <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code> anywhere.
               </div>
               <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
                 <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa Reality</span>
-                Pure <code class="font-mono text-accent">.pa</code> forbids third-party Python imports. External libraries live strictly in typed
-                <code class="font-mono text-[#5EEAD4]">.paw</code> boundary files and cannot be called inside hot loops (batch first).
+                Pure <code class="font-mono text-accent">.pa</code> forbids third-party imports. External libraries (including audited crypto libs like <code class="font-mono text-ink-secondary">cryptography</code>) live strictly in typed <code class="font-mono text-[#5EEAD4]">.paw</code> files, cannot run inside loops, and are audited against <code class="font-mono text-ink-secondary">eval</code>/<code class="font-mono text-ink-secondary">exec</code>/<code class="font-mono text-ink-secondary">pickle</code>/shell injection (<code class="font-mono text-ink-secondary">PA_E091</code>). Prod fault reports redact raw values by default.
               </div>
             </div>
 

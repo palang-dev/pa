@@ -464,14 +464,15 @@
           <div>
             <div class="flex items-center gap-2 font-mono text-[11px] text-accent mb-2">
               <i data-lucide="file-code-2" class="w-3.5 h-3.5"></i>
-              <span>REPLAYABLE FAULT SNAPSHOTS</span>
+              <span>HARDENED BOUNDARIES &amp; FAULT AUDIT</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">Deterministic boundary debugging</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">Deterministic &amp; safe boundary debugging</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
               Any <code class="font-mono text-ink-primary">.paw</code> <code class="font-mono text-ink-primary">None</code>,
               <code class="font-mono text-ink-primary">NaN</code>, or type drift writes
-              <code class="font-mono text-ink-primary">pa_boundary_fault.json</code> with a full
-              <code class="font-mono text-ink-primary">in_payload_snapshot</code> for instant agent replay.
+              <code class="font-mono text-ink-primary">pa_boundary_fault.json</code> (full replay snapshot in
+              <code class="font-mono text-ink-primary">dev</code>, redacted by default in <code class="font-mono text-ink-primary">prod</code>),
+              while <code class="font-mono text-ink-primary">PA_E091</code> blocks unsafe <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code>/shell calls in <code class="font-mono text-ink-primary">.paw</code>.
             </p>
           </div>
         </div>
@@ -534,41 +535,42 @@
             </div>
           </article>
 
-          <!-- Right Card: Python -> Pa (pip install native modules) -->
+          <!-- Right Card: Python -> Pa (Fast Lane + pip install native modules) -->
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between gap-2 mb-3">
-                <span class="font-mono text-[11px] text-[#5EEAD4]">PYTHON &rarr; PA · NATIVE MODULES</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4]">PYTHON &rarr; PA · FAST LANE &amp; NATIVE MODULES</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  direct import
+                  zero ctypes · hardened ABI
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                Compile hot kernels into <code class="font-mono text-base">pip install</code>-ready native modules
+                Accelerate Python loops in-place or compile <code class="font-mono text-base">--shared</code> modules
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                Compile <code class="font-mono text-xs text-ink-primary">@export</code> functions with
-                <code class="font-mono text-xs text-ink-primary">pac build --shared</code> into drop-in
-                native extension modules&mdash;no <code class="font-mono text-xs text-ink-primary">ctypes</code>
-                boilerplate, no C headers, and zero manual pointer wiring. Ship ready-to-use
-                <code class="font-mono text-xs text-ink-primary">pip install</code> acceleration packages
-                or wrap your own Python hot loops in one command.
+                Use the in-place fast lane (<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>) to
+                auto-compile non-capturing <code class="font-mono text-xs text-ink-primary">lambda</code> transforms
+                (<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>)
+                into private <code class="font-mono text-xs text-ink-primary">0700</code>-cached native kernels, or compile stateful
+                <code class="font-mono text-xs text-ink-primary">@export</code> <code class="font-mono text-xs text-ink-primary">.pa</code>
+                kernels with <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code>&mdash;complete with
+                writable/dtype/overlap buffer checks, narrow-int overflow guards, and leak-free RAII unwinds.
               </p>
             </div>
 
             <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                <span>$ pac build --shared kernel.pa -o pa_kernel.so</span>
-                <span class="text-accent">direct import</span>
+                <span>in-place Python fast lane &amp; direct-import .so</span>
+                <span class="text-accent">LLVM -O2</span>
               </div>
-              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">pa_kernel</span>
+              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">from</span> <span class="tok-id">pa_lang</span> <span class="tok-kw">import</span> <span class="tok-id">pa</span>
 
-<span class="tok-cm"># Native LLVM -O2 speed</span>
-<span class="tok-id">res</span> <span class="tok-op">=</span> <span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">batch_checksum</span><span class="tok-op">(</span><span class="tok-id">2000</span><span class="tok-op">,</span> <span class="tok-id">13</span><span class="tok-op">,</span> <span class="tok-id">1</span><span class="tok-op">)</span>
-<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">res</span><span class="tok-op">)</span></code></pre>
+<span class="tok-cm"># Auto-compiles &amp; caches native .so/.pyd on first call</span>
+<span class="tok-id">out</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">map</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">x</span><span class="tok-op">: (</span><span class="tok-id">x</span> <span class="tok-op">-</span> <span class="tok-id">128.0</span><span class="tok-op">) *</span> <span class="tok-id">0.5</span><span class="tok-op">,</span> <span class="tok-id">buf</span><span class="tok-op">)</span>
+<span class="tok-id">tot</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">reduce</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">acc</span><span class="tok-op">,</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">acc</span> <span class="tok-op">+</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span><span class="tok-op">,</span> <span class="tok-id">out</span><span class="tok-op">,</span> <span class="tok-id">0.0</span><span class="tok-op">)</span></code></pre>
             </div>
             <p class="mt-3 text-[11px] text-ink-muted">
-              Want prebuilt wheels or customizable batch-loop templates?
+              Want prebuilt wheels or customizable <code class="font-mono text-ink-secondary">loop-template/</code> batch modules?
               <a href="libpa.html" class="text-ink-secondary underline hover:text-ink-primary transition-colors">Explore libpa packages</a>.
             </p>
           </article>
@@ -641,17 +643,18 @@
                   </span>
                 </div>
                 <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                  Deterministic memory &amp; auditable Python boundaries
+                  Deterministic memory, safety guards &amp; auditable boundaries
                 </h3>
                 <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
                   Bidirectional inference places containers on the stack
                   (<code class="font-mono text-xs text-ink-primary">[N x T]</code>), RAII heap
                   (<code class="font-mono text-xs text-ink-primary">Vec[T]</code>), or flat CSR
-                  (<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>) with zero GC
-                  pauses. All third-party Python dependencies (<code class="font-mono text-xs text-ink-primary">numpy</code>,
-                  <code class="font-mono text-xs text-ink-primary">PIL</code>,
-                  <code class="font-mono text-xs text-ink-primary">sqlite3</code>) stay fenced behind
-                  typed <code class="font-mono text-xs text-ink-primary">.paw</code> headers.
+                  (<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>) with overflow-checked allocations,
+                  always-checked <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>,
+                  static span-invalidation (<code class="font-mono text-xs text-ink-primary">PA_E041</code>), default-off raw pointers (<code class="font-mono text-xs text-ink-primary">PA_E006</code>),
+                  optional <code class="font-mono text-xs text-ink-primary">--bounds-check</code> in <code class="font-mono text-xs text-ink-primary">prod</code>,
+                  and built-in <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> / <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code>
+                  for sensitive byte buffers.
                 </p>
               </div>
             </div>

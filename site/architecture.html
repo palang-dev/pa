@@ -395,8 +395,8 @@
               <p class="text-ink-secondary leading-relaxed">Containers and structs pass as zero-copy read-only borrows. Mutating callees require explicit <code class="ic">mut(x)</code> at the call site (<code class="ic">PA_E050</code>).</p>
             </div>
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">No mut() aliasing</div>
-              <p class="text-ink-secondary leading-relaxed">Passing the same container twice when one is <code class="ic">mut()</code> is rejected (<code class="ic">PA_E089</code>). Scalar reads like <code class="ic">f(mut(v), v[i])</code> load by value first and are allowed.</p>
+              <div class="font-mono text-ink-primary font-semibold">No mut() aliasing or dangling spans</div>
+              <p class="text-ink-secondary leading-relaxed">Passing the same container twice when one is <code class="ic">mut()</code>&mdash;including via a local <code class="ic">span</code>&mdash;is rejected (<code class="ic">PA_E089</code>). Mutating a <code class="ic">Vec</code>/<code class="ic">StackVec</code>/<code class="ic">String</code> while a borrowing <code class="ic">span</code> is still live fails statically (<code class="ic">PA_E041</code>).</p>
             </div>
           </div>
 
@@ -414,18 +414,18 @@
                 <tr>
                   <td class="font-mono text-accent">Tier 2 · Heap RAII</td>
                   <td>Unbounded appends, runtime <code class="ic">[x] * n</code>, escapes via <code class="ic">return</code>, or &gt; 64 KB</td>
-                  <td><code class="ic">Vec[T]</code> (<code class="ic">cap</code> starts at 16 and doubles); compiler inserts <code class="ic">free</code> on every exit path unless returned.</td>
+                  <td><code class="ic">Vec[T]</code> allocated via overflow/OOM-checked <code class="ic">pa_alloc_checked</code>/<code class="ic">pa_realloc_checked</code>; compiler frees on every exit and unwinds via TLS RAII stack on <code class="ic">--shared</code> <code class="ic">longjmp</code> faults.</td>
                 </tr>
                 <tr>
                   <td class="font-mono text-accent">Tier 3 · Hard Error</td>
-                  <td>Heterogeneous list (<code class="ic">PA_E030</code>), uninferable <code class="ic">[]</code> (<code class="ic">PA_E011</code>), escaping <code class="ic">span</code> (<code class="ic">PA_E040</code>), <code class="ic">alloc</code> leak/UAF (<code class="ic">PA_E004</code>)</td>
+                  <td>Heterogeneous list (<code class="ic">PA_E030</code>), uninferable <code class="ic">[]</code> (<code class="ic">PA_E011</code>), escaping/invalidated <code class="ic">span</code> (<code class="ic">PA_E040</code>/<code class="ic">PA_E041</code>), raw <code class="ic">alloc</code>/<code class="ic">free</code> (<code class="ic">PA_E006</code> unless <code class="ic">--allow-unsafe</code>; leak/UAF <code class="ic">PA_E004</code>)</td>
                   <td>Compilation stops with a structured repair ticket.</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <p class="text-xs leading-relaxed text-ink-secondary">
-            <strong class="text-ink-primary">Strings:</strong> UTF-8 bytes (<code class="ic">len("héllo") == 6</code>, <code class="ic">s[i]</code> is <code class="ic">u8</code>). Concatenation (<code class="ic">a + b</code>, <code class="ic">s += x</code>) allocates an RAII-owned <code class="ic">String</code>; temporary strings must be bound to a local (<code class="ic">PA_E072</code>) so RAII owns and frees them.
+            <strong class="text-ink-primary">Strings &amp; sensitive buffers:</strong> UTF-8 bytes (<code class="ic">len("héllo") == 6</code>, <code class="ic">s[i]</code> is <code class="ic">u8</code>). Concatenation (<code class="ic">a + b</code>, <code class="ic">s += x</code>) allocates an RAII-owned <code class="ic">String</code>; temporary strings must be bound to a local (<code class="ic">PA_E072</code>) so RAII owns and frees them. For secrets/keys in mutable byte buffers, use built-in <code class="ic">zeroize(mut(buf))</code> (non-elidable wipe) and <code class="ic">ct_eq(a, b)</code> (constant-time byte comparison).
           </p>
         </section>
 
@@ -457,15 +457,15 @@
                 <tr><th>Check</th><th>--mode dev (default)</th><th>--mode prod</th></tr>
               </thead>
               <tbody>
-                <tr><td>Variable index bounds (<code class="ic">a[i]</code>, <code class="ic">m[i, j]</code>, <code class="ic">span</code>, <code class="ic">str</code>)</td><td class="text-ink-primary">Checked (<code class="ic">IndexError</code>)</td><td>Removed (C-like)</td></tr>
-                <tr><td>Div-by-zero, <code class="ic">range</code> step 0, <code class="ic">.paw</code> narrowing</td><td class="text-ink-primary">Checked</td><td class="text-ink-primary">Checked</td></tr>
-                <tr><td>Narrowing on assignments / fields / args</td><td class="text-ink-primary">Checked (<code class="ic">OverflowError</code>)</td><td>Removed</td></tr>
-                <tr><td><code class="ic">.paw</code> static lint &amp; boundary customs</td><td class="text-ink-primary">Deep lint + element NaN scans (1024-elem snapshots)</td><td>Signature check + scalar customs (16-elem snapshots)</td></tr>
+                <tr><td>Variable index bounds (<code class="ic">a[i]</code>, <code class="ic">m[i, j]</code>, <code class="ic">span</code>, <code class="ic">str</code>)</td><td class="text-ink-primary">Checked (<code class="ic">IndexError</code>)</td><td>Removed by default; <strong class="text-ink-primary">checked with <code class="ic">--bounds-check</code></strong></td></tr>
+                <tr><td><code class="ic">span()</code> / overlap-safe <code class="ic">copy()</code>, heap alloc overflow/OOM, bit shifts, div-by-zero, <code class="ic">range</code> step 0, <code class="ic">@export</code> buffer &amp; narrow-int checks</td><td class="text-ink-primary">Checked</td><td class="text-ink-primary">Always checked</td></tr>
+                <tr><td>Narrowing on assignments / fields / args</td><td class="text-ink-primary">Checked (<code class="ic">OverflowError</code>)</td><td>Removed (boundary params stay checked)</td></tr>
+                <tr><td><code class="ic">.paw</code> static lint, security audit &amp; boundary customs</td><td class="text-ink-primary">Deep lint + <code class="ic">PA_E091</code> audit + element NaN scans (1024-elem snapshots)</td><td>Signature check + <code class="ic">PA_E091</code> audit + scalar customs (snapshots redacted by default; opt-in via <code class="ic">PA_FAULT_SNAPSHOT=1</code>)</td></tr>
               </tbody>
             </table>
           </div>
           <p class="text-xs leading-relaxed text-ink-secondary">
-            Executables write a structured JSON report (<code class="ic">pa_runtime_fault.json</code> or <code class="ic">pa_boundary_fault.json</code>, override with <code class="ic">PA_FAULT_PATH</code>) and exit with code <strong class="text-ink-primary">70</strong>. Shared libraries record the fault in TLS and return <code class="ic">0</code> to the host.
+            Executables write a structured JSON report (<code class="ic">pa_runtime_fault.json</code> or <code class="ic">pa_boundary_fault.json</code>, override with <code class="ic">PA_FAULT_PATH</code>) and exit with code <strong class="text-ink-primary">70</strong>. Shared libraries unwind local RAII heap buffers via the TLS cleanup stack, record the fault in TLS, and raise <code class="ic">RuntimeError</code> in Python (or return <code class="ic">0</code> to C callers).
           </p>
         </section>
 
@@ -554,7 +554,8 @@
           </div>
 
           <ul class="text-xs leading-relaxed text-ink-secondary space-y-1.5 list-disc pl-5">
-            <li><strong class="text-ink-primary">Fault reporting &amp; isolation:</strong> any violation or Python exception writes <code class="ic">pa_boundary_fault.json</code> with a replayable <code class="ic">in_payload_snapshot</code> (up to 1024 buffer elements in <code class="ic">dev</code>, 16 in <code class="ic">prod</code>). Executables exit with code <strong class="text-ink-primary">70</strong>; <code class="ic">--shared</code> libraries release the GIL and <code class="ic">longjmp</code> cleanly back to the host.</li>
+            <li><strong class="text-ink-primary">Fault reporting &amp; isolation:</strong> any violation or Python exception writes <code class="ic">pa_boundary_fault.json</code>. In <code class="ic">dev</code> mode it includes a replayable <code class="ic">in_payload_snapshot</code> (up to 1024 buffer elements); in <code class="ic">prod</code> mode raw values are redacted by default (<code class="ic">snapshot_redacted: true</code>; set <code class="ic">PA_FAULT_SNAPSHOT=1</code> to include 16-element truncated snapshots). Executables exit with code <strong class="text-ink-primary">70</strong>; <code class="ic">--shared</code> libraries release the GIL, unwind local RAII allocations, and <code class="ic">longjmp</code> cleanly back to the host.</li>
+            <li><strong class="text-ink-primary">Static security audit (<code class="ic">PA_E091</code> / <code class="ic">PA_W002</code>):</strong> <code class="ic">paw.py</code> blocks <code class="ic">eval</code>/<code class="ic">exec</code>/<code class="ic">compile</code>/<code class="ic">__import__</code>, <code class="ic">os.system</code>/<code class="ic">os.popen</code>, <code class="ic">subprocess(..., shell=True)</code>, <code class="ic">pickle</code>/<code class="ic">marshal</code>/<code class="ic">shelve</code>, and unsafe <code class="ic">yaml.load</code> unless <code class="ic">--allow-unsafe</code> is passed, and warns on <code class="ic">subprocess</code>/<code class="ic">ctypes</code> imports.</li>
             <li><strong class="text-ink-primary">Embedded &amp; relocatable:</strong> imported <code class="ic">.paw</code> sources are embedded into the binary (runtime <code class="ic">__file__</code> is <code class="ic">&lt;embedded&gt;/&lt;name&gt;.paw</code>; override with <code class="ic">PA_PATH</code>). Pure-native binaries with no <code class="ic">.paw</code> link no Python at all.</li>
           </ul>
 
@@ -621,12 +622,13 @@
               <tbody>
                 <tr><td class="font-mono">pa_lang/types.py</td><td>Contiguous memory type system (<code class="ic">i32/i64/u8/u32/u64/f32/f64/bool</code>, structs, vecs, spans), intrinsics &amp; math registry.</td></tr>
                 <tr><td class="font-mono">pa_lang/validator.py</td><td>Subset rules, <code class="ic">.paw</code> import isolation, loop batching, <code class="ic">mut()</code> checks, definite assignment, readability limits.</td></tr>
-                <tr><td class="font-mono">pa_lang/infer.py</td><td>Fixed-point bidirectional type inference, stack-bound escape analysis, <code class="ic">Vec</code> promotion, alias &amp; temp-string checks, LSP hints.</td></tr>
-                <tr><td class="font-mono">pa_lang/paw.py</td><td><code class="ic">.paw</code> signature header parser and dev-mode deep static lint (<code class="ic">PA_E083</code>, <code class="ic">PA_E084</code>).</td></tr>
+                <tr><td class="font-mono">pa_lang/infer.py</td><td>Fixed-point bidirectional type inference, stack-bound escape analysis, <code class="ic">Vec</code> promotion, span-invalidation (<code class="ic">PA_E041</code>), alias &amp; temp-string checks, LSP hints.</td></tr>
+                <tr><td class="font-mono">pa_lang/paw.py</td><td><code class="ic">.paw</code> signature header parser, static security audit (<code class="ic">PA_E091</code>, <code class="ic">PA_W002</code>), and dev-mode deep static lint (<code class="ic">PA_E083</code>, <code class="ic">PA_E084</code>).</td></tr>
                 <tr><td class="font-mono">pa_lang/diagnostics.py</td><td>Structured JSON repair tickets and <code class="ic">PA_E030</code> <code class="ic">@struct</code> surgery engine.</td></tr>
-                <tr><td class="font-mono">pa_lang/codegen.py</td><td>llvmlite opaque-pointer IR emitter, bounds/div-zero/narrowing guards, RAII <code class="ic">free</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
-                <tr><td class="font-mono">pa_lang/build.py</td><td>LLVM <code class="ic">-O2</code> object emission, cross-platform <code class="ic">gcc/clang/cl</code> linking, <code class="ic">.paw</code> embedding, guarded <code class="ic">@export</code> wrappers.</td></tr>
-                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (faults, TLS <code class="ic">setjmp</code> guards, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge.</td></tr>
+                <tr><td class="font-mono">pa_lang/codegen.py</td><td>llvmlite opaque-pointer IR emitter, checked <code class="ic">span</code>/<code class="ic">copy</code>/shifts/allocs, optional prod <code class="ic">--bounds-check</code>, TLS RAII cleanup, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
+                <tr><td class="font-mono">pa_lang/build.py</td><td>LLVM <code class="ic">-O2</code> object emission, cross-platform <code class="ic">gcc/clang/cl</code> linking, <code class="ic">.paw</code> embedding, hardened <code class="ic">@export</code> (<code class="ic">--shared</code>/<code class="ic">--abi3</code>) wrappers with buffer &amp; overflow checks.</td></tr>
+                <tr><td class="font-mono">pa_lang/pa/</td><td>Python fast lane (<code class="ic">from pa_lang import pa</code>): non-capturing <code class="ic">lambda</code> <code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>, contiguous buffer validator, private <code class="ic">0700</code> <code class="ic">.so</code>/<code class="ic">.pyd</code> cache.</td></tr>
+                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (checked allocs, TLS <code class="ic">setjmp</code> + RAII unwind, <code class="ic">pa_zeroize</code>/<code class="ic">pa_ct_eq</code>, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge with prod snapshot redaction.</td></tr>
                 <tr><td class="font-mono">doctor.py / skills_cmd.py / lsp_server.py</td><td>Pure-Python ELF / Mach-O / PE inspector (<code class="ic">pac doctor</code>/<code class="ic">bundle</code>), <code class="ic">pac skill</code> installer, and <code class="ic">pygls</code> LSP server.</td></tr>
               </tbody>
             </table>
@@ -649,10 +651,10 @@
               </thead>
               <tbody>
                 <tr><td>Syntax / subset</td><td class="font-mono text-xs">PA_E000 · PA_E003 · PA_E031</td></tr>
-                <tr><td>Isolation / <code class="ic">.paw</code></td><td class="font-mono text-xs">PA_E001 · PA_E002 · PA_E080 · PA_E082 · PA_E083 · PA_E084 · PA_E090</td></tr>
+                <tr><td>Isolation / <code class="ic">.paw</code> security</td><td class="font-mono text-xs">PA_E001 · PA_E002 · PA_E080 · PA_E082 · PA_E083 · PA_E084 · PA_E090 · PA_E091 · PA_W002</td></tr>
                 <tr><td>Annotations</td><td class="font-mono text-xs">PA_E005 · PA_E081 · PA_E085</td></tr>
                 <tr><td>Layout / inference</td><td class="font-mono text-xs">PA_E011 · PA_E030 (@struct surgery) · PA_E071 · PA_E086 · PA_E088</td></tr>
-                <tr><td>Memory safety</td><td class="font-mono text-xs">PA_E004 · PA_E040 · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
+                <tr><td>Memory safety</td><td class="font-mono text-xs">PA_E004 · PA_E006 · PA_E040 · PA_E041 · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
                 <tr><td>Borrow / style / perf</td><td class="font-mono text-xs">PA_E050 · PA_E051 · PA_E060–E062 · PA_W001</td></tr>
               </tbody>
             </table>
@@ -671,11 +673,12 @@
                 <tr><th>Command</th><th>Purpose</th></tr>
               </thead>
               <tbody>
-                <tr><td class="font-mono">pac check [--ai-diagnostic] [--mode dev|prod] PATH…</td><td>Front-end checks on <code class="ic">.pa</code> and <code class="ic">.paw</code> files; exits 1 on errors.</td></tr>
-                <tr><td class="font-mono">pac build FILE [-o OUT] [--mode dev|prod] [--shared] [--relocatable] [--emit-ir]</td><td>Compile to a native binary, guarded shared library (<code class="ic">.so</code>/<code class="ic">.dylib</code>/<code class="ic">.dll</code>), or LLVM IR.</td></tr>
+                <tr><td class="font-mono">pac check [--ai-diagnostic] [--mode dev|prod] [--allow-unsafe] PATH…</td><td>Front-end &amp; security checks on <code class="ic">.pa</code> and <code class="ic">.paw</code> files; exits 1 on errors.</td></tr>
+                <tr><td class="font-mono">pac run [--mode dev|prod] [--bounds-check] [--allow-unsafe] FILE [-- ARGS…]</td><td>Compile to a temp dir, execute natively with zero leftover artifacts, and clean up.</td></tr>
+                <tr><td class="font-mono">pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]</td><td>Compile to a native binary, hardened direct-import shared library (<code class="ic">.so</code>/<code class="ic">.pyd</code>, optional <code class="ic">cp311-abi3</code>), or LLVM IR.</td></tr>
                 <tr><td class="font-mono">pac doctor [BINARY]</td><td>Diagnose host toolchain or ELF / Mach-O / PE loader dependencies &amp; Python home of a built binary.</td></tr>
                 <tr><td class="font-mono">pac bundle BINARY [--dest D] [--with-stdlib]</td><td>Copy <code class="ic">libpython</code> (and optionally trimmed stdlib) next to a relocatable binary.</td></tr>
-                <tr><td class="font-mono">pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]</td><td>Print or idempotently install bundled AI <code class="ic">SKILL.md</code> files (<code class="ic">claude</code>, <code class="ic">cursor</code>, <code class="ic">codex</code>, <code class="ic">copilot</code>, <code class="ic">antigravity</code>).</td></tr>
+                <tr><td class="font-mono">pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]</td><td>Print or idempotently install bundled AI <code class="ic">SKILL.md</code> files (<code class="ic">pa-coder</code>, <code class="ic">pa-py</code>, <code class="ic">py-to-pa</code>, <code class="ic">cpp-to-pa</code>).</td></tr>
                 <tr><td class="font-mono">pac lsp</td><td>Language server over stdio with <code class="ic">simple</code>/<code class="ic">detailed</code> inlay hints, hover memory audit cards, and auto-reload.</td></tr>
               </tbody>
             </table>
@@ -691,14 +694,18 @@
             <span class="font-mono text-xs text-accent tabular-nums">11</span>
             <h2 class="text-xl font-semibold tracking-tight text-ink-primary">AI skills</h2>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
               <div class="font-mono text-ink-primary font-semibold">pa-coder</div>
-              <p class="text-ink-secondary leading-relaxed">New projects: Host-First skeleton, zero-annotation bodies with <code class="ic">-&gt; T</code>, contiguous structs/vecs, <code class="ic">.paw</code> isolation, self-heal via JSON tickets.</p>
+              <p class="text-ink-secondary leading-relaxed">New projects: Host-First skeleton, zero-annotation bodies with <code class="ic">-&gt; T</code>, RAII structs/vecs, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, no custom crypto, <code class="ic">.paw</code> least-privilege isolation, JSON self-heal.</p>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
+              <div class="font-mono text-[#5EEAD4] font-semibold">pa-py</div>
+              <p class="text-ink-secondary leading-relaxed">Python-First 4-tier ladder: prebuilt <a href="libpa.html" class="text-accent hover:underline"><code class="ic">libpa</code></a> wheels &rarr; <code class="ic">from pa_lang import pa</code> (<code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>) &rarr; <code class="ic">loop-template/</code> &rarr; <code class="ic">py-to-pa</code>.</p>
             </div>
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
               <div class="font-mono text-ink-primary font-semibold">py-to-pa</div>
-              <p class="text-ink-secondary leading-relaxed">Port Python repos using a three-colour feasibility gate (green compute / yellow invert control / red keep in Python) + differential verification.</p>
+              <p class="text-ink-secondary leading-relaxed">Port full Python modules using a three-colour feasibility gate (green compute / yellow invert control / red keep in Python) + differential verification.</p>
             </div>
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
               <div class="font-mono text-ink-primary font-semibold">cpp-to-pa</div>
@@ -716,15 +723,15 @@
           <div class="bg-surface border hairline rounded-md overflow-hidden">
             <pre class="p-4 font-mono text-[12px] leading-[1.65] overflow-x-auto text-ink-secondary"><code><span class="text-ink-primary">pa/</span>
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, C runtimes, ELF/Mach-O/PE doctor, LSP, bundled skills
-├── skills/                   pa-coder · py-to-pa · cpp-to-pa
+├── pa_lang/                  compiler, C runtimes, pa/ fast lane, ELF/Mach-O/PE doctor, LSP, bundled skills
+├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, architecture)
+├── site/                     palang.dev (index, quickstart, libpa, architecture)
 ├── examples/
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    150 pytest tests (infer, validator, codegen, LSP, doctor, skill)
+├── tests/                    200+ pytest tests (infer, validator, codegen, security hardening, fastlane, LSP, doctor, skill)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release</code></pre>
           </div>
         </section>

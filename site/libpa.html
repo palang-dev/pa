@@ -347,12 +347,14 @@
       <div class="max-w-6xl mx-auto px-6 py-20">
         <div class="mb-10 max-w-3xl">
           <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-            02 / Three Usage Modes
+            02 / Usage Modes &amp; The 4-Tier Python Ladder
           </p>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
-            Every <code class="font-mono text-xs text-ink-primary">*-pa</code> release bundles a prebuilt native wheel,
+            Every <code class="font-mono text-xs text-ink-primary">*-pa</code> release bundles a prebuilt native wheel (Tier 1 of <code class="font-mono text-xs text-ink-primary">pa-py</code>),
             pure <code class="font-mono text-xs text-ink-primary">.pa</code> source modules via <code class="font-mono text-xs text-ink-primary">pa_lang.libs</code>,
-            and a customizable <code class="font-mono text-xs text-ink-primary">loop-template/</code> for fusing your own hot loops.
+            and a customizable <code class="font-mono text-xs text-ink-primary">loop-template/</code> (Tier 3) for stateful loops beyond single-expression
+            <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> (<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>, Tier 2).
+            All wheels compile with hardened <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class="font-mono text-xs text-ink-primary">span()</code>, narrow-int <code class="font-mono text-xs text-ink-primary">OverflowError</code>, and leak-free RAII fault unwinds).
           </p>
         </div>
 

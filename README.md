@@ -47,21 +47,34 @@ pac run hello.pa               # dev mode (bounds checks, auto-cleanup)
 pac run --mode prod hello.pa   # prod mode (LLVM -O2)
 ```
 
-### 2. Zero-Copy Python Acceleration (`from pa_lang import pa` & `pac build --shared`)
+### 2. Zero-Copy Python Acceleration (`from pa_lang import pa`, `libpa`, & `pac build --shared`)
 
-For stateless single-expression hot loops directly inside Python, use the fast lane (`from pa_lang import pa`, which compiles non-capturing `lambda` expressions into cached `.so`/`.pyd` kernels); for complex stateful/early-exit loops, compile `@export` `.pa` functions with `--shared`:
+Follow the 4-tier **`pa-py`** acceleration ladder from lightest to heaviest:
+
+1. **Prebuilt [`libpa`](https://github.com/palang-dev/libpa) wheels** (`pip install levenshtein-pa`) — zero compiler setup, up to 530&times; faster with `loop-template/`.
+2. **In-place Fast Lane (`from pa_lang import pa`)** — for stateless single-expression hot loops over contiguous buffers (`np.ndarray`, `array.array`, `bytes`, `memoryview`), auto-compiling non-capturing `lambda` expressions into private `0700`-cached `.so`/`.pyd` kernels:
 
 ```python
 from pa_lang import pa
 
-out = pa.map(lambda x: (x - 128.0) * 0.5, buf)   # auto-compiles & caches .so/.pyd
+out = pa.map(lambda x: (x - 128.0) * 0.5, buf)           # auto-compiles & caches .so/.pyd
+hits = pa.filter(lambda x: x > 0.0, buf)
+total = pa.reduce(lambda acc, x: acc + x * x, buf, 0.0)
 ```
+
+3. **Custom batch loops (`loop-template/`) & `@export` modules** — for stateful, multi-array, or early-exit loops, compile `@export` `.pa` functions with `--shared` (add `--bounds-check` for untrusted production inputs):
 
 ```bash
 pac build --shared --mode prod kernel.pa -o pa_kernel.so   # or pa_kernel.pyd on Windows
 ```
 
 For `.paw` Python bridges, `--relocatable` bundles, `pac doctor`, and the full AI workflow, see <https://palang.dev/quickstart>.
+
+### 3. Memory & Data Safety Guarantees
+
+- **Hardened Python boundaries (`@export`)**: CPython wrappers enforce `PyBUF_WRITABLE` on mutated `span[T]` params, strict `dtype`/`itemsize`/endianness validation, overlapping-buffer alias rejection, `OverflowError` on narrow ints (`u8`/`i32`/`u32`), and TLS RAII cleanup on `longjmp` fault unwinds.
+- **Zero-UB core primitives**: `span()` and overlap-safe `copy()` are bounds-checked in both `dev` and `prod`; heap `Vec`/`String` allocations guard `count * elem_size` overflow and OOM `NULL`; bit shifts guard out-of-range counts; raw `alloc`/`free` pointers are disabled by default (`PA_E006`, opt-in via `--allow-unsafe`); mutating a `Vec` while a `span` borrows it is rejected statically (`PA_E041`).
+- **Sensitive-data & `.paw` hygiene**: built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte compare); `--mode prod` redacts raw payload values in `pa_boundary_fault.json` by default (`PA_FAULT_SNAPSHOT=1` to opt in); `.paw` static security audit blocks `eval`/`exec`/`os.system`/`pickle`/`subprocess(..., shell=True)`/unsafe `yaml.load` (`PA_E091`).
 
 ---
 
@@ -107,7 +120,7 @@ pytest -q                          # run full compiler, runtime, LSP, doctor, an
 
 **Current (`v0.1.1` alpha):**
 - **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, `gcc` / `clang` / MSVC `cl`, LLVM via `llvmlite`.
-- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), `.paw` zero-copy CPython bridge with two-way customs, `--shared` guarded C-ABI libraries, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
+- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), hardened `--shared` / `--abi3` C-ABI libraries, `--bounds-check` / `--allow-unsafe`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 
 **Planned:**
 - Growing the [`libpa`](https://github.com/palang-dev/libpa) ecosystem (`levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`) for pre-compiled Python acceleration wheels and pure `.pa` libraries.

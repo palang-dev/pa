@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [Unreleased]
+
+### Added
+- **Python Fast Lane (`from pa_lang import pa`)**: compile stateless single-expression non-capturing `lambda` loops (`pa.map`, `pa.filter`, `pa.reduce`) over contiguous Python buffers (`np.ndarray`, `array.array`, `bytes`, `memoryview`) into cached native `.so`/`.pyd` kernels with private `0700` POSIX cache verification (`PA_CACHE_DIR`).
+- **`pa-py` agent skill**: 4-tier Python-first acceleration ladder (`libpa` wheels → `from pa_lang import pa` → `loop-template/` → `py-to-pa`), bundled in `pac skill`.
+- **Safe production bounds-check flag**: `pac build --mode prod --bounds-check` and `pac run --mode prod --bounds-check` retain runtime array/`Vec`/`span` index checks for untrusted production inputs.
+- **Sensitive-data intrinsics**: `zeroize(mut(buf))` (non-elidable memory wipe that LLVM `-O2` cannot dead-store-eliminate) and `ct_eq(a, b)` (constant-time byte comparison), plus no-custom-crypto rules across all bundled skills.
+- **Static safety & security diagnostics**: `PA_E006` (raw `alloc`/`free` disabled by default unless `--allow-unsafe`), `PA_E041` (mutating a `Vec`/`StackVec`/`String` while a `span`/`str_view` borrowing it is still live), `PA_E091` (blocking `eval`/`exec`/`os.system`/`os.popen`/`pickle`/`marshal`/`shelve`/`subprocess(..., shell=True)`/unsafe `yaml.load` in `.paw`), and `PA_W002` (audit warning for `subprocess`/`ctypes` imports in `.paw`).
+
+### Hardened
+- **`@export` CPython wrappers (`--shared` & `--abi3`)**: enforce `PyBUF_WRITABLE` on mutated `span[T]` params, strict `PyBUF_FORMAT`/`itemsize`/native-endianness checks, overlapping-buffer alias rejection, and `OverflowError` bounds checks on narrow integers (`u8`/`i32`/`u32`).
+- **Always-checked memory primitives**: `span()` (overflow-safe `start <= n` and `len <= n - start`) and `copy()` (bounds-checked, overlap-safe `llvm.memmove`) are enforced in both `dev` and `prod`; all heap `malloc`/`realloc` paths use checked overflow + OOM fault guards (`pa_alloc_checked` / `pa_realloc_checked`).
+- **Leak-free `--shared` fault unwinding**: intrusive TLS RAII cleanup stack automatically frees local `Vec`/`String`/`CSR` heap buffers before `longjmp` returns to the Python host.
+- **Bit-shift UB guards**: out-of-range constant shifts fail at compile time; variable shifts outside `0 <= s < bitwidth` raise `ValueError`.
+- **Production fault redaction**: `--mode prod` redacts raw input values in `pa_boundary_fault.json` by default (`snapshot_redacted: true`; set `PA_FAULT_SNAPSHOT=1` to opt in for debugging).
+- **Alias analysis (`PA_E089`)**: resolves local `span` variables back to their root container to catch `s = span(v, 0, 2); f(s, mut(v))`.
+
 ## [0.1.1] - 2026-11-25
 
 ### Added
