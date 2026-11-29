@@ -54,7 +54,8 @@ Trivial one-screen functions (a plain sum, a getter, `main` that just wires call
 9. **Strings are UTF-8 bytes**: `len("héllo")` is 6 and `s[i]` is a byte (`u8`), unlike Python's characters; do character-level work in a `.paw`.
 10. **`print` matches Python's `repr`** for ints, bools, strs and floats (`15.0`, `0.30000000000000004`, `1e+20`); `f32` values are printed as the widened `f64`.
 11. **Module-level constants**: `int`, `float`, `bool` and `str` constants (and arithmetic on them) are supported (`PI = 3.14159`, `TAU = 2.0 * PI`); other module-level statements are not.
-12. **Shared libraries never exit the host**: a fault in an `@export` function returns 0 and sets an error; the shell must check `pa_error_code()` after each call (`pa_error_message()`, `pa_error_json()`, `pa_error_clear()`) and turn it into an HTTP error (see `examples/web_shell/app.py: checked`).
+12. **Shared libraries never exit the host**: a fault in an `@export` function unwinds local RAII `Vec`/`String` buffers, returns 0, and sets an error; the CPython wrapper raises `RuntimeError` automatically. For untrusted production inputs, compile with `--mode prod --bounds-check`.
+13. **No raw `alloc`/`free` & no custom crypto**: Raw pointers are disabled (`PA_E006`); use `Vec`/`span`. Never hand-write encryption in `.pa`/`.paw` — keep crypto in `.paw` using audited libraries (`cryptography`, `secrets`, `hashlib.scrypt`, `hmac.compare_digest`), wipe sensitive `.pa` byte buffers with `zeroize(mut(buf))`, and compare secrets with `ct_eq(a, b)`. Avoid `eval`/`exec`/`pickle`/`os.system`/`subprocess(..., shell=True)` in `.paw` (`PA_E091`).
 
 ## ⚠ Semantic differences that silently change results
 **Both integer `//`/`%` AND float `%` on negative operands differ from Python.** Pa compiles them to C semantics (`sdiv`/`srem`/`frem`, truncation toward zero / `fmod`); Python floors toward negative infinity.

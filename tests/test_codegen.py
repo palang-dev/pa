@@ -1,5 +1,6 @@
 import ctypes
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -11,12 +12,13 @@ from pa_lang.build import BuildError, compile_pa
 SHARED_EXT = ".dll" if sys.platform == "win32" else ".dylib" if sys.platform == "darwin" else ".so"
 
 
-def run_pa(tmp_path, src, paws=None, expect_code=0, env=None, mode="dev"):
+def run_pa(tmp_path, src, paws=None, expect_code=0, env=None, mode="dev", allow_unsafe=False, bounds_check=False):
     for name, body in (paws or {}).items():
         (tmp_path / f"{name}.paw").write_text(textwrap.dedent(body), encoding="utf-8")
     main = tmp_path / "main.pa"
     main.write_text(textwrap.dedent(src), encoding="utf-8")
-    exe = compile_pa(str(main), out=str(tmp_path / "prog"), mode=mode)
+    exe = compile_pa(str(main), out=str(tmp_path / "prog"), mode=mode,
+                     allow_unsafe=allow_unsafe, bounds_check=bounds_check)
     r = subprocess.run([exe], capture_output=True, text=True, encoding="utf-8", cwd=tmp_path, env=env)
     assert r.returncode == expect_code, (r.stdout, r.stderr)
     return r
@@ -102,7 +104,7 @@ def test_value_semantics_deep_copy(tmp_path):
 
 
 def test_alloc_free_and_span(tmp_path):
-    r = run_pa(tmp_path, """
+    src = """
         def main():
             p = alloc(f64, 4)
             for i in range(4):
@@ -112,7 +114,10 @@ def test_alloc_free_and_span(tmp_path):
             print(p[3], s[0], len(s))
             free(p)
             return 0
-    """)
+    """
+    with pytest.raises(BuildError, match="PA_E006"):
+        run_pa(tmp_path, src)
+    r = run_pa(tmp_path, src, allow_unsafe=True)
     assert r.stdout.strip() == "4.5 2.0 2"
 
 
@@ -164,12 +169,16 @@ def test_paw_string_and_int_args(tmp_path):
     ("def f(x: f64) -> f64:\n    raise ValueError('boom')\n", "PY_TO_PA_OUT", "boom"),
 ])
 def test_inbound_customs_fault_report(tmp_path, body, direction, needle):
-    run_pa(tmp_path, "import w\n\ndef main():\n    y = w.f(1.0)\n    print(y)\n    return 0\n",
-           paws={"w": body}, expect_code=70, mode="prod")   # dev would reject these workers statically
+    src = "import w\n\ndef main():\n    y = w.f(1.0)\n    print(y)\n    return 0\n"
+    run_pa(tmp_path, src, paws={"w": body}, expect_code=70, mode="prod")   # dev would reject these workers statically
     fault = json.loads((tmp_path / "pa_boundary_fault.json").read_text())
     assert fault["direction"] == direction and fault["worker"] == "w.f"
     assert needle in fault["violation"]
-    assert fault["in_payload_snapshot"][0]["value"] == 1.0
+    assert fault.get("snapshot_redacted") is True and "value" not in fault["in_payload_snapshot"][0]
+    run_pa(tmp_path, src, paws={"w": body}, expect_code=70, mode="prod",
+           env={**os.environ, "PA_FAULT_SNAPSHOT": "1"})
+    fault_full = json.loads((tmp_path / "pa_boundary_fault.json").read_text())
+    assert fault_full["in_payload_snapshot"][0]["value"] == 1.0
 
 
 def test_outbound_customs_rejects_nan(tmp_path):
@@ -190,7 +199,8 @@ def test_outbound_customs_rejects_nan(tmp_path):
 def test_bisection_replay_of_snapshot(tmp_path):
     """5-second bisection: replay in_payload_snapshot against the bare .paw worker."""
     worker = "def f(x: f64) -> f64:\n    return None\n"
-    run_pa(tmp_path, "import w\n\ndef main():\n    y = w.f(2.5)\n    return 0\n", paws={"w": worker}, expect_code=70, mode="prod")
+    run_pa(tmp_path, "import w\n\ndef main():\n    y = w.f(2.5)\n    return 0\n", paws={"w": worker},
+           expect_code=70, mode="prod", env={**os.environ, "PA_FAULT_SNAPSHOT": "1"})
     snap = json.loads((tmp_path / "pa_boundary_fault.json").read_text())["in_payload_snapshot"]
     ns = {}
     exec("f64 = float\n" + worker, ns)

@@ -6,6 +6,7 @@
  *               reads pa_error_code() / pa_error_message() / pa_error_json() after each call.
  */
 #define _CRT_SECURE_NO_WARNINGS
+#include <limits.h>
 #include <math.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -35,7 +36,19 @@
 #define PA_EXPORT __attribute__((visibility("default")))
 #endif
 
-static PA_TLS jmp_buf *g_guard = NULL;
+typedef struct PaRaiiNode {
+    void **slot;
+    struct PaRaiiNode *prev;
+} PaRaiiNode;
+
+typedef struct PaGuard {
+    jmp_buf jb;
+    struct PaGuard *prev;
+    void *raii_mark;
+} PaGuard;
+
+static PA_TLS PaGuard *g_guard = NULL;
+static PA_TLS PaRaiiNode *g_raii_head = NULL;
 static PA_TLS int g_err_code = 0;
 static PA_TLS char g_err_msg[512];
 static PA_TLS char *g_err_json = NULL;
@@ -43,13 +56,32 @@ static void (*g_fault_hook)(void) = NULL;   /* e.g. release the GIL before unwin
 
 void pa_set_fault_hook(void (*hook)(void)) { g_fault_hook = hook; }
 
-void *pa_guard_enter(void *jb) {
-    void *prev = g_guard;
-    g_guard = (jmp_buf *)jb;
-    g_err_code = 0;
-    return prev;
+void *pa_raii_mark(void) { return (void *)g_raii_head; }
+void pa_raii_push(void *node_mem, void **data_ptr_slot) {
+    PaRaiiNode *n = (PaRaiiNode *)node_mem;
+    n->slot = data_ptr_slot;
+    n->prev = g_raii_head;
+    g_raii_head = n;
 }
-void pa_guard_leave(void *prev) { g_guard = (jmp_buf *)prev; }
+void pa_raii_restore(void *mark) { g_raii_head = (PaRaiiNode *)mark; }
+static void pa_raii_unwind(PaRaiiNode *mark) {
+    while (g_raii_head && g_raii_head != mark) {
+        PaRaiiNode *n = g_raii_head;
+        g_raii_head = n->prev;
+        if (n->slot && *n->slot) {
+            free(*n->slot);
+            *n->slot = NULL;
+        }
+    }
+}
+
+void pa_guard_enter(PaGuard *g) {
+    g->prev = g_guard;
+    g->raii_mark = (void *)g_raii_head;
+    g_guard = g;
+    g_err_code = 0;
+}
+void pa_guard_leave(PaGuard *g) { g_guard = g->prev; }
 
 PA_EXPORT int pa_error_code(void) { return g_err_code; }
 PA_EXPORT const char *pa_error_message(void) { return g_err_msg; }
@@ -59,13 +91,14 @@ PA_EXPORT void pa_error_clear(void) { g_err_code = 0; g_err_msg[0] = 0; free(g_e
 void pa_fault_raise(const char *file_default, const char *summary, const char *json) {
     if (g_fault_hook) g_fault_hook();
     if (g_guard) {
+        PaGuard *g = g_guard;
+        g_guard = g->prev;
+        pa_raii_unwind((PaRaiiNode *)g->raii_mark);
         g_err_code = 70;
         snprintf(g_err_msg, sizeof g_err_msg, "%s", summary);
         free(g_err_json);
         g_err_json = PA_STRDUP(json);
-        jmp_buf *g = g_guard;
-        g_guard = NULL;
-        longjmp(*g, 1);
+        longjmp(g->jb, 1);
     }
     const char *path = getenv("PA_FAULT_PATH");
     FILE *f = fopen(path ? path : file_default, "w");
@@ -102,6 +135,63 @@ void pa_rt_index_fault(int64_t idx, int64_t len, int64_t line, const char *func)
     char d[160];
     snprintf(d, sizeof d, "index %lld out of range for length %lld", (long long)idx, (long long)len);
     pa_rt_fault("IndexError", d, line, func);
+}
+
+/* Checked heap allocation: guards against negative counts, count*elem_size overflow, and OOM NULL. */
+void *pa_alloc_checked(int64_t count, int64_t elem_size, int64_t line, const char *func) {
+    if (count < 0 || elem_size <= 0) {
+        pa_rt_fault("ValueError", "negative allocation count or invalid element size", line, func);
+    }
+    if ((uint64_t)count > (uint64_t)SIZE_MAX / (uint64_t)elem_size) {
+        pa_rt_fault("OverflowError", "allocation size overflow", line, func);
+    }
+    size_t nbytes = (size_t)count * (size_t)elem_size;
+    void *p = malloc(nbytes > 0 ? nbytes : 1);
+    if (!p) {
+        pa_rt_fault("MemoryError", "out of memory during allocation", line, func);
+    }
+    return p;
+}
+
+void *pa_realloc_checked(void *ptr, int64_t count, int64_t elem_size, int64_t line, const char *func) {
+    if (count < 0 || elem_size <= 0) {
+        pa_rt_fault("ValueError", "negative reallocation count or invalid element size", line, func);
+    }
+    if ((uint64_t)count > (uint64_t)SIZE_MAX / (uint64_t)elem_size) {
+        pa_rt_fault("OverflowError", "reallocation size overflow", line, func);
+    }
+    size_t nbytes = (size_t)count * (size_t)elem_size;
+    void *p = realloc(ptr, nbytes > 0 ? nbytes : 1);
+    if (!p) {
+        pa_rt_fault("MemoryError", "out of memory during reallocation", line, func);
+    }
+    return p;
+}
+
+/* Wipe sensitive memory so LLVM/C dead-store elimination cannot remove the clearing writes. */
+void pa_zeroize(void *ptr, int64_t nbytes) {
+    if (!ptr || nbytes <= 0) return;
+    volatile unsigned char *vp = (volatile unsigned char *)ptr;
+    for (int64_t i = 0; i < nbytes; i++) {
+        vp[i] = 0;
+    }
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
+#endif
+}
+
+/* Constant-time byte comparison to prevent timing side-channels on secrets/MACs/tokens. */
+int32_t pa_ct_eq(const void *a, int64_t na, const void *b, int64_t nb) {
+    if (na != nb) return 0;
+    if (na <= 0) return 1;
+    if (!a || !b) return 0;
+    const volatile uint8_t *pa_ = (const volatile uint8_t *)a;
+    const volatile uint8_t *pb_ = (const volatile uint8_t *)b;
+    uint8_t diff = 0;
+    for (int64_t i = 0; i < na; i++) {
+        diff |= (uint8_t)(pa_[i] ^ pb_[i]);
+    }
+    return diff == 0 ? 1 : 0;
 }
 
 /* ---- print helpers: Python-compatible formatting ------------------------------------------ */

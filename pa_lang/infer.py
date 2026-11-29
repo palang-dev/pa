@@ -38,6 +38,7 @@ class FuncInfo:
     copy_lines: dict = field(default_factory=dict)   # line -> bytes
     hints: list = field(default_factory=list)        # (line, name, text) -- detailed flavour
     hints_simple: list = field(default_factory=list) # (line, name, text) -- default, lowest mental load
+    span_locals: dict = field(default_factory=dict)  # span var -> root container var
 
 
 @dataclass
@@ -175,11 +176,20 @@ class FuncInferer:
         self.finalize_lists()
         self.check_allocs()
         self.check_span_escape()
+        self.info.span_locals = {k: self._span_root(v) for k, v in self.span_locals.items()}
         rts = [resolve(t) for _, t in self.returns if t != VOID]
         self.info.ret = rts[0] if rts else VOID
         for local in self.info.locals.values():
             local.type = resolve(local.type)
             self.env[local.name] = local.type
+
+    def _span_root(self, name: str) -> str:
+        seen = set()
+        cur = name
+        while cur in self.span_locals and cur not in seen:
+            seen.add(cur)
+            cur = self.span_locals[cur]
+        return cur
 
     # ---- statements --------------------------------------------------
     def block(self, stmts) -> None:
@@ -286,12 +296,14 @@ class FuncInferer:
             if fname == "alloc":
                 self.allocs[name] = s.lineno
             elif fname == "span" and val.args and isinstance(val.args[0], ast.Name):
-                self.span_locals[name] = val.args[0].id
+                self.span_locals[name] = self._span_root(val.args[0].id)
         elif isinstance(val, ast.Subscript) and isinstance(val.slice, ast.Slice) and isinstance(val.value, ast.Name):
-            self.span_locals[name] = val.value.id
+            self.span_locals[name] = self._span_root(val.value.id)
         elif isinstance(val, ast.Subscript) and not isinstance(val.slice, ast.Tuple) and isinstance(val.value, ast.Name):
             if is_csr(self.env.get(val.value.id, UNKNOWN)):
-                self.span_locals[name] = val.value.id
+                self.span_locals[name] = self._span_root(val.value.id)
+        elif isinstance(val, ast.Name) and val.id in self.span_locals:
+            self.span_locals[name] = self._span_root(val.id)
         t = self.expr(val)
         if isinstance(val, ast.Name):
             t = self.value_copy(name, val, t, s)
@@ -628,6 +640,13 @@ class FuncInferer:
             return VOID
         if n in ("copy", "free"):
             return VOID
+        if n == "zeroize":
+            if arg_ts and resolve(arg_ts[0]) == STR_VIEW:
+                self.sink.report("PA_E050", e, "cannot zeroize read-only str_view (use a mutable byte buffer / Vec[u8])",
+                                 inferred_context={"callee": "zeroize"})
+            return VOID
+        if n == "ct_eq":
+            return BOOL
         if n in ("int", "int64", "i64"):
             return I64
         if n in ("int32", "i32"):
@@ -949,6 +968,7 @@ def analyze(tree: ast.Module, sink: Optional[DiagnosticSink] = None, source: str
             break
     run_pass(sink)
     check_aliases(mod, sink)
+    check_span_invalidation(mod, sink)
     check_temp_strings(mod, sink)
     for fi in mod.funcs.values():
         build_hints(fi)
@@ -995,12 +1015,14 @@ def check_declared_return(fi: FuncInfo, declared: Type, sink: DiagnosticSink) ->
                           "replacement": f"-> {annotation_str(fi.ret)}"}])
 
 
-def _alias_root(e) -> Optional[str]:
+def _alias_root(e, span_locals: Optional[dict] = None) -> Optional[str]:
     if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "span" and e.args:
-        return _alias_root(e.args[0])
+        return _alias_root(e.args[0], span_locals)
     while isinstance(e, (ast.Attribute, ast.Subscript)):
         e = e.value
-    return e.id if isinstance(e, ast.Name) else None
+    if isinstance(e, ast.Name):
+        return span_locals.get(e.id, e.id) if span_locals else e.id
+    return None
 
 
 def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
@@ -1008,8 +1030,10 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
 
     Scalar subscript/attribute reads (e.g. `halfedges[ar]`) are loaded by value before the call
     and do not borrow a pointer, so they are allowed alongside `mut(halfedges)`.
+    Also resolves local span variables back to their underlying root container.
     """
     for fi in mod.funcs.values():
+        sl = fi.span_locals
         for n in ast.walk(fi.node):
             if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in mod.funcs):
                 continue
@@ -1019,13 +1043,14 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
             for a in args:
                 if isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut" \
                         and a.args and isinstance(a.args[0], ast.Name):
-                    muts.append(a.args[0].id)
-                    borrows.append(a.args[0].id)
+                    root = sl.get(a.args[0].id, a.args[0].id)
+                    muts.append(root)
+                    borrows.append(root)
                 else:
-                    r = _alias_root(a)
+                    r = _alias_root(a, sl)
                     if r is not None:
                         t = resolve(mod.expr_types.get(id(a), UNKNOWN))
-                        if is_aggregate(t) or isinstance(t, Span) or t == UNKNOWN:
+                        if is_aggregate(t) or isinstance(t, Span) or t == STR_VIEW or t == UNKNOWN:
                             borrows.append(r)
             for m in dict.fromkeys(muts):
                 if borrows.count(m) > 1:
@@ -1036,6 +1061,128 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                                               "the other view would dangle (use-after-free)"],
                                 patches=[{"line": n.lineno,
                                           "replacement": f"copy_of_{m} = {m}\n{name}(... mut({m}) ..., copy_of_{m})"}])
+
+
+def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
+    """PA_E041: catch reading a span/str_view after its reallocatable Vec/String owner was mutated."""
+    def _is_reallocatable(fi: FuncInfo, name: str) -> bool:
+        loc = fi.locals.get(name)
+        if loc is None:
+            return False
+        rt = resolve(loc.type)
+        return isinstance(rt, (Vec, StackVec))  # includes StrOwned, CSR Vec[Vec[T]], and StackVec
+
+    def _span_source(expr, active: dict, fi: FuncInfo) -> Optional[str]:
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "span" \
+                and expr.args and isinstance(expr.args[0], ast.Name):
+            base = expr.args[0].id
+            return active[base][0] if base in active else base
+        if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice) and isinstance(expr.value, ast.Name):
+            base = expr.value.id
+            return active[base][0] if base in active else base
+        if isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Tuple) and isinstance(expr.value, ast.Name):
+            base = expr.value.id
+            loc = fi.locals.get(base)
+            if loc is not None and is_csr(loc.type):
+                return base
+        if isinstance(expr, ast.Name) and expr.id in active:
+            return active[expr.id][0]
+        return None
+
+    for fi in mod.funcs.values():
+        if not fi.span_locals:
+            continue
+        reported: set = set()
+
+        def check_reads(expr, invalid: dict) -> None:
+            if expr is None or not invalid:
+                return
+            for x in ast.walk(expr):
+                if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load) and x.id in invalid:
+                    key = (x.id, x.lineno)
+                    if key not in reported:
+                        reported.add(key)
+                        owner, mut_line = invalid[x.id]
+                        sink.report(
+                            "PA_E041", x,
+                            f"span '{x.id}' over '{owner}' is used after '{owner}' was mutated at line {mut_line}",
+                            inferred_context={"span": x.id, "owner": owner, "mutation_line": mut_line},
+                            causal_chain=[f"'{x.id}' borrows memory from '{owner}'",
+                                          f"'{owner}' may reallocate at line {mut_line}",
+                                          f"reading '{x.id}' at line {x.lineno} risks use-after-free"],
+                        )
+
+        def invalidate_owner(owner: str, line: int, active: dict, invalid: dict) -> None:
+            if not _is_reallocatable(fi, owner):
+                return
+            for sv, (ov, _) in list(active.items()):
+                if ov == owner:
+                    invalid[sv] = (owner, line)
+
+        def check_call_muts(expr, active: dict, invalid: dict) -> None:
+            if expr is None:
+                return
+            for x in ast.walk(expr):
+                if isinstance(x, ast.Call):
+                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear") \
+                            and isinstance(x.func.value, ast.Name):
+                        invalidate_owner(x.func.value.id, x.lineno, active, invalid)
+                    elif isinstance(x.func, ast.Name) and x.func.id == "mut" and x.args \
+                            and isinstance(x.args[0], ast.Name):
+                        invalidate_owner(x.args[0].id, x.lineno, active, invalid)
+
+        def flow(stmts, active: dict, invalid: dict):
+            active = dict(active)
+            invalid = dict(invalid)
+            for s in stmts:
+                if isinstance(s, ast.Assign):
+                    check_reads(s.value, invalid)
+                    check_call_muts(s.value, active, invalid)
+                    for t in s.targets:
+                        if isinstance(t, ast.Name):
+                            src = _span_source(s.value, active, fi)
+                            if src is not None and _is_reallocatable(fi, src):
+                                active[t.id] = (src, s.lineno)
+                                invalid.pop(t.id, None)
+                            else:
+                                active.pop(t.id, None)
+                                invalid.pop(t.id, None)
+                                invalidate_owner(t.id, s.lineno, active, invalid)
+                        else:
+                            check_reads(t, invalid)
+                elif isinstance(s, ast.AugAssign):
+                    check_reads(s.value, invalid)
+                    check_call_muts(s.value, active, invalid)
+                    if isinstance(s.target, ast.Name):
+                        invalidate_owner(s.target.id, s.lineno, active, invalid)
+                    else:
+                        check_reads(s.target, invalid)
+                elif isinstance(s, ast.Expr):
+                    check_reads(s.value, invalid)
+                    check_call_muts(s.value, active, invalid)
+                elif isinstance(s, ast.Return):
+                    check_reads(s.value, invalid)
+                    check_call_muts(s.value, active, invalid)
+                    return active, invalid
+                elif isinstance(s, ast.If):
+                    check_reads(s.test, invalid)
+                    check_call_muts(s.test, active, invalid)
+                    a1, i1 = flow(s.body, active, invalid)
+                    a2, i2 = flow(s.orelse, active, invalid)
+                    active = {**a1, **a2}
+                    invalid = {**i1, **i2}
+                elif isinstance(s, (ast.For, ast.While)):
+                    hdr = s.iter if isinstance(s, ast.For) else s.test
+                    check_reads(hdr, invalid)
+                    check_call_muts(hdr, active, invalid)
+                    a1, i1 = flow(s.body, active, invalid)
+                    # Second pass catches spans defined before the loop and invalidated on the previous iteration
+                    a2, i2 = flow(s.body, {**active, **a1}, {**invalid, **i1})
+                    active = {**active, **a2}
+                    invalid = {**invalid, **i2}
+            return active, invalid
+
+        flow(fi.node.body, {}, {})
 
 
 def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:

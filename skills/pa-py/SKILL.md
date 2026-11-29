@@ -29,7 +29,7 @@ Choose the lightest tier that cleanly covers the hot loop:
 - **Guardrails**:
   - `lambda` **must be non-capturing** (only parameters, finite int/float/bool constants, module-level scalar constants, scalar casts, `abs`/`min`/`max`, and `math.*`). Closures, comprehensions, subscripts, or external objects raise `PaLambdaError`.
   - Input must be C-contiguous (`np.ascontiguousarray(arr)` if sliced, or `array.array` instead of a Python `list`), or `PaBoundaryError` is raised.
-  - Use `mode="dev"` during testing to trap `NaN`/`Inf` at the boundary; default `mode="prod"` runs unboxed at full LLVM `-O2` speed and caches under `~/.cache/pa/` (override with `PA_CACHE_DIR`).
+  - Use `mode="dev"` during testing to trap `NaN`/`Inf` at the boundary; default `mode="prod"` runs unboxed at full LLVM `-O2` speed and caches under a private `0700` directory `~/.cache/pa/` (override with `PA_CACHE_DIR` — group/world-writable or symlinked cache paths are rejected).
   - Note: pure `.pa` source files still forbid `lambda` (`PA_E003`); `pa` translates the single expression into a standard `.pa` loop behind the scenes.
 
 ### Tier 3 (Complex Batch Loops): `loop-template/` Custom `.so` / `.pyd`
@@ -39,8 +39,11 @@ Choose the lightest tier that cleanly covers the hot loop:
   - `PaLambdaError` (closure capture, multi-statement logic, or > 6 branches).
 - Clone/copy the package's `loop-template/custom_batch.pa`, edit **only** the `# === BEGIN USER LOOP BODY ===` section (zero-copy `span[...]` In/Out buffers are already wired), and compile a direct-import native module:
   ```bash
-  pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so   # .pyd on Windows
+  pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so   # add --bounds-check for untrusted inputs
   ```
+- **Boundary & Sensitive-Data Guardrails**:
+  - `@export` CPython wrappers enforce writable buffer checks (`PyBUF_WRITABLE` on mutated `span` params), strict `dtype`/`itemsize` format validation, overlapping-buffer alias rejection, and narrow-integer `OverflowError` checks.
+  - Never hand-write custom crypto in `.pa`; wipe sensitive mutable buffers with `zeroize(mut(buf))` and compare secrets with `ct_eq(a, b)`.
 - **Never** emit a standalone `.exe` / executable for Python acceleration — always use `--shared`.
 
 ### Tier 4 (Whole-Module Port): Switch to `py-to-pa`

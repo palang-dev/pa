@@ -140,9 +140,6 @@ def inspect_buffer(buf: Any, mode: str) -> BufferSpec:
             raise PaBoundaryError("Input buffer must be C-contiguous.")
         orig_shape = tuple(mv.shape)
         if mv.ndim > 1:
-            mv = mv.cast("B")
-            # Keep original item format via 1D cast? Wait: itemsize changes on cast('B')!
-            # We only need 1D view when ndim == 1; multi-dim non-numpy buffers are rare but cast(fmt) keeps format:
             raise PaBoundaryError("Multi-dimensional non-numpy buffers are not supported; pass a 1D buffer or numpy.ndarray.")
 
     in_t = _dtype_from_format(mv.format, mv.itemsize)

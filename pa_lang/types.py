@@ -300,9 +300,11 @@ def promote(a: Type, b: Type) -> Type:
 INTRINSICS = {
     "mut": "mut(x) -> explicit mutable borrow",
     "span": "span(arr, start, len) -> zero-copy view",
-    "copy": "copy(dst, src, count) -> llvm.memcpy",
-    "alloc": "alloc(T, n) -> ptr[T]",
-    "free": "free(p)",
+    "copy": "copy(dst, src, count) -> checked memmove",
+    "zeroize": "zeroize(mut(buf)) -> securely wipe memory (non-elidable)",
+    "ct_eq": "ct_eq(a, b) -> constant-time byte equality (bool)",
+    "alloc": "alloc(T, n) -> ptr[T] (requires --allow-unsafe)",
+    "free": "free(p) (requires --allow-unsafe)",
 }
 MATH_UNARY = ("sin", "cos", "tan", "sqrt", "atan", "exp", "log", "floor", "ceil")
 MATH_BINARY = ("atan2", "pow")

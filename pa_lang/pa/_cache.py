@@ -6,6 +6,7 @@ import importlib.util
 import os
 import platform
 import shutil
+import stat
 import sys
 import sysconfig
 import tempfile
@@ -47,7 +48,36 @@ def clear_cache(cache_dir: str | os.PathLike | None = None, mem_only: bool = Fal
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _verify_private_path(p: Path, *, is_dir: bool) -> None:
+    """Reject symlinked, foreign-owned, or group/world-writable cache paths on POSIX."""
+    if os.name != "posix":
+        return
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"Refusing to use symlinked Pa cache path: {p}")
+    if is_dir and not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"Pa cache path is not a directory: {p}")
+    if not is_dir and not stat.S_ISREG(st.st_mode):
+        raise PermissionError(f"Pa cached module is not a regular file: {p}")
+    if st.st_uid != os.getuid():
+        raise PermissionError(f"Refusing to trust Pa cache path not owned by current user: {p}")
+    if (st.st_mode & 0o022) != 0:
+        raise PermissionError(
+            f"Refusing to load/write Pa cache path with group/world write permissions ({oct(stat.S_IMODE(st.st_mode))}): {p}. "
+            "Fix permissions with `chmod 700` or point PA_CACHE_DIR to a private directory."
+        )
+
+
+def _ensure_private_cache_dir(root: Path) -> None:
+    if not root.exists():
+        root.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(root, 0o700)
+    _verify_private_path(root, is_dir=True)
+
+
 def _load_ext(mod_name: str, so_path: Path) -> types.ModuleType:
+    _verify_private_path(so_path, is_dir=False)
     spec = importlib.util.spec_from_file_location(mod_name, str(so_path))
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Failed to load compiled Pa extension {so_path}")
@@ -95,18 +125,21 @@ def get_or_compile(
     ext = ".pyd" if sys.platform == "win32" else ".so"
     so_path = root / f"{mod_name}{ext}"
 
-    if so_path.is_file():
+    if so_path.exists():
+        _verify_private_path(root, is_dir=True)
         mod = _load_ext(mod_name, so_path)
         _MEM_CACHE[mem_key] = mod
         _STATS["disk_hits"] += 1
         return mod
 
-    root.mkdir(parents=True, exist_ok=True)
+    _ensure_private_cache_dir(root)
     with tempfile.TemporaryDirectory(dir=root, prefix="build_") as tmp:
         src_path = Path(tmp) / "kernel.pa"
         tmp_so = Path(tmp) / f"{mod_name}{ext}"
         src_path.write_text(pa_source, encoding="utf-8")
         compile_pa(str(src_path), out=str(tmp_so), shared=True, mode=mode)
+        if os.name == "posix":
+            os.chmod(tmp_so, 0o700)
         os.replace(tmp_so, so_path)
 
     mod = _load_ext(mod_name, so_path)

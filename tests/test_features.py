@@ -336,6 +336,7 @@ def test_runtime_customs_deep_in_dev_light_in_prod(tmp_path):
 
 def test_prod_still_catches_scalar_nan_and_truncates_snapshot(tmp_path):
     import json
+    import os
     src = """
         import w
 
@@ -346,7 +347,14 @@ def test_prod_still_catches_scalar_nan_and_truncates_snapshot(tmp_path):
             n = w.f(big, bad)
             return 0
     """
-    run_pa(tmp_path, src, paws={"w": "def f(a: span[f64], x: f64) -> f64:\n    return x\n"}, expect_code=70, mode="prod")
+    paw = {"w": "def f(a: span[f64], x: f64) -> f64:\n    return x\n"}
+    # Default prod redacts raw payload values to avoid leaking sensitive data to disk
+    run_pa(tmp_path, src, paws=paw, expect_code=70, mode="prod")
+    redacted = json.loads((tmp_path / "pa_boundary_fault.json").read_text())
+    assert "NaN" in redacted["violation"] and redacted.get("snapshot_redacted") is True
+    assert redacted["in_payload_snapshot"][0]["len"] == 100 and "values" not in redacted["in_payload_snapshot"][0]
+    # Opt-in PA_FAULT_SNAPSHOT=1 restores truncated 16-element prod snapshot for debugging
+    run_pa(tmp_path, src, paws=paw, expect_code=70, mode="prod", env={**os.environ, "PA_FAULT_SNAPSHOT": "1"})
     fault = json.loads((tmp_path / "pa_boundary_fault.json").read_text())
     assert "NaN" in fault["violation"]
     buf = fault["in_payload_snapshot"][0]

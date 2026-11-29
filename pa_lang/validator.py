@@ -60,9 +60,10 @@ def max_nesting(stmts, depth: int = 0) -> tuple:
 
 # ---------------------------------------------------------------------------
 class Validator:
-    def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None):
+    def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None, allow_unsafe: bool = False):
         self.tree, self.sink = tree, sink
         self.search_dirs = search_dirs or []
+        self.allow_unsafe = allow_unsafe
         self.paw_aliases = self.collect_paw_aliases()
         self.funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
         for n in ast.walk(tree):
@@ -159,6 +160,16 @@ class Validator:
             if name in FORBIDDEN_CALLS:
                 self.sink.report("PA_E003", n, f"'{name}()' (eval/reflection) is forbidden",
                                  inferred_context={"construct": name})
+            if name in ("alloc", "free") and not self.allow_unsafe:
+                self.sink.report("PA_E006", n, f"raw pointer intrinsic '{name}()' is disabled by default (pass --allow-unsafe to enable)",
+                                 inferred_context={"construct": name},
+                                 causal_chain=[f"'{name}()' bypasses RAII and bounds checks",
+                                               "use RAII Vec ([0] * n) and span(...) instead"])
+            if name == "zeroize" and n.args and not self.is_mut_call(n.args[0]):
+                self.sink.report("PA_E050", n, "'zeroize' mutates its buffer in place; wrap the argument in mut(...)",
+                                 inferred_context={"callee": "zeroize"},
+                                 patches=[{"line": n.lineno, "original": ast.unparse(n.args[0]),
+                                           "replacement": f"mut({ast.unparse(n.args[0])})"}])
             if name in ("dict", "set", "tuple"):
                 self.sink.report("PA_E031", n, f"{name}() is not an allowed Pa data type",
                                  inferred_context={"construct": name})
@@ -460,6 +471,13 @@ class Validator:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in LIST_MUTATORS \
                     and isinstance(n.func.value, ast.Name) and n.func.value.id in params:
                 out.add(n.func.value.id)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("zeroize", "copy") and n.args:
+                arg0 = n.args[0]
+                if Validator.is_mut_call(arg0) and arg0.args:
+                    arg0 = arg0.args[0]
+                r = Validator.root_name(arg0)
+                if r in params:
+                    out.add(r)
         return out
 
 
@@ -471,7 +489,7 @@ def default_search_dirs(filename: str) -> list:
 
 
 def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = None, search_dirs=None,
-                 mode: str = "dev") -> list:
+                 mode: str = "dev", allow_unsafe: bool = False) -> list:
     """Run all front-end checks. kind: 'pa' (default) or 'paw' (inferred from *.paw).
 
     mode 'dev' additionally runs the deep static In -> Out lint of .paw bodies; 'prod' only checks signatures.
@@ -484,10 +502,10 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
         return sink.items
     kind = kind or ("paw" if filename.endswith(".paw") else "pa")
     if kind == "paw":
-        parse_paw(source, filename, sink, lint=(mode == "dev"))
+        parse_paw(source, filename, sink, lint=(mode == "dev"), allow_unsafe=allow_unsafe)
     else:
         dirs = search_dirs if search_dirs is not None else default_search_dirs(filename)
-        Validator(tree, sink, dirs).run()
+        Validator(tree, sink, dirs, allow_unsafe=allow_unsafe).run()
         linked_tree, imported_pa, paw_paths = link_modules(tree, filename, dirs, sink)
         extra_diags = []
         for dep_path in imported_pa:
@@ -500,11 +518,11 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
                 dep_sink.report("PA_E000", None, f"syntax error: {e.msg}", line=e.lineno or 1)
             else:
                 dep_dirs = [os.path.dirname(os.path.abspath(dep_path))] + [d for d in dirs if d != os.path.dirname(os.path.abspath(dep_path))]
-                Validator(dep_tree, dep_sink, dep_dirs).run()
+                Validator(dep_tree, dep_sink, dep_dirs, allow_unsafe=allow_unsafe).run()
             extra_diags.extend(dep_sink.items)
         if imported_pa:
             # Cross-module checks (mut() requirements, .paw calls in loops, >2 positional args) on entry functions
-            lv = Validator(linked_tree, sink, dirs)
+            lv = Validator(linked_tree, sink, dirs, allow_unsafe=allow_unsafe)
             lv.paw_aliases |= set(paw_paths.keys())
             lv.boundary_funcs = lv.compute_pycalling()
             lv.mutated = lv.compute_mutated()
@@ -527,7 +545,7 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
     return sink.items
 
 
-def check_file(path: str, mode: str = "dev", include_dirs=None) -> list:
+def check_file(path: str, mode: str = "dev", include_dirs=None, allow_unsafe: bool = False) -> list:
     with open(path, encoding="utf-8") as f:
         dirs = default_search_dirs(path) + list(include_dirs or [])
-        return check_source(f.read(), path, search_dirs=dirs, mode=mode)
+        return check_source(f.read(), path, search_dirs=dirs, mode=mode, allow_unsafe=allow_unsafe)

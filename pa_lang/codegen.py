@@ -25,6 +25,7 @@ F32T, F64T, VOIDT = ir.FloatType(), ir.DoubleType(), ir.VoidType()
 VEC = ir.LiteralStructType([PTR, I64T, I64T])
 CSR = ir.LiteralStructType([VEC, VEC])
 VIEW = ir.LiteralStructType([PTR, I64T])
+RAII_NODE = ir.LiteralStructType([PTR, PTR])
 PAARG = ir.LiteralStructType([I32T, I32T, I64T, F64T, PTR, I64T])
 PARET = ir.LiteralStructType([I64T, F64T, PTR, I64T])
 TAG_INT, TAG_FLOAT, TAG_BOOL, TAG_STR, TAG_BUF, TAG_VOID = range(6)
@@ -69,8 +70,9 @@ def ci(n: int, ty=I32T) -> ir.Constant:
 
 class ModuleGen:
     def __init__(self, tree: ast.Module, info: ModuleInfo, filename: str = "<mem>", shared: bool = False,
-                 mode: str = "dev"):
+                 mode: str = "dev", bounds_check: bool = False):
         self.tree, self.info, self.shared, self.mode = tree, info, shared, mode
+        self.check_bounds = (mode == "dev") or bounds_check
         self.m = ir.Module(name=filename)
         self.struct_cache: dict = {}
         self.strings: dict = {}
@@ -80,6 +82,13 @@ class ModuleGen:
         self.malloc = d("malloc", PTR, [I64T])
         self.realloc = d("realloc", PTR, [PTR, I64T])
         self.free = d("free", VOIDT, [PTR])
+        self.alloc_checked = d("pa_alloc_checked", PTR, [I64T, I64T, I64T, PTR])
+        self.realloc_checked = d("pa_realloc_checked", PTR, [PTR, I64T, I64T, I64T, PTR])
+        self.raii_mark = d("pa_raii_mark", PTR, [])
+        self.raii_push = d("pa_raii_push", VOIDT, [PTR, PTR])
+        self.raii_restore = d("pa_raii_restore", VOIDT, [PTR])
+        self.pa_zeroize = d("pa_zeroize", VOIDT, [PTR, I64T])
+        self.pa_ct_eq = d("pa_ct_eq", I32T, [PTR, I64T, PTR, I64T])
         self.printf = d("printf", I32T, [PTR], True)
         self.memcmp = d("memcmp", I32T, [PTR, PTR, I64T])
         self.rt_fault = d("pa_rt_fault", VOIDT, [PTR, PTR, I64T, PTR])
@@ -92,6 +101,7 @@ class ModuleGen:
         self.p_sep = d("pa_print_sep", VOIDT, [])
         self.p_nl = d("pa_print_nl", VOIDT, [])
         self.memcpy = d("llvm.memcpy.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
+        self.memmove = d("llvm.memmove.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
         self.call_paw = d("pa_call_paw", VOIDT, [PTR, PTR, PTR, I32T, I32T, I32T, I32T, PTR])
         self.math_fns = {n: d(n, F64T, [F64T]) for n in MATH_UNARY}
         self.math_fns.update({n: d(n, F64T, [F64T, F64T]) for n in MATH_BINARY})
@@ -254,6 +264,19 @@ class FnGen:
     def memcpy(self, dst, src, nbytes):
         self.b.call(self.mg.memcpy, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
 
+    def memmove(self, dst, src, nbytes):
+        self.b.call(self.mg.memmove, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
+
+    def checked_alloc(self, count, elem_size: int, node=None):
+        cnt = ci(count, I64T) if isinstance(count, int) else count
+        return self.b.call(self.mg.alloc_checked, [cnt, ci(elem_size, I64T), ci(getattr(node, "lineno", 0), I64T),
+                                                   self.mg.cstr(self.fi.name)])
+
+    def checked_realloc(self, ptr, count, elem_size: int, node=None):
+        cnt = ci(count, I64T) if isinstance(count, int) else count
+        return self.b.call(self.mg.realloc_checked, [ptr, cnt, ci(elem_size, I64T), ci(getattr(node, "lineno", 0), I64T),
+                                                     self.mg.cstr(self.fi.name)])
+
     def fault(self, kind: str, detail: str, node) -> None:
         b = self.b
         b.call(self.mg.rt_fault, [self.mg.cstr(kind), self.mg.cstr(detail), ci(getattr(node, "lineno", 0), I64T),
@@ -269,8 +292,8 @@ class FnGen:
         self.b.position_at_end(good)
 
     def check_index(self, idx, n, node) -> None:
-        """dev mode: 0 <= idx < n (a negative index is out of range by design)."""
-        if self.mg.mode != "dev":
+        """dev mode (or --bounds-check): 0 <= idx < n (a negative index is out of range by design)."""
+        if not self.mg.check_bounds:
             return
         good, bad = self.fn.append_basic_block("idx.ok"), self.fn.append_basic_block("idx.bad")
         self.b.cbranch(self.b.icmp_unsigned("<", idx, n), good, bad)
@@ -313,6 +336,25 @@ class FnGen:
         for name, loc in fi.locals.items():
             if name not in self.slots:
                 self.init_local(name, loc.type)
+        # Register non-escaping local heap Vecs on the TLS RAII stack so --shared longjmp never leaks them.
+        self.raii_mark = None
+        raii_locals = [
+            (name, slot, t)
+            for name, (slot, t) in self.slots.items()
+            if (loc := fi.locals.get(name)) and name not in fi.params and isinstance(t, Vec)
+            and not loc.escapes and name not in self.returned
+        ]
+        if raii_locals:
+            self.raii_mark = self.entry_b.call(self.mg.raii_mark, [])
+            for name, slot, t in raii_locals:
+                if is_csr(t):
+                    n1 = self.alloca(RAII_NODE, name + ".raii_d")
+                    n2 = self.alloca(RAII_NODE, name + ".raii_o")
+                    self.entry_b.call(self.mg.raii_push, [n1, self.csr_data(slot, self.entry_b)])
+                    self.entry_b.call(self.mg.raii_push, [n2, self.csr_offs(slot, self.entry_b)])
+                else:
+                    nd = self.alloca(RAII_NODE, name + ".raii")
+                    self.entry_b.call(self.mg.raii_push, [nd, slot])
         self.block(fi.node.body)
         if not self.terminated():
             self.emit_return_value(None)
@@ -418,8 +460,10 @@ class FnGen:
             self.b.store(ci(0, I64T), self.b.gep(slot, [ci(0), ci(1)], inbounds=True, source_etype=VEC))
 
     def free_vec(self, slot) -> None:
-        p = self.b.load(self.b.gep(slot, [ci(0), ci(0)], inbounds=True, source_etype=VEC), typ=PTR)
+        hp0 = self.b.gep(slot, [ci(0), ci(0)], inbounds=True, source_etype=VEC)
+        p = self.b.load(hp0, typ=PTR)
         self.b.call(self.mg.free, [p])
+        self.b.store(ir.Constant(PTR, None), hp0)
 
     def store_to(self, ptr, t: Type, val, fresh_ok: bool = False) -> None:
         """Store expression `val` into memory at `ptr` of declared type t (value semantics)."""
@@ -456,7 +500,8 @@ class FnGen:
         b = self.b
         n, sp = b.extract_value(view, 1), b.extract_value(view, 0)
         self.free_vec(slot)
-        dp = b.call(self.mg.malloc, [b.add(n, ci(1, I64T))])
+        self.guard(b.icmp_signed("<", n, ci((1 << 62), I64T)), "OverflowError", "string length overflow", self.fi.node)
+        dp = self.checked_alloc(b.add(n, ci(1, I64T)), 1, self.fi.node)
         self.memcpy(dp, sp, n)
         self.store_vec_header(b, slot, dp, n, n)
 
@@ -481,8 +526,10 @@ class FnGen:
         lens = [b.extract_value(v, 1) for v in views]
         total = lens[0]
         for ln in lens[1:]:
+            self.guard(b.icmp_signed("<=", ln, b.sub(ci((1 << 62), I64T), total)),
+                       "OverflowError", "string concatenation length overflow", self.fi.node)
             total = b.add(total, ln)
-        p = b.call(self.mg.malloc, [b.add(total, ci(1, I64T))])
+        p = self.checked_alloc(b.add(total, ci(1, I64T)), 1, self.fi.node)
         off = ci(0, I64T)
         for v, ln in zip(views, lens):
             self.memcpy(b.gep(p, [off], inbounds=True, source_etype=I8), b.extract_value(v, 0), ln)
@@ -496,14 +543,14 @@ class FnGen:
         b = self.b
         n = b.load(b.gep(src, [ci(0), ci(1)], inbounds=True, source_etype=VEC), typ=I64T)
         sp = b.load(b.gep(src, [ci(0), ci(0)], inbounds=True, source_etype=VEC), typ=PTR)
-        nbytes = b.mul(n, ci(dt.elem.size, I64T))
         if isinstance(dt, StackVec):
             dp = b.load(b.gep(dst, [ci(0), ci(0)], inbounds=True, source_etype=VEC), typ=PTR)
         else:
             self.free_vec(dst)
-            dp = b.call(self.mg.malloc, [b.add(nbytes, ci(1, I64T))])
+            dp = self.checked_alloc(n, dt.elem.size, self.fi.node)
             b.store(dp, b.gep(dst, [ci(0), ci(0)], inbounds=True, source_etype=VEC))
             b.store(n, b.gep(dst, [ci(0), ci(2)], inbounds=True, source_etype=VEC))
+        nbytes = b.mul(n, ci(dt.elem.size, I64T))
         self.memcpy(dp, sp, nbytes)
         b.store(n, b.gep(dst, [ci(0), ci(1)], inbounds=True, source_etype=VEC))
 
@@ -550,6 +597,8 @@ class FnGen:
                     self.free_csr(slot)
                 else:
                     self.free_vec(slot)
+        if self.raii_mark is not None:
+            self.b.call(self.mg.raii_restore, [self.raii_mark])
         rt = self.fn.function_type.return_type
         if rt == VOIDT:
             self.b.ret_void()
@@ -702,9 +751,10 @@ class FnGen:
         grow, cont = self.fn.append_basic_block("csr_grow"), self.fn.append_basic_block("csr_grown")
         b.cbranch(b.icmp_signed(">", need, cap), grow, cont)
         b.position_at_end(grow)
+        self.guard(b.icmp_signed("<=", cap, ci((1 << 61), I64T)), "OverflowError", "vector capacity overflow", self.fi.node)
         doubled = b.select(b.icmp_signed("==", cap, ci(0, I64T)), ci(16, I64T), b.mul(cap, ci(2, I64T)))
         newcap = b.select(b.icmp_signed(">", need, doubled), need, doubled)
-        newp = b.call(self.mg.realloc, [b.load(hp(0), typ=PTR), b.mul(newcap, ci(elem_size, I64T))])
+        newp = self.checked_realloc(b.load(hp(0), typ=PTR), newcap, elem_size, self.fi.node)
         b.store(newp, hp(0))
         b.store(newcap, hp(2))
         b.branch(cont)
@@ -768,8 +818,9 @@ class FnGen:
         grow, cont = self.fn.append_basic_block("grow"), self.fn.append_basic_block("grown")
         b.cbranch(b.icmp_signed(">=", n, cap), grow, cont)
         b.position_at_end(grow)
+        self.guard(b.icmp_signed("<=", cap, ci((1 << 61), I64T)), "OverflowError", "vector capacity overflow", self.fi.node)
         newcap = b.select(b.icmp_signed("==", cap, ci(0, I64T)), ci(16, I64T), b.mul(cap, ci(2, I64T)))
-        newp = b.call(self.mg.realloc, [b.load(hp(0), typ=PTR), b.mul(newcap, ci(t.elem.size, I64T))])
+        newp = self.checked_realloc(b.load(hp(0), typ=PTR), newcap, t.elem.size, self.fi.node)
         b.store(newp, hp(0))
         b.store(newcap, hp(2))
         b.branch(cont)
@@ -831,8 +882,18 @@ class FnGen:
         if fl:
             self.err(f"operator {type(op).__name__} on floats is not supported", node)
         rshift = b.lshr if t in UNSIGNED else b.ashr
-        for cls, f in ((ast.BitAnd, b.and_), (ast.BitOr, b.or_), (ast.BitXor, b.xor), (ast.LShift, b.shl), (ast.RShift, rshift)):
+        for cls, f in ((ast.BitAnd, b.and_), (ast.BitOr, b.or_), (ast.BitXor, b.xor)):
             if isinstance(op, cls):
+                return f(l, r)
+        for cls, f in ((ast.LShift, b.shl), (ast.RShift, rshift)):
+            if isinstance(op, cls):
+                bitwidth = 8 if t == U8 else 32 if t in (I32, U32) else 64
+                rhs_node = node.right if isinstance(node, ast.BinOp) else getattr(node, "value", None)
+                cv = const_value(rhs_node, self.info.consts) if rhs_node is not None else None
+                if cv is not None and not (0 <= cv < bitwidth):
+                    raise CodegenError(f"shift count {cv} out of range for {t.name} (0..{bitwidth - 1})", node)
+                self.guard(b.icmp_unsigned("<", r, ir.Constant(r.type, bitwidth)), "ValueError",
+                           f"shift count out of range for {t.name}", node)
                 return f(l, r)
         self.err(f"operator {type(op).__name__} is not supported", node)
 
@@ -1116,26 +1177,67 @@ class FnGen:
         if elem is None:
             self.err(f"alloc: unknown type '{tname}'", e)
         n = self.coerce(self.value(e.args[1]), self.ty(e.args[1]), I64)
-        return self.b.call(self.mg.malloc, [self.b.mul(n, ci(elem.size, I64T))])
+        return self.checked_alloc(n, elem.size, e)
 
     def i_free(self, e):
         self.b.call(self.mg.free, [self.value(e.args[0])])
         return ir.Constant(I32T, 0)
 
     def i_span(self, e):
+        b = self.b
+        base_t = self.ty(e.args[0])
         ptr, n, elem = self.seq_view(e.args[0])
         start = self.coerce(self.value(e.args[1]), self.ty(e.args[1]), I64)
         ln = self.coerce(self.value(e.args[2]), self.ty(e.args[2]), I64)
-        p = self.b.gep(ptr, [start], inbounds=True, source_etype=self.lt(elem))
-        v = self.b.insert_value(ir.Constant(VIEW, ir.Undefined), p, 0)
-        return self.b.insert_value(v, ln, 1)
+        self.guard(b.icmp_signed(">=", start, ci(0, I64T)), "IndexError", "span start must be non-negative", e)
+        self.guard(b.icmp_signed(">=", ln, ci(0, I64T)), "IndexError", "span length must be non-negative", e)
+        if not isinstance(base_t, Ptr):
+            self.guard(b.icmp_signed("<=", start, n), "IndexError", "span start out of range", e)
+            self.guard(b.icmp_signed("<=", ln, b.sub(n, start)), "IndexError", "span length out of range", e)
+        p = b.gep(ptr, [start], inbounds=True, source_etype=self.lt(elem))
+        v = b.insert_value(ir.Constant(VIEW, ir.Undefined), p, 0)
+        return b.insert_value(v, ln, 1)
 
     def i_copy(self, e):
-        dst, _, elem = self.seq_view(e.args[0])
-        src, _, _ = self.seq_view(e.args[1])
+        b = self.b
+        a0 = e.args[0]
+        if isinstance(a0, ast.Call) and isinstance(a0.func, ast.Name) and a0.func.id == "mut" and a0.args:
+            a0 = a0.args[0]
+        dst_t, src_t = self.ty(a0), self.ty(e.args[1])
+        dst, dst_n, elem = self.seq_view(a0)
+        src, src_n, src_elem = self.seq_view(e.args[1])
+        if elem != src_elem:
+            self.err(f"copy: element type mismatch ({elem.fmt()} vs {src_elem.fmt()})", e)
         cnt = self.coerce(self.value(e.args[2]), self.ty(e.args[2]), I64)
-        self.memcpy(dst, src, self.b.mul(cnt, ci(elem.size, I64T)))
+        self.guard(b.icmp_signed(">=", cnt, ci(0, I64T)), "ValueError", "copy count must be non-negative", e)
+        if not isinstance(dst_t, Ptr):
+            self.guard(b.icmp_signed("<=", cnt, dst_n), "IndexError", "copy count exceeds destination length", e)
+        if not isinstance(src_t, Ptr):
+            self.guard(b.icmp_signed("<=", cnt, src_n), "IndexError", "copy count exceeds source length", e)
+        self.memmove(dst, src, b.mul(cnt, ci(elem.size, I64T)))
         return ir.Constant(I32T, 0)
+
+    def i_zeroize(self, e):
+        a0 = e.args[0]
+        if isinstance(a0, ast.Call) and isinstance(a0.func, ast.Name) and a0.func.id == "mut" and a0.args:
+            a0 = a0.args[0]
+        t = self.ty(a0)
+        if isinstance(t, Ptr):
+            self.err("zeroize requires a sized buffer/Vec/span (not raw ptr)", e)
+        if t == STR_VIEW:
+            self.err("cannot zeroize read-only str_view", e)
+        ptr, n, elem = self.seq_view(a0)
+        self.b.call(self.mg.pa_zeroize, [ptr, self.b.mul(n, ci(elem.size, I64T))])
+        return ir.Constant(I32T, 0)
+
+    def i_ct_eq(self, e):
+        pa, na, ea = self.seq_view(e.args[0])
+        pb, nb, eb = self.seq_view(e.args[1])
+        if ea != eb:
+            self.err(f"ct_eq requires matching element types ({ea.fmt()} vs {eb.fmt()})", e)
+        res = self.b.call(self.mg.pa_ct_eq, [pa, self.b.mul(na, ci(ea.size, I64T)),
+                                             pb, self.b.mul(nb, ci(eb.size, I64T))])
+        return self.b.icmp_signed("!=", res, ci(0, I32T))
 
     def i_print(self, e):
         b, mg = self.b, self.mg
@@ -1338,10 +1440,8 @@ class FnGen:
         k = len(e.left.elts)
         raw_reps = self.coerce(self.value(e.right), self.ty(e.right), I64)
         reps = b.select(b.icmp_signed("<", raw_reps, ci(0, I64T)), ci(0, I64T), raw_reps)
+        data = self.checked_alloc(reps, k * t.elem.size, e)
         total = b.mul(reps, ci(k, I64T))
-        raw_bytes = b.mul(total, ci(t.elem.size, I64T))
-        nbytes = b.select(b.icmp_signed(">", raw_bytes, ci(0, I64T)), raw_bytes, ci(1, I64T))
-        data = b.call(self.mg.malloc, [nbytes])
         tmp = self.alloca(VEC, "bigrep")
         self.store_vec_header(b, tmp, data, total, total)
         i = self.alloca(I64T, "rep.i")
@@ -1435,8 +1535,8 @@ class FnGen:
 
 
 def generate(tree: ast.Module, info: ModuleInfo, filename: str = "<mem>", shared: bool = False,
-             mode: str = "dev") -> tuple:
+             mode: str = "dev", bounds_check: bool = False) -> tuple:
     """Return (llvm_ir_text, set_of_paw_modules_used)."""
-    mg = ModuleGen(tree, info, filename, shared, mode)
+    mg = ModuleGen(tree, info, filename, shared, mode, bounds_check=bounds_check)
     text = mg.emit()
     return text, mg.paw_used

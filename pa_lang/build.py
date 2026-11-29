@@ -272,7 +272,8 @@ def _macos_make_rpath_relative(binary: str) -> None:
 
 def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_ir: bool = False,
                mode: str = "dev", python_home: Optional[str] = None, python_path: Optional[list] = None,
-               relocatable: bool = False, include_dirs: Optional[list] = None, abi3: bool = False) -> str:
+               relocatable: bool = False, include_dirs: Optional[list] = None, abi3: bool = False,
+               bounds_check: bool = False, allow_unsafe: bool = False) -> str:
     """Compile a .pa file. Returns the output path (or the IR text when emit_ir).
 
     dev : deep static lint of every imported .paw + full runtime boundary customs (element scans, big snapshots)
@@ -288,22 +289,24 @@ def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_
     with open(path, encoding="utf-8") as f:
         source = f.read()
     dirs = default_search_dirs(path) + list(include_dirs or [])
-    diags = check_source(source, path, search_dirs=dirs)
+    diags = check_source(source, path, search_dirs=dirs, allow_unsafe=allow_unsafe)
     errors = [d for d in diags if d.severity == "error"]
     if errors:
         raise BuildError("\n".join(d.brief() for d in errors))
     tree = ast.parse(source, path)
     from .modules import link_modules
+    from .validator import Validator
     linked_tree, _, paw_paths = link_modules(tree, path, dirs)
+    mutated_map = Validator(linked_tree, DiagnosticSink(source, path), dirs, allow_unsafe=allow_unsafe).mutated
     info = analyze(linked_tree, DiagnosticSink(source, path), source, path, dirs, paw_paths=paw_paths)
     paw_errors = []
     for pm in info.paw.values():
         with open(pm.path, encoding="utf-8") as f:
-            paw_errors += [d for d in check_source(f.read(), pm.path, mode=mode) if d.severity == "error"]
+            paw_errors += [d for d in check_source(f.read(), pm.path, mode=mode, allow_unsafe=allow_unsafe) if d.severity == "error"]
     if paw_errors:
         raise BuildError("\n".join(d.brief() for d in paw_errors))
     try:
-        ir_text, paws = generate(linked_tree, info, os.path.basename(path), shared, mode)
+        ir_text, paws = generate(linked_tree, info, os.path.basename(path), shared, mode, bounds_check=bounds_check)
     except CodegenError as e:
         raise BuildError(f"{path}:{e.line}: error PA_E100: {e}")
     if emit_ir:
@@ -331,7 +334,8 @@ def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_
             if os.path.isfile(py3_lib):
                 pyinfo = dict(pyinfo, lib_file=py3_lib, lib_name="python3")
         if shared:
-            objs.append(build_wrappers(tmp, info, kind, cc, out_path=out, py_include=pyinfo.get("include", ""), abi3=abi3))
+            objs.append(build_wrappers(tmp, info, kind, cc, out_path=out, py_include=pyinfo.get("include", ""),
+                                       abi3=abi3, mutated_map=mutated_map))
         if paws:
             objs.append(build_bridge(tmp, mode, pyinfo["include"], kind, cc))
             objs.append(build_embed(tmp, info, python_home, python_path, relocatable, kind, cc))
@@ -365,33 +369,70 @@ def _pyext_mod_name(out_path: str) -> str:
     return base if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", base) else ""
 
 
-def _pyext_source(info, mod_name: str, abi3: bool = False) -> list[str]:
+def _pyext_source(info, mod_name: str, abi3: bool = False, mutated_map: Optional[dict] = None) -> list[str]:
     """Generate CPython PyInit_<mod_name> wrapper methods so `import <mod_name>` works with zero ctypes."""
     from .types import BOOL, F32, F64, I32, I64, STR_VIEW, U8, U32, U64, VOID, Span, resolve
     scalars = (I32, I64, U8, U32, U64, F32, F64, BOOL)
     supported_ret = (*scalars, VOID, STR_VIEW)
+    mutated_map = mutated_map or {}
 
     def param_ok(t) -> bool:
         rt = resolve(t)
         return rt in scalars or rt == STR_VIEW or (isinstance(rt, Span) and resolve(rt.elem) in scalars)
 
+    def elem_kind_code(et) -> int:
+        # 0: signed int, 1: unsigned int, 2: float, 3: bool
+        if et in (I32, I64):
+            return 0
+        if et in (U8, U32, U64):
+            return 1
+        if et in (F32, F64):
+            return 2
+        return 3
+
     lines = [
         *(["#define Py_LIMITED_API 0x030B0000"] if abi3 else []),
         "#define PY_SSIZE_T_CLEAN",
         "#include <Python.h>",
+        "#include <limits.h>",
         "extern int32_t pa_error_code(void);",
         "extern const char *pa_error_message(void);",
         "extern void pa_error_clear(void);",
+        "static int _pa_check_buf_fmt(const Py_buffer *v, int kind, Py_ssize_t esize, const char *tname) {",
+        "    if (v->itemsize != esize || (esize > 0 && (v->len % esize) != 0)) {",
+        '        PyErr_Format(PyExc_ValueError, "buffer itemsize %zd (len %zd) does not match span[%s] (size %zd)", v->itemsize, v->len, tname, esize);',
+        "        return 0;",
+        "    }",
+        '    const char *f = (v->format && v->format[0]) ? v->format : "B";',
+        "    int is_le = 1; { uint16_t _e = 1; is_le = (*((uint8_t *)&_e) == 1); }",
+        "    if (*f == '@' || *f == '=') { f++; }",
+        "    else if (*f == '<') { if (!is_le) { PyErr_Format(PyExc_ValueError, \"non-native endianness '%s' for span[%s]\", v->format, tname); return 0; } f++; }",
+        "    else if (*f == '>') { if (is_le) { PyErr_Format(PyExc_ValueError, \"non-native endianness '%s' for span[%s]\", v->format, tname); return 0; } f++; }",
+        "    else if (*f == '!') { PyErr_Format(PyExc_ValueError, \"non-native endianness '%s' for span[%s]\", v->format, tname); return 0; }",
+        "    char c = f[0];",
+        "    int ok = (f[1] == 0) && (",
+        "        (kind == 0 && (c == 'b' || c == 'h' || c == 'i' || c == 'l' || c == 'q' || c == 'n')) ||",
+        "        (kind == 1 && (c == 'B' || c == 'H' || c == 'I' || c == 'L' || c == 'Q' || c == 'N')) ||",
+        "        (kind == 2 && (c == 'f' || c == 'd')) ||",
+        "        (kind == 3 && (c == '?' || c == 'B')));",
+        "    if (!ok) {",
+        '        PyErr_Format(PyExc_ValueError, "buffer format \'%s\' does not match span[%s]", v->format ? v->format : "B", tname);',
+        "        return 0;",
+        "    }",
+        "    return 1;",
+        "}",
     ]
     methods = []
     for name, fi in info.funcs.items():
         if not fi.exported:
             continue
-        ptypes = [resolve(t) for t in fi.params.values()]
+        pitems = [(pn, resolve(pt)) for pn, pt in fi.params.items()]
+        ptypes = [pt for _, pt in pitems]
         rt = resolve(fi.ret)
         if rt not in supported_ret or not all(param_ok(t) for t in ptypes):
             continue
         nargs = len(ptypes)
+        mut_params = mutated_map.get(name, set())
         lines.append(f"static PyObject *pa_py_{name}(PyObject *self, PyObject *args) {{")
         lines.append("    (void)self;")
         if nargs == 0:
@@ -403,14 +444,17 @@ def _pyext_source(info, mod_name: str, abi3: bool = False) -> list[str]:
             lines.append(f"    PyObject {obj_vars};")
             lines.append(f'    if (!PyArg_ParseTuple(args, "{fmt}", {ptrs})) return NULL;')
         buf_indices = []
-        for i, pt in enumerate(ptypes):
+        mut_buf_indices = []
+        for i, (pn, pt) in enumerate(pitems):
             if isinstance(pt, Span):
                 buf_indices.append(i)
+                if pn in mut_params:
+                    mut_buf_indices.append(i)
                 lines.append(f"    Py_buffer v{i};")
                 lines.append(f"    int has_v{i} = 0;")
         cleanup = " ".join(f"if (has_v{i}) PyBuffer_Release(&v{i});" for i in buf_indices)
         fail = f"{{ {cleanup} return NULL; }}" if cleanup else "return NULL;"
-        for i, pt in enumerate(ptypes):
+        for i, (pn, pt) in enumerate(pitems):
             ct = c_type(pt)
             if pt == BOOL:
                 lines.append(f"    int b{i} = PyObject_IsTrue(o{i}); if (b{i} < 0) {fail}")
@@ -420,6 +464,12 @@ def _pyext_source(info, mod_name: str, abi3: bool = False) -> list[str]:
                 lines.append(f"    uint64_t a{i} = (uint64_t)u{i};")
             elif pt in (I32, I64, U8, U32):
                 lines.append(f"    long long iv{i} = PyLong_AsLongLong(o{i}); if (PyErr_Occurred()) {fail}")
+                if pt == U8:
+                    lines.append(f'    if (iv{i} < 0 || iv{i} > 255) {{ PyErr_SetString(PyExc_OverflowError, "value out of range for uint8 (0..255)"); {cleanup} return NULL; }}')
+                elif pt == I32:
+                    lines.append(f'    if (iv{i} < INT32_MIN || iv{i} > INT32_MAX) {{ PyErr_SetString(PyExc_OverflowError, "value out of range for int32"); {cleanup} return NULL; }}')
+                elif pt == U32:
+                    lines.append(f'    if (iv{i} < 0 || iv{i} > (long long)UINT32_MAX) {{ PyErr_SetString(PyExc_OverflowError, "value out of range for uint32"); {cleanup} return NULL; }}')
                 lines.append(f"    {ct} a{i} = ({ct})iv{i};")
             elif pt in (F32, F64):
                 lines.append(f"    double fv{i} = PyFloat_AsDouble(o{i}); if (PyErr_Occurred()) {fail}")
@@ -428,10 +478,30 @@ def _pyext_source(info, mod_name: str, abi3: bool = False) -> list[str]:
                 lines.append(f"    Py_ssize_t sl{i} = 0; const char *sp{i} = PyUnicode_AsUTF8AndSize(o{i}, &sl{i}); if (!sp{i}) {fail}")
                 lines.append(f"    pa_span a{i} = {{ (void *)sp{i}, (int64_t)sl{i} }};")
             elif isinstance(pt, Span):
-                esize = resolve(pt.elem).size
-                lines.append(f"    if (PyObject_GetBuffer(o{i}, &v{i}, PyBUF_C_CONTIGUOUS) != 0) {fail}")
+                et = resolve(pt.elem)
+                esize = et.size
+                kind_code = elem_kind_code(et)
+                bflags = "PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS | PyBUF_FORMAT" if pn in mut_params else "PyBUF_C_CONTIGUOUS | PyBUF_FORMAT"
+                lines.append(f"    if (PyObject_GetBuffer(o{i}, &v{i}, {bflags}) != 0) {fail}")
                 lines.append(f"    has_v{i} = 1;")
+                lines.append(f'    if (!_pa_check_buf_fmt(&v{i}, {kind_code}, {esize}, "{et.fmt()}")) {fail}')
                 lines.append(f"    pa_span a{i} = {{ v{i}.buf, (int64_t)(v{i}.len / {esize}) }};")
+        if mut_buf_indices and len(buf_indices) >= 2:
+            checked_pairs = set()
+            for mi in mut_buf_indices:
+                for oj in buf_indices:
+                    if mi == oj:
+                        continue
+                    pair = (min(mi, oj), max(mi, oj))
+                    if pair in checked_pairs:
+                        continue
+                    checked_pairs.add(pair)
+                    lines.append(
+                        f"    if (v{mi}.len > 0 && v{oj}.len > 0 && "
+                        f"(uintptr_t)v{mi}.buf < (uintptr_t)v{oj}.buf + (size_t)v{oj}.len && "
+                        f"(uintptr_t)v{oj}.buf < (uintptr_t)v{mi}.buf + (size_t)v{mi}.len) "
+                        f'{{ PyErr_SetString(PyExc_ValueError, "overlapping/aliased buffers passed to mutated span parameter"); {cleanup} return NULL; }}'
+                    )
         call_args = ", ".join(f"a{i}" for i in range(nargs))
         if rt == VOID:
             lines.append(f"    {name}({call_args});")
@@ -468,7 +538,7 @@ def _pyext_source(info, mod_name: str, abi3: bool = False) -> list[str]:
     return lines
 
 
-def wrapper_source(info, py_mod_name: str = "", abi3: bool = False) -> str:
+def wrapper_source(info, py_mod_name: str = "", abi3: bool = False, mutated_map: Optional[dict] = None) -> str:
     """C wrappers for @export functions: guard (setjmp) + optional CPython PyInit_<mod> for direct `import`."""
     out = [
         "#include <setjmp.h>",
@@ -479,7 +549,8 @@ def wrapper_source(info, py_mod_name: str = "", abi3: bool = False) -> str:
         '#define PA_EXPORT __attribute__((visibility("default")))',
         "#endif",
         "typedef struct { void *p; int64_t n; } pa_span;",
-        "extern void *pa_guard_enter(void *); extern void pa_guard_leave(void *);",
+        "typedef struct PaGuard { jmp_buf jb; struct PaGuard *prev; void *raii_mark; } PaGuard;",
+        "extern void pa_guard_enter(PaGuard *); extern void pa_guard_leave(PaGuard *);",
     ]
     for name, fi in info.funcs.items():
         if not fi.exported:
@@ -497,35 +568,36 @@ def wrapper_source(info, py_mod_name: str = "", abi3: bool = False) -> str:
         ]
         call = ", ".join(call_args)
         out.append(f"{abi_ret} pa_abi_{name}({abi_decl});")
-        body = [f"PA_EXPORT {ret} {name}({decl}) {{", "    jmp_buf jb;", "    void *prev = pa_guard_enter(&jb);"]
+        body = [f"PA_EXPORT {ret} {name}({decl}) {{", "    PaGuard _g;", "    pa_guard_enter(&_g);"]
         if ret == "void":
             body += [
-                "    if (setjmp(jb)) { pa_guard_leave(prev); return; }",
+                "    if (setjmp(_g.jb)) { pa_guard_leave(&_g); return; }",
                 f"    pa_abi_{name}({call});",
-                "    pa_guard_leave(prev);",
+                "    pa_guard_leave(&_g);",
             ]
         elif ret == "pa_span":
             body += [
-                "    if (setjmp(jb)) { pa_guard_leave(prev); pa_span z = {0, 0}; return z; }",
+                "    if (setjmp(_g.jb)) { pa_guard_leave(&_g); pa_span z = {0, 0}; return z; }",
                 "    pa_span _out;",
                 f"    pa_abi_{name}({call});",
-                "    pa_guard_leave(prev);",
+                "    pa_guard_leave(&_g);",
                 "    return _out;",
             ]
         else:
             body += [
-                "    if (setjmp(jb)) { pa_guard_leave(prev); return 0; }",
+                "    if (setjmp(_g.jb)) { pa_guard_leave(&_g); return 0; }",
                 f"    {ret} r = pa_abi_{name}({call});",
-                "    pa_guard_leave(prev);",
+                "    pa_guard_leave(&_g);",
                 "    return r;",
             ]
         out += body + ["}"]
     if py_mod_name:
-        out += _pyext_source(info, py_mod_name, abi3=abi3)
+        out += _pyext_source(info, py_mod_name, abi3=abi3, mutated_map=mutated_map)
     return "\n".join(out) + "\n"
 
 
-def build_wrappers(tmp: str, info, kind: str = "", cc: str = "", out_path: str = "", py_include: str = "", abi3: bool = False) -> str:
+def build_wrappers(tmp: str, info, kind: str = "", cc: str = "", out_path: str = "", py_include: str = "",
+                   abi3: bool = False, mutated_map: Optional[dict] = None) -> str:
     if not cc:
         kind, cc = find_c_compiler()
     ext = ".obj" if sys.platform == "win32" else ".o"
@@ -533,7 +605,7 @@ def build_wrappers(tmp: str, info, kind: str = "", cc: str = "", out_path: str =
     has_py_h = bool(py_include and os.path.isfile(os.path.join(py_include, "Python.h")))
     py_mod_name = _pyext_mod_name(out_path) if has_py_h else ""
     with open(src, "w", encoding="utf-8") as f:
-        f.write(wrapper_source(info, py_mod_name=py_mod_name, abi3=abi3))
+        f.write(wrapper_source(info, py_mod_name=py_mod_name, abi3=abi3, mutated_map=mutated_map))
     _compile_c(kind, cc, src, obj, includes=[py_include] if py_mod_name else ())
     return obj
 

@@ -51,7 +51,8 @@ def boundary_ret_ok(t: Type) -> bool:
     return t in NUMERIC or t == VOID or (isinstance(t, Vec) and t.elem in NUMERIC)
 
 
-def parse_paw(source: str, filename: str, sink: Optional[DiagnosticSink] = None, lint: bool = False) -> PawModule:
+def parse_paw(source: str, filename: str, sink: Optional[DiagnosticSink] = None, lint: bool = False,
+              allow_unsafe: bool = False) -> PawModule:
     """Extract (and validate) public function signatures from a .paw source."""
     sink = sink or DiagnosticSink(source, filename)
     mod = PawModule(os.path.splitext(os.path.basename(filename))[0], filename)
@@ -60,6 +61,7 @@ def parse_paw(source: str, filename: str, sink: Optional[DiagnosticSink] = None,
     except SyntaxError as e:
         sink.report("PA_E000", None, f"syntax error: {e.msg}", line=e.lineno or 1)
         return mod
+    audit_paw_security(tree, sink, allow_unsafe=allow_unsafe)
     for fn in tree.body:
         if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_"):
             continue
@@ -187,6 +189,94 @@ def lint_return(node: ast.Return, fn, kind: str, pf: PawFunc, sink: DiagnosticSi
                     patches=[{"line": node.lineno, "replacement": {
                         "float": "return float(...)", "int": "return int(...)", "bool": "return bool(...)",
                         "vec": "return a list/array of numbers", "void": "return None"}[kind]}])
+
+
+# ---------------------------------------------------------------------------
+# static security capability audit for .paw modules
+# ---------------------------------------------------------------------------
+_PAW_FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
+_PAW_UNSAFE_ATTR_CALLS = {
+    ("os", "system"): "use subprocess.run([...], shell=False) or avoid shell execution",
+    ("os", "popen"): "use subprocess.run([...], shell=False) or avoid shell execution",
+    ("pickle", "load"): "unsafe deserialization (RCE risk); use JSON/msgpack/struct instead",
+    ("pickle", "loads"): "unsafe deserialization (RCE risk); use JSON/msgpack/struct instead",
+    ("marshal", "load"): "unsafe deserialization; use JSON/struct instead",
+    ("marshal", "loads"): "unsafe deserialization; use JSON/struct instead",
+    ("shelve", "open"): "shelve uses pickle internally (RCE risk); use sqlite3/JSON instead",
+}
+_PAW_PRIVILEGED_MODS = {"subprocess", "ctypes"}
+
+
+def audit_paw_security(tree: ast.Module, sink: DiagnosticSink, allow_unsafe: bool = False) -> None:
+    """Block high-risk RCE / deserialization / shell-injection calls in .paw unless allow_unsafe."""
+    aliases: dict[str, str] = {}
+    imported_funcs: dict[str, tuple[str, str]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                root = a.name.split(".")[0]
+                aliases[a.asname or a.name] = a.name
+                if root in _PAW_PRIVILEGED_MODS:
+                    sink.report("PA_W002", n, f".paw imports privileged module '{a.name}' (audit carefully)",
+                                inferred_context={"module": a.name})
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            root = n.module.split(".")[0]
+            if root in _PAW_PRIVILEGED_MODS:
+                sink.report("PA_W002", n, f".paw imports from privileged module '{n.module}' (audit carefully)",
+                            inferred_context={"module": n.module})
+            for a in n.names:
+                imported_funcs[a.asname or a.name] = (root, a.name)
+
+    if allow_unsafe:
+        return
+
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        if isinstance(n.func, ast.Name):
+            fname = n.func.id
+            if fname in _PAW_FORBIDDEN_CALLS:
+                sink.report("PA_E091", n, f"unsafe dynamic execution '{fname}()' is forbidden in .paw",
+                            inferred_context={"call": fname})
+            elif fname in imported_funcs:
+                mod, orig = imported_funcs[fname]
+                if (mod, orig) in _PAW_UNSAFE_ATTR_CALLS:
+                    sink.report("PA_E091", n, f"unsafe call '{mod}.{orig}()' is forbidden in .paw: {_PAW_UNSAFE_ATTR_CALLS[(mod, orig)]}",
+                                inferred_context={"call": f"{mod}.{orig}"})
+                elif mod == "subprocess" and _has_shell_true(n):
+                    sink.report("PA_E091", n, f"subprocess.{orig}(..., shell=True) is forbidden in .paw (shell injection risk)",
+                                inferred_context={"call": f"subprocess.{orig}"})
+                elif mod == "yaml" and orig == "load" and not _yaml_uses_safe_loader(n):
+                    sink.report("PA_E091", n, "yaml.load() without SafeLoader is forbidden in .paw (use yaml.safe_load)",
+                                inferred_context={"call": "yaml.load"})
+        elif isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+            mod = aliases.get(n.func.value.id, n.func.value.id).split(".")[0]
+            attr = n.func.attr
+            if (mod, attr) in _PAW_UNSAFE_ATTR_CALLS:
+                sink.report("PA_E091", n, f"unsafe call '{mod}.{attr}()' is forbidden in .paw: {_PAW_UNSAFE_ATTR_CALLS[(mod, attr)]}",
+                            inferred_context={"call": f"{mod}.{attr}"})
+            elif mod == "subprocess" and _has_shell_true(n):
+                sink.report("PA_E091", n, f"subprocess.{attr}(..., shell=True) is forbidden in .paw (shell injection risk)",
+                            inferred_context={"call": f"subprocess.{attr}"})
+            elif mod == "yaml" and attr == "load" and not _yaml_uses_safe_loader(n):
+                sink.report("PA_E091", n, "yaml.load() without SafeLoader is forbidden in .paw (use yaml.safe_load)",
+                            inferred_context={"call": "yaml.load"})
+
+
+def _has_shell_true(call: ast.Call) -> bool:
+    for kw in call.keywords:
+        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+            return True
+    return False
+
+
+def _yaml_uses_safe_loader(call: ast.Call) -> bool:
+    for kw in call.keywords:
+        if kw.arg == "Loader":
+            name = kw.value.attr if isinstance(kw.value, ast.Attribute) else (kw.value.id if isinstance(kw.value, ast.Name) else "")
+            if name in ("SafeLoader", "CSafeLoader", "BaseLoader"):
+                return True
+    return False
 
 
 def load_paw(path: str) -> PawModule:

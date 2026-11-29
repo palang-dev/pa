@@ -142,14 +142,41 @@ static void snapshot(SB *b, const PaArg *args, int nargs) {
     sb_printf(b, "]");
 }
 
+static void snapshot_redacted(SB *b, const PaArg *args, int nargs) {
+    sb_printf(b, "[");
+    for (int i = 0; i < nargs; i++) {
+        const PaArg *a = &args[i];
+        sb_printf(b, "%s{\"index\":%d,", i ? "," : "", i);
+        if (a->tag == T_INT || a->tag == T_FLOAT) {
+            sb_printf(b, "\"type\":\"%s\",\"redacted\":true}", ELEM_NAME[a->elem]);
+        } else if (a->tag == T_BOOL) {
+            sb_printf(b, "\"type\":\"bool\",\"redacted\":true}");
+        } else if (a->tag == T_STR) {
+            sb_printf(b, "\"type\":\"str_view\",\"len\":%lld,\"redacted\":true}", (long long)a->n);
+        } else {
+            sb_printf(b, "\"type\":\"buffer<%s>\",\"len\":%lld,\"redacted\":true}", ELEM_NAME[a->elem], (long long)a->n);
+        }
+    }
+    sb_printf(b, "]");
+}
+
 static void fault(const char *direction, const char *worker, const char *violation, const PaArg *args, int nargs) {
     SB b = {0};
+    int dump_values = 1;
+#if defined(PA_MODE_PROD) && PA_MODE_PROD
+    const char *snap_env = getenv("PA_FAULT_SNAPSHOT");
+    dump_values = (snap_env && strcmp(snap_env, "1") == 0);
+#endif
     sb_printf(&b, "{\n  \"mode\": \"%s\",\n  \"direction\": \"%s\",\n  \"worker\": ", PA_MODE, direction);
     sb_json_str(&b, worker, strlen(worker));
     sb_printf(&b, ",\n  \"violation\": ");
     sb_json_str(&b, violation, strlen(violation));
+    if (!dump_values) {
+        sb_printf(&b, ",\n  \"snapshot_redacted\": true");
+    }
     sb_printf(&b, ",\n  \"in_payload_snapshot\": ");
-    snapshot(&b, args, nargs);
+    if (dump_values) snapshot(&b, args, nargs);
+    else snapshot_redacted(&b, args, nargs);
     sb_printf(&b, "\n}\n");
     char summary[700];
     snprintf(summary, sizeof summary, "boundary fault %s %s: %s", direction, worker, violation);
@@ -429,15 +456,27 @@ static void unbox_buffer(PyObject *o, int elem, PaRet *out, const char *worker, 
             IN_FAULT("return: buffer format '%s' (itemsize %zd) drifted from Vec[%s]", view.format ? view.format : "?", view.itemsize, ELEM_NAME[elem]);
         }
         n = view.len / view.itemsize;
-        out->p = malloc(view.len ? view.len : 1);
-        memcpy(out->p, view.buf, view.len);
+        out->p = malloc(view.len ? (size_t)view.len : 1);
+        if (!out->p) {
+            PyBuffer_Release(&view);
+            IN_FAULT("return: out of memory allocating Vec[%s]", ELEM_NAME[elem]);
+        }
+        if (view.len > 0) memcpy(out->p, view.buf, (size_t)view.len);
         PyBuffer_Release(&view);
     } else {
         PyErr_Clear();
         PyObject *seq = PySequence_Fast(o, "x");
         if (!seq) { PyErr_Clear(); IN_FAULT("return: %s is not a Vec[%s] (no buffer/sequence)", Py_TYPE(o)->tp_name, ELEM_NAME[elem]); }
         n = PySequence_Fast_GET_SIZE(seq);
-        out->p = malloc((size_t)(n ? n : 1) * ELEM_SIZE[elem]);
+        if ((uint64_t)n > (uint64_t)SIZE_MAX / (uint64_t)ELEM_SIZE[elem]) {
+            Py_DECREF(seq);
+            IN_FAULT("return: buffer size overflow for Vec[%s]", ELEM_NAME[elem]);
+        }
+        out->p = malloc((size_t)(n ? n : 1) * (size_t)ELEM_SIZE[elem]);
+        if (!out->p) {
+            Py_DECREF(seq);
+            IN_FAULT("return: out of memory allocating Vec[%s]", ELEM_NAME[elem]);
+        }
         for (int64_t k = 0; k < n; k++) {
             PyObject *it = PySequence_Fast_GET_ITEM(seq, k);
             if (it == Py_None) IN_FAULT("return[%lld]: None in Vec[%s]", (long long)k, ELEM_NAME[elem]);
