@@ -3,28 +3,32 @@
 > The AI-Native Systems Language: 100% Python-syntax compatible, compiled through LLVM (`-O2`) to native C++ speed with contiguous RAII memory (no GC), two-way zero-copy `.paw` Python interop, and deterministic JSON repair diagnostics for AI coding agents.
 
 - Homepage: https://palang.dev/
-- Repository: https://github.com/cyyier/pa
-- Package (PyPI): https://pypi.org/project/pa-lang/ (`pip install pa-lang`, provides `pac`)
+- Repository: https://github.com/palang-dev/pa
+- Packages (libpa): https://github.com/palang-dev/libpa
+- Package (PyPI): https://pypi.org/project/pa-compiler/ (`pip install pa-compiler`, provides `pac`)
 - License: MIT
 - Version: 0.1.1
 
 ## Documentation
 
-- [Overview & Benchmarks](https://palang.dev/): Language positioning, differential-verified speedups over CPython 3.12, VS Code LSP hover memory audit, and architecture overview.
-- [Quickstart](https://palang.dev/quickstart.html): 60-second AI workflow, standalone LLVM native builds (`pac build`), direct-import Python `.so` extensions (`--shared`), and human review cheatsheet.
+- [Overview & Benchmarks](https://palang.dev/): Language positioning, differential-verified speedups over CPython 3.12 (up to 530x batch speedup, 1.7 MB standalone Peak RSS), VS Code LSP hover memory audit, and architecture overview.
+- [Quickstart](https://palang.dev/quickstart.html): 60-second AI workflow, standalone LLVM native builds (`pac run` / `pac build`), direct-import Python `.so`/`.pyd` extensions (`--shared`), and human review cheatsheet.
 - [libpa Packages](https://palang.dev/libpa.html): Pre-compiled LLVM native packages built with Pa—zero-compiler `pip install` wheels for Python 3.10–3.14+ and zero-dependency static `.pa` imports.
 - [Architecture Specification](https://palang.dev/architecture.html): Complete engineering spec covering the two-zone `.pa`/`.paw` model, clean Python subset, bidirectional type inference, RAII memory layout, runtime faults, LLVM codegen, and CLI tooling.
 
 ## Core CLI Commands
 
 - `pac doctor [BINARY]` — Diagnose the build toolchain or inspect missing shared libraries on a built binary.
+- `pac run [--mode dev|prod] FILE` — Compile and execute a `.pa` file in one step with automatic cleanup.
 - `pac check [--ai-diagnostic] [--mode dev|prod] PATH...` — Run front-end checks; `--ai-diagnostic` outputs self-contained JSON repair tickets with causal chains and deterministic patches.
-- `pac build FILE [-o OUT] [--mode dev|prod] [--shared] [--relocatable]` — Compile `.pa` to a native ELF executable or guarded shared library.
+- `pac build FILE [-o OUT] [--mode dev|prod] [--shared] [--abi3] [--relocatable]` — Compile `.pa` to a native executable or guarded Python `.so`/`.pyd` extension.
 - `pac bundle BINARY [--with-stdlib]` — Bundle `libpython` (and optionally a trimmed stdlib) next to a relocatable binary.
+- `pac skill --install <agent>` — Install bundled AI coding skills (`claude`, `cursor`, `codex`, `copilot`, `antigravity`).
 - `pac lsp` — Start the Language Server Protocol server over stdio.
 
 ## AI Coding Skills
 
-- [pa-coder](https://github.com/cyyier/pa/blob/main/skills/pa-coder/SKILL.md): Write new Host-First Pa projects with contiguous data layouts and `.paw` crossing zones.
-- [py-to-pa](https://github.com/cyyier/pa/blob/main/skills/py-to-pa/SKILL.md): Triage Python repositories, convert hot compute to `.pa`, and verify with differential tests.
-- [cpp-to-pa](https://github.com/cyyier/pa/blob/main/skills/cpp-to-pa/SKILL.md): Modernize legacy C++ (`std::vector`, `std::span`, `struct`) into readable Pa code.
+- [pa-coder](https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md): Write new Host-First Pa projects with contiguous data layouts and `.paw` crossing zones.
+- [pa-py](https://github.com/palang-dev/pa/blob/main/skills/pa-py/SKILL.md): Accelerate Python hot loops using the 4-tier `pa-py` ladder (`libpa`, `pa.map`/`filter`/`reduce`, `loop-template`, `--shared`).
+- [py-to-pa](https://github.com/palang-dev/pa/blob/main/skills/py-to-pa/SKILL.md): Triage Python repositories, convert hot compute to `.pa`, and verify with differential tests.
+- [cpp-to-pa](https://github.com/palang-dev/pa/blob/main/skills/cpp-to-pa/SKILL.md): Modernize legacy C++ (`std::vector`, `std::span`, `struct`) into readable Pa code.

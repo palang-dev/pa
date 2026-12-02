@@ -5,13 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pa-compiler"
 dynamic = ["version"]
-description = "Pa language: Python-syntax, C++-memory-layout, LLVM-compiled systems language with .paw bridges to the Python ecosystem"
+description = "Pa Language: AI-native LLVM compiler with Python syntax, native C++ speed, zero-copy Python .so/.pyd extensions, and deterministic RAII memory"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Pa Authors" }]
-keywords = ["compiler", "llvm", "python", "systems-programming", "ffi", "language"]
+keywords = [
+    "compiler",
+    "llvm",
+    "python",
+    "python-compiler",
+    "systems-programming",
+    "native-extension",
+    "cython-alternative",
+    "pyo3-alternative",
+    "zero-copy",
+    "ffi",
+    "abi3",
+    "raii",
+    "memory-safe",
+    "ai-native",
+    "language",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -38,6 +54,9 @@ release = ["build", "twine"]
 
 [project.urls]
 Homepage = "https://palang.dev"
+Documentation = "https://palang.dev/quickstart.html"
+Architecture = "https://palang.dev/architecture.html"
+Packages = "https://palang.dev/libpa.html"
 Repository = "https://github.com/palang-dev/pa"
 Issues = "https://github.com/palang-dev/pa/issues"
 Changelog = "https://github.com/palang-dev/pa/blob/main/CHANGELOG.md"
