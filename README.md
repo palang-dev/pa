@@ -43,7 +43,7 @@ Standalone pure-Pa binaries link **zero `libpython`** and start at **1.7 MB Peak
 
 ## Where Pa Fits in the Python Stack
 
-Pa is not meant to replace Cython, Numba, or Rust—each tool is purpose-built for a distinct layer of the ecosystem. Pa focuses on a specific engineering niche: **AI-authored native kernels that humans can white-box audit in seconds**, compiled ahead-of-time into lightweight, zero-dependency `.so`/`.pyd` extensions or standalone binaries.
+Different tools optimize for different layers of the Python native stack. Pa is built for **AI-authored native kernels that humans can white-box audit in seconds**, compiled ahead-of-time into lightweight, zero-dependency `.so`/`.pyd` extensions or standalone binaries.
 
 | Tool | Primary Design Focus | Best-Fit Workload |
 | --- | --- | --- |
