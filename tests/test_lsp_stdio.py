@@ -78,6 +78,11 @@ def test_lsp_roundtrip(tmp_path):
         init = c.request("initialize", {"processId": None, "rootUri": tmp_path.as_uri(), "capabilities": {}})
         caps = init["result"]["capabilities"]
         assert caps.get("inlayHintProvider") and caps.get("hoverProvider") and caps.get("definitionProvider")
+        assert caps.get("documentSymbolProvider")
+        legend = caps["semanticTokensProvider"]["legend"]
+        assert legend["tokenTypes"] == ["namespace", "function", "class"]
+        assert legend["tokenModifiers"] == ["declaration", "defaultLibrary", "paw"]
+        assert caps["completionProvider"]["triggerCharacters"] == [".", "@"]
         c.notify("initialized", {})
         c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "pa", "version": 1, "text": SRC}})
 
@@ -106,6 +111,28 @@ def test_lsp_roundtrip(tmp_path):
         null_defn = c.request("textDocument/definition", {"textDocument": {"uri": uri},
                                                           "position": {"line": 6, "character": 15}})["result"]
         assert null_defn is None
+
+        # Completion mid-identifier on line 4: keywords, imports and locals of main()
+        comp = c.request("textDocument/completion", {"textDocument": {"uri": uri},
+                                                     "position": {"line": 4, "character": 12}})["result"]
+        labels = {i["label"] for i in comp["items"]}
+        assert {"np_ops", "arr", "res", "range", "def"} <= labels
+
+        # Member completion right after `np_ops.` -> the .paw module's functions
+        member = c.request("textDocument/completion", {"textDocument": {"uri": uri},
+                                                       "position": {"line": 4, "character": 15}})["result"]
+        assert {i["label"] for i in member["items"]} == {"sum_array"}
+
+        # Document symbols: hierarchical outline of main()
+        syms = c.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})["result"]
+        assert [s["name"] for s in syms] == ["main"] and syms[0]["kind"] == 12
+
+        # Semantic tokens: `np_ops` (namespace), `sum_array` (.paw function), `main` (function declaration)
+        sem = c.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["result"]["data"]
+        toks = [sem[i:i + 5] for i in range(0, len(sem), 5)]
+        assert [0, 7, 6, 0, 0] in toks                  # import np_ops
+        assert any(t[2] == 9 and t[3] == 1 and t[4] == 4 for t in toks)   # sum_array: function + paw
+        assert any(t[2] == 4 and t[3] == 1 and t[4] == 1 for t in toks)   # def main: function + declaration
 
         bad = "import requests\n\ndef main():\n    return 0\n"
         c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},

@@ -69,6 +69,16 @@
     ],
     "commands": [
       {
+        "command": "pa.run",
+        "title": "Pa: Run Current File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "pa.runProd",
+        "title": "Pa: Run Current File (prod)",
+        "icon": "$(rocket)"
+      },
+      {
         "command": "pa.restartServer",
         "title": "Pa: Restart Language Server"
       },
@@ -83,6 +93,44 @@
       {
         "command": "pa.check",
         "title": "Pa: Check Current File (--ai-diagnostic)"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "pa.run",
+          "when": "resourceLangId == pa",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pa.runProd",
+          "when": "resourceLangId == pa",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pa.run",
+          "when": "editorLangId == pa"
+        },
+        {
+          "command": "pa.runProd",
+          "when": "editorLangId == pa"
+        }
+      ]
+    },
+    "semanticTokenModifiers": [
+      {
+        "id": "paw",
+        "description": "Function crossing the .paw Python FFI boundary (keep out of hot loops)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "pa.run",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorLangId == pa"
       }
     ],
     "configuration": {
@@ -123,51 +171,74 @@
         "editor.insertSpaces": true
       },
       "editor.tokenColorCustomizations": {
-        "textMateRules": [
-          {
-            "scope": [
-              "source.pa entity.name.function.python",
-              "source.pa meta.function-call.generic.python",
-              "source.pa support.function.builtin.python",
-              "source.paw entity.name.function.python",
-              "source.paw meta.function-call.generic.python",
-              "source.paw support.function.builtin.python"
-            ],
-            "settings": {
-              "foreground": "#DCDCAA"
+        "[*Dark*]": {
+          "textMateRules": [
+            {
+              "scope": [
+                "source.pa meta.decorator.pa",
+                "source.pa punctuation.decorator.pa",
+                "source.pa entity.name.function.decorator.pa",
+                "source.paw meta.decorator.pa",
+                "source.paw punctuation.decorator.pa",
+                "source.paw entity.name.function.decorator.pa"
+              ],
+              "settings": {
+                "foreground": "#A78BFA"
+              }
+            },
+            {
+              "scope": [
+                "source.pa support.function.intrinsic.pa",
+                "source.paw support.function.intrinsic.pa"
+              ],
+              "settings": {
+                "foreground": "#A78BFA",
+                "fontStyle": "bold"
+              }
             }
-          },
-          {
-            "scope": "support.function.intrinsic.pa",
-            "settings": {
-              "foreground": "#FF8C42",
-              "fontStyle": "bold"
+          ]
+        },
+        "[*Light*]": {
+          "textMateRules": [
+            {
+              "scope": [
+                "source.pa meta.decorator.pa",
+                "source.pa punctuation.decorator.pa",
+                "source.pa entity.name.function.decorator.pa",
+                "source.paw meta.decorator.pa",
+                "source.paw punctuation.decorator.pa",
+                "source.paw entity.name.function.decorator.pa"
+              ],
+              "settings": {
+                "foreground": "#7C3AED"
+              }
+            },
+            {
+              "scope": [
+                "source.pa support.function.intrinsic.pa",
+                "source.paw support.function.intrinsic.pa"
+              ],
+              "settings": {
+                "foreground": "#7C3AED",
+                "fontStyle": "bold"
+              }
             }
-          },
-          {
-            "scope": [
-              "meta.decorator.pa entity.name.function.decorator.pa",
-              "punctuation.decorator.pa"
-            ],
-            "settings": {
-              "foreground": "#4EC9B0",
-              "fontStyle": "bold"
-            }
-          },
-          {
-            "scope": "support.type.primitive.pa",
-            "settings": {
-              "foreground": "#4FC1FF"
-            }
-          },
-          {
-            "scope": "support.type.generic.pa",
-            "settings": {
-              "foreground": "#4FC1FF",
-              "fontStyle": "italic"
-            }
+          ]
+        }
+      },
+      "editor.semanticTokenColorCustomizations": {
+        "[*Dark*]": {
+          "rules": {
+            "function.paw:pa": "#A78BFA",
+            "function.paw:paw": "#A78BFA"
           }
-        ]
+        },
+        "[*Light*]": {
+          "rules": {
+            "function.paw:pa": "#7C3AED",
+            "function.paw:paw": "#7C3AED"
+          }
+        }
       }
     }
   },

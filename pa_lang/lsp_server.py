@@ -1,4 +1,5 @@
-"""pac lsp: diagnostics, Inlay Hints (inferred types / memory strategy / .paw FFI), Hover, and Go to Definition."""
+"""pac lsp: diagnostics, Inlay Hints (inferred types / memory strategy / .paw FFI), Hover, Go to Definition,
+Completion, Document Symbols and Semantic Tokens."""
 from __future__ import annotations
 
 import ast
@@ -16,11 +17,26 @@ from .diagnostics import DiagnosticSink
 from .infer import FuncInfo, ModuleInfo, analyze
 from .modules import find_pa, link_modules
 from .paw import find_paw
-from .types import FixedList, Scalar, StackVec, StructT, Vec, display, resolve, simple_display
+from .types import (BUILTINS_OK, INTRINSICS, MATH_BINARY, MATH_UNARY, SCALARS, FixedList, Scalar, StackVec,
+                    StructT, Vec, display, resolve, simple_display)
 from .validator import check_source, complexity, default_search_dirs
 
 PAW_ICON = "[🌉 .paw FFI -> {ret}]"          # detailed
 PAW_ICON_SIMPLE = "[🌉 .paw → {ret}]"         # default
+
+SEM_TYPES = ("namespace", "function", "class")
+SEM_MODIFIERS = ("declaration", "defaultLibrary", "paw")
+SEM_DECL, SEM_DEFLIB, SEM_PAW = 1, 2, 4        # bit values matching SEM_MODIFIERS order
+
+
+def _u16(text: str, char_col: int) -> int:
+    """UTF-16 code-unit length of text[:char_col] (LSP's default position encoding)."""
+    return len(text[:char_col].encode("utf-16-le")) // 2
+
+
+def _byte_to_char(text: str, byte_col: int) -> int:
+    """`ast` column offsets are UTF-8 byte offsets; convert to a str index."""
+    return len(text.encode("utf-8")[:byte_col].decode("utf-8", "ignore"))
 
 
 def uri_to_path(uri: str) -> str:
@@ -294,13 +310,14 @@ class DocAnalysis:
         return "\n".join(rows)
 
     # ---- go to definition ---------------------------------------------
-    def _collect_imports(self) -> tuple[dict[str, str], dict[str, tuple[str, Optional[str]]]]:
-        """Return (imported_modules, imported_symbols) for the current AST."""
+    def _collect_imports(self, tree=None) -> tuple[dict[str, str], dict[str, tuple[str, Optional[str]]]]:
+        """Return (imported_modules, imported_symbols) for the current (or given) AST."""
         imported_modules: dict[str, str] = {}
         imported_symbols: dict[str, tuple[str, Optional[str]]] = {}
-        if not self.tree:
+        tree = tree or self.tree
+        if not tree:
             return imported_modules, imported_symbols
-        for stmt in self.tree.body:
+        for stmt in tree.body:
             if isinstance(stmt, ast.Import):
                 for alias in stmt.names:
                     target = _resolve_module_path(alias.name, self.search_dirs)
@@ -428,6 +445,308 @@ class DocAnalysis:
 
         return None
 
+    # ---- completion: list of (label, kind, detail) ---------------------
+    def _recovery_tree(self, line0: int):
+        """Parse the document with the (half-typed) cursor line neutralised so completion works mid-edit."""
+        if self.tree is not None:
+            return self.tree
+        lines = list(self.lines)
+        bad = line0
+        for _ in range(8):                      # neutralise the cursor line, then any other half-typed lines
+            if 0 <= bad < len(lines):
+                indent = re.match(r"\s*", lines[bad]).group(0)
+                lines[bad] = indent + "pass"
+            try:
+                return ast.parse("\n".join(lines), self.path)
+            except SyntaxError as e:
+                nxt = (e.lineno or 0) - 1
+                if nxt < 0 or nxt >= len(lines) or lines[nxt].strip() == "pass":
+                    return None
+                bad = nxt
+        return None
+
+    def _module_names(self) -> list[str]:
+        names: set[str] = set()
+        for d in self.search_dirs:
+            try:
+                for entry in os.listdir(d):
+                    stem, ext = os.path.splitext(entry)
+                    if ext in (".pa", ".paw") and stem.isidentifier():
+                        names.add(stem)
+            except OSError:
+                continue
+        names.discard(os.path.splitext(os.path.basename(self.path))[0])
+        return sorted(names)
+
+    @staticmethod
+    def _signature(fn) -> str:
+        args = [a.arg + (f": {ast.unparse(a.annotation)}" if a.annotation else "") for a in fn.args.args]
+        ret = f" -> {ast.unparse(fn.returns)}" if fn.returns else ""
+        return f"({', '.join(args)}){ret}"
+
+    def _defs_items(self, tree, skip_private: bool = False) -> list[tuple[str, str, str]]:
+        out = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append((node.name, "function", self._signature(node)))
+            elif isinstance(node, ast.ClassDef):
+                out.append((node.name, "struct", "@struct"))
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        out.append((t.id, "constant", ""))
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                out.append((node.target.id, "constant", ast.unparse(node.annotation)))
+        if skip_private:
+            out = [i for i in out if not i[0].startswith("_")]
+        return out
+
+    def _local_items(self, tree, line1: int) -> list[tuple[str, str, str]]:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line1 <= (node.end_lineno or node.lineno):
+                names = _index_func_locals(node, self.path)
+                return [(n, "variable", "") for n in names]
+        return []
+
+    def _struct_var_fields(self, tree, line1: int, var: str) -> list[tuple[str, str, str]]:
+        fi = self.func_at(line1)
+        cls = None
+        if fi and var in fi.locals:
+            t = resolve(fi.locals[var].type)
+            if isinstance(t, StructT):
+                cls = t.name
+        if cls is None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == var \
+                        and isinstance(node.annotation, ast.Name):
+                    cls = node.annotation.id
+                elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                        and isinstance(node.value.func, ast.Name) \
+                        and any(isinstance(t, ast.Name) and t.id == var for t in node.targets):
+                    cls = node.value.func.id
+        if cls is None:
+            return []
+        out = []
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == cls:
+                for stmt in node.body:
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                        out.append((stmt.target.id, "field", ast.unparse(stmt.annotation)))
+        return out
+
+    def completions(self, line0: int, col0: int) -> list[tuple[str, str, str]]:
+        """Context-aware completion items as (label, kind, detail); kind is a plain string the server maps."""
+        if line0 < 0 or line0 >= len(self.lines):
+            return []
+        text = self.lines[line0]
+        before = text[:col0]
+        if _is_in_comment(text, len(before)):
+            return []
+        tree = self._recovery_tree(line0)
+        if tree is None:
+            return []
+        line1 = line0 + 1
+
+        m = re.match(r"\s*from\s+([A-Za-z_][\w.]*)\s+import\s+(?:[\w\s,]*,\s*)?[\w]*$", before)
+        if m:
+            target = _resolve_module_path(m.group(1), self.search_dirs)
+            t_tree, _ = _parse_and_index_file(target) if target else (None, {})
+            return self._defs_items(t_tree, skip_private=True) if t_tree else []
+        if re.match(r"\s*(?:from|import)\s+[\w.]*$", before) or re.match(r"\s*import\s+[\w\s,]*,\s*\w*$", before):
+            return [(n, "module", "") for n in self._module_names()]
+
+        if re.match(r"\s*@\w*$", before):
+            return [("export", "decorator", "export to C-ABI / Python"), ("struct", "decorator", "flat struct")]
+
+        attr = re.search(r"([A-Za-z_]\w*)\.\w*$", before)
+        if attr:
+            base = attr.group(1)
+            imported_modules, _ = self._collect_imports(tree)
+            if base in imported_modules:
+                target = imported_modules[base]
+                t_tree, _ = _parse_and_index_file(target)
+                return self._defs_items(t_tree, skip_private=True) if t_tree else []
+            return self._struct_var_fields(tree, line1, base)
+
+        seen: dict[str, tuple[str, str, str]] = {}
+        for kw in ("def", "class", "if", "elif", "else", "for", "while", "return", "break", "continue", "pass",
+                   "in", "not", "and", "or", "import", "from", "as", "True", "False", "None"):
+            seen.setdefault(kw, (kw, "keyword", ""))
+        for name in sorted(SCALARS):
+            seen.setdefault(name, (name, "type", "type"))
+        for name in ("list", "Vec", "String", "span"):
+            seen.setdefault(name, (name, "type", "type"))
+        for name in sorted(BUILTINS_OK):
+            if name not in seen:
+                seen[name] = (name, "builtin", "math" if name in (*MATH_UNARY, *MATH_BINARY) else "builtin")
+        for name, doc in INTRINSICS.items():
+            seen[name] = (name, "intrinsic", doc)
+        imported_modules, imported_symbols = self._collect_imports(tree)
+        for name in imported_modules:
+            seen[name] = (name, "module", "")
+        for name, (path, orig) in imported_symbols.items():
+            seen.setdefault(name, (name, "function" if orig else "module", os.path.basename(path)))
+        for item in self._defs_items(tree):
+            seen[item[0]] = item
+        for item in self._local_items(tree, line1):
+            seen[item[0]] = item
+        return list(seen.values())
+
+    # ---- semantic tokens (colour user functions / modules / structs / .paw bridges) ----
+    def semantic_tokens(self) -> list[tuple[int, int, int, int, int]]:
+        """Absolute tokens as (line0, utf16_col, utf16_len, type_index, modifier_bits), sorted and de-duplicated.
+
+        Intrinsics (`span`, `mut`, ...) are intentionally left to the TextMate grammar, which paints them orange.
+        """
+        if not self.tree:
+            return []
+        imported_modules, imported_symbols = self._collect_imports()
+        parsed: dict[str, Optional[ast.Module]] = {}
+
+        def tree_of(path: str):
+            if path not in parsed:
+                parsed[path] = _parse_and_index_file(path)[0]
+            return parsed[path]
+
+        def top_kind(tree, name: str) -> Optional[str]:
+            for node in (tree.body if tree else []):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                    return "function"
+                if isinstance(node, ast.ClassDef) and node.name == name:
+                    return "class"
+            return None
+
+        local_funcs = {n.name for n in self.tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        local_classes = {n.name for n in self.tree.body if isinstance(n, ast.ClassDef)}
+        call_funcs = {id(n.func) for n in ast.walk(self.tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+        out: list[tuple[int, int, int, int, int]] = []
+
+        def emit_chars(line0: int, char_col: int, name: str, kind: str, mods: int = 0) -> None:
+            if not 0 <= line0 < len(self.lines):
+                return
+            text = self.lines[line0]
+            out.append((line0, _u16(text, char_col), _u16(name, len(name)), SEM_TYPES.index(kind), mods))
+
+        def emit_node(node, name: str, kind: str, mods: int = 0) -> None:
+            if not 0 <= node.lineno - 1 < len(self.lines):
+                return
+            text = self.lines[node.lineno - 1]
+            emit_chars(node.lineno - 1, _byte_to_char(text, node.col_offset), name, kind, mods)
+
+        def classify_call_name(name: str) -> tuple[Optional[str], int]:
+            if name in local_classes:
+                return "class", 0
+            if name in local_funcs:
+                return "function", 0
+            if name in imported_symbols:
+                path, orig = imported_symbols[name]
+                if orig is None:
+                    return "namespace", 0
+                kind = top_kind(tree_of(path), orig) or "function"
+                return kind, (SEM_PAW if path.endswith(".paw") and kind == "function" else 0)
+            if name in BUILTINS_OK:
+                return "function", SEM_DEFLIB
+            return None, 0
+
+        for node in ast.walk(self.tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                l0, c0, _, _ = _name_span(self.lines, node.lineno, "def", node.name, node.col_offset)
+                emit_chars(l0, c0, node.name, "function", SEM_DECL)
+            elif isinstance(node, ast.ClassDef):
+                l0, c0, _, _ = _name_span(self.lines, node.lineno, "class", node.name, node.col_offset)
+                emit_chars(l0, c0, node.name, "class", SEM_DECL)
+            elif isinstance(node, ast.Name):
+                if id(node) in call_funcs:
+                    kind, mods = classify_call_name(node.id)
+                    if kind:
+                        emit_node(node, node.id, kind, mods)
+                elif node.id in imported_modules:
+                    emit_node(node, node.id, "namespace")
+                elif node.id in local_classes:
+                    emit_node(node, node.id, "class")
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id in imported_modules:
+                path = imported_modules[node.func.value.id]
+                kind = top_kind(tree_of(path), node.func.attr)
+                if kind and node.func.end_lineno == node.func.lineno:
+                    text = self.lines[node.func.end_lineno - 1]
+                    end_c = _byte_to_char(text, node.func.end_col_offset)
+                    emit_chars(node.func.end_lineno - 1, end_c - len(node.func.attr), node.func.attr, kind,
+                               SEM_PAW if path.endswith(".paw") and kind == "function" else 0)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if _resolve_module_path(alias.name, self.search_dirs):
+                        emit_node(alias, alias.name, "namespace")
+            elif isinstance(node, ast.ImportFrom):
+                mod_path = _resolve_module_path(node.module or "", self.search_dirs, level=node.level)
+                if mod_path and node.module and node.lineno - 1 < len(self.lines):
+                    text = self.lines[node.lineno - 1]
+                    m = re.search(rf"\bfrom\s+\.*\s*({re.escape(node.module)})\b", text)
+                    if m:
+                        emit_chars(node.lineno - 1, m.start(1), node.module, "namespace")
+                for alias in node.names:
+                    entry = imported_symbols.get(alias.asname or alias.name)
+                    if not entry or alias.name == "*":
+                        continue
+                    path, orig = entry
+                    kind = "namespace" if orig is None else (top_kind(tree_of(path), orig) or "function")
+                    emit_node(alias, alias.name, kind,
+                              SEM_PAW if path.endswith(".paw") and kind == "function" else 0)
+
+        seen: set[tuple[int, int]] = set()
+        result = []
+        for tok in sorted(out):
+            if (tok[0], tok[1]) not in seen:
+                seen.add((tok[0], tok[1]))
+                result.append(tok)
+        return result
+
+    def semantic_data(self) -> list[int]:
+        """LSP-encoded (delta line, delta start, length, type, modifiers) integer stream."""
+        data: list[int] = []
+        prev_line = prev_col = 0
+        for line, col, length, kind, mods in self.semantic_tokens():
+            data += [line - prev_line, col - prev_col if line == prev_line else col, length, kind, mods]
+            prev_line, prev_col = line, col
+        return data
+
+    # ---- document symbols (outline / breadcrumbs) ----------------------
+    def symbols(self) -> list[dict]:
+        """Hierarchical outline: functions, @struct classes (with fields) and module constants."""
+        if not self.tree:
+            return []
+        out: list[dict] = []
+
+        def rng(node):
+            return (node.lineno - 1, node.col_offset, (node.end_lineno or node.lineno) - 1,
+                    node.end_col_offset if node.end_col_offset is not None else node.col_offset)
+
+        for node in self.tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                l0, c0, l1, c1 = _name_span(self.lines, node.lineno, "def", node.name, node.col_offset)
+                out.append({"name": node.name, "kind": "function", "detail": self._signature(node),
+                            "range": rng(node), "sel": (l0, c0, l1, c1), "children": []})
+            elif isinstance(node, ast.ClassDef):
+                l0, c0, l1, c1 = _name_span(self.lines, node.lineno, "class", node.name, node.col_offset)
+                kids = []
+                for stmt in node.body:
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                        t = stmt.target
+                        sel = (t.lineno - 1, t.col_offset, t.lineno - 1, t.col_offset + len(t.id))
+                        kids.append({"name": t.id, "kind": "field", "detail": ast.unparse(stmt.annotation),
+                                     "range": rng(stmt), "sel": sel, "children": []})
+                out.append({"name": node.name, "kind": "struct", "detail": "@struct",
+                            "range": rng(node), "sel": (l0, c0, l1, c1), "children": kids})
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        sel = (t.lineno - 1, t.col_offset, t.lineno - 1, t.col_offset + len(t.id))
+                        out.append({"name": t.id, "kind": "constant", "detail": "",
+                                    "range": rng(node), "sel": sel, "children": []})
+        return out
+
 
 # ---------------------------------------------------------------------------
 def build_server():
@@ -492,6 +811,53 @@ def build_server():
             uri=path_to_uri(path),
             range=types.Range(types.Position(l0, c0), types.Position(l1, c1)),
         )
+
+    kind_map = {
+        "keyword": types.CompletionItemKind.Keyword,
+        "type": types.CompletionItemKind.Class,
+        "builtin": types.CompletionItemKind.Function,
+        "intrinsic": types.CompletionItemKind.Function,
+        "function": types.CompletionItemKind.Function,
+        "struct": types.CompletionItemKind.Struct,
+        "constant": types.CompletionItemKind.Constant,
+        "variable": types.CompletionItemKind.Variable,
+        "field": types.CompletionItemKind.Field,
+        "module": types.CompletionItemKind.Module,
+        "decorator": types.CompletionItemKind.Property,
+    }
+
+    @server.feature(types.TEXT_DOCUMENT_COMPLETION, types.CompletionOptions(trigger_characters=[".", "@"]))
+    def completion(params: types.CompletionParams):
+        items = analysis(params.text_document.uri).completions(params.position.line, params.position.character)
+        return types.CompletionList(is_incomplete=False, items=[
+            types.CompletionItem(label=label, kind=kind_map.get(kind), detail=detail or None)
+            for label, kind, detail in items
+        ])
+
+    @server.feature(types.TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL,
+                    types.SemanticTokensLegend(token_types=list(SEM_TYPES), token_modifiers=list(SEM_MODIFIERS)))
+    def semantic_tokens(params: types.SemanticTokensParams):
+        return types.SemanticTokens(data=analysis(params.text_document.uri).semantic_data())
+
+    symbol_kind = {
+        "function": types.SymbolKind.Function,
+        "struct": types.SymbolKind.Struct,
+        "field": types.SymbolKind.Field,
+        "constant": types.SymbolKind.Constant,
+    }
+
+    def to_symbol(d: dict):
+        r, s = d["range"], d["sel"]
+        return types.DocumentSymbol(
+            name=d["name"], kind=symbol_kind[d["kind"]], detail=d["detail"] or None,
+            range=types.Range(types.Position(r[0], r[1]), types.Position(r[2], r[3])),
+            selection_range=types.Range(types.Position(s[0], s[1]), types.Position(s[2], s[3])),
+            children=[to_symbol(c) for c in d["children"]] or None,
+        )
+
+    @server.feature(types.TEXT_DOCUMENT_DOCUMENT_SYMBOL)
+    def document_symbol(params: types.DocumentSymbolParams):
+        return [to_symbol(d) for d in analysis(params.text_document.uri).symbols()]
 
     return server
 

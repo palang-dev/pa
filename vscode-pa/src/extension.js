@@ -1,6 +1,6 @@
 // Minimal VS Code client for the Pa language server (`pac lsp`).
-// Inlay hints (inferred types / memory strategy / .paw FFI bridges), hover memory-audit cards and
-// diagnostics are all served by the server; this file only launches and restarts it.
+// Inlay hints, hover memory-audit cards, diagnostics, go-to-definition, completion and document symbols
+// are all served by the server; this file launches/restarts it and wires the Run / Build / Check commands.
 const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
@@ -40,16 +40,30 @@ async function startClient() {
   }
 }
 
-function runInTerminal(args) {
+let paTerminal;
+
+function quote(arg) {
+  return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function sharedTerminal() {
+  if (!paTerminal || paTerminal.exitStatus !== undefined) {
+    paTerminal = vscode.window.createTerminal('pac');
+  }
+  return paTerminal;
+}
+
+function runInTerminal(args, { onlyPa = false } = {}) {
   const editor = vscode.window.activeTextEditor;
-  if (!editor || !['pa', 'paw'].includes(editor.document.languageId)) {
-    vscode.window.showWarningMessage('Pa: open a .pa file first.');
+  const allowed = onlyPa ? ['pa'] : ['pa', 'paw'];
+  if (!editor || !allowed.includes(editor.document.languageId)) {
+    vscode.window.showWarningMessage(onlyPa ? 'Pa: open a .pa file first (.paw modules are not directly runnable).' : 'Pa: open a .pa file first.');
     return;
   }
   editor.document.save().then(() => {
-    const term = vscode.window.createTerminal('pac');
-    term.show();
-    term.sendText(`"${resolvePac()}" ${args.join(' ')} "${editor.document.fileName}"`);
+    const term = sharedTerminal();
+    term.show(true);
+    term.sendText([quote(resolvePac()), ...args, quote(editor.document.fileName)].join(' '));
   });
 }
 
@@ -59,9 +73,12 @@ async function activate(context) {
       if (client) await client.stop();
       await startClient();
     }),
+    vscode.commands.registerCommand('pa.run', () => runInTerminal(['run', '--mode', 'dev'], { onlyPa: true })),
+    vscode.commands.registerCommand('pa.runProd', () => runInTerminal(['run', '--mode', 'prod'], { onlyPa: true })),
     vscode.commands.registerCommand('pa.buildDev', () => runInTerminal(['build', '--mode', 'dev'])),
     vscode.commands.registerCommand('pa.buildProd', () => runInTerminal(['build', '--mode', 'prod'])),
-    vscode.commands.registerCommand('pa.check', () => runInTerminal(['check', '--ai-diagnostic']))
+    vscode.commands.registerCommand('pa.check', () => runInTerminal(['check', '--ai-diagnostic'])),
+    vscode.window.onDidCloseTerminal((t) => { if (t === paTerminal) paTerminal = undefined; })
   );
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (e) => {
