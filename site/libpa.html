@@ -4,19 +4,48 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>libpa — Native Prebuilt Packages for Python &amp; Pa</title>
-  <link rel="icon" type="image/png" href="Pa.png" />
-  <link rel="apple-touch-icon" href="Pa.png" />
+  <link rel="icon" type="image/png" href="pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
     content="libpa — Pre-compiled LLVM native packages built with Pa. Zero compiler setup, pip install out of the box for Python 3.10–3.14+, plus zero-dependency static .pa imports and customizable loop templates."
   />
   <link rel="canonical" href="https://palang.dev/libpa.html" />
-  <meta property="og:type" content="website" />
-  <meta property="og:title" content="libpa — Native Prebuilt Packages for Python & Pa" />
-  <meta property="og:description" content="Zero-compiler PyPI wheels compiled by Pa & LLVM. Up to 530x faster than pure Python, 1.7 MB standalone Peak RSS." />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Pa Language" />
+  <meta property="og:title" content="libpa — Native Prebuilt Packages for Python &amp; Pa" />
+  <meta property="og:description" content="Zero-compiler PyPI wheels compiled by Pa &amp; LLVM. Up to 530x faster than pure Python, 1.7 MB standalone Peak RSS." />
   <meta property="og:url" content="https://palang.dev/libpa.html" />
-  <meta property="og:image" content="https://palang.dev/Pa.png" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="libpa — Native Prebuilt Packages for Python &amp; Pa" />
+  <meta name="twitter:description" content="Zero-compiler PyPI wheels compiled by Pa &amp; LLVM. Up to 530x faster than pure Python, 1.7 MB standalone Peak RSS." />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "libpa — Native Prebuilt Packages for Python & Pa",
+          "description": "Pre-compiled LLVM native packages built with Pa. Zero compiler setup, pip install out of the box for Python 3.10–3.14+, plus zero-dependency static .pa imports.",
+          "url": "https://palang.dev/libpa.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": { "@type": "Organization", "name": "Pa Authors", "url": "https://palang.dev/" }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            { "@type": "ListItem", "position": 1, "name": "Pa Language", "item": "https://palang.dev/" },
+            { "@type": "ListItem", "position": 2, "name": "libpa", "item": "https://palang.dev/libpa.html" }
+          ]
+        }
+      ]
+    }
+  </script>
 
   <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -26,31 +55,8 @@
     rel="stylesheet"
   />
 
-  <!-- Tailwind CSS (Zero-build Play CDN) -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            canvas: '#09090B',
-            surface: '#111113',
-            accent: '#C4B5FD',
-            ink: {
-              primary: '#FAFAFA',
-              secondary: '#A1A1AA',
-              muted: '#52525B',
-            },
-          },
-          fontFamily: {
-            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          },
-        },
-      },
-    };
-  </script>
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="styles.css" />
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -109,8 +115,11 @@
           class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2"
         >
           <img
-            src="Pa.png"
+            src="pa-icon-128.png"
             alt="Pa logo"
+            width="28"
+            height="28"
+            decoding="async"
             class="w-7 h-7 rounded border hairline object-cover"
           />
         </a>

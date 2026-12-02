@@ -3,20 +3,62 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pa Language — The AI-Native Systems Language</title>
-  <link rel="icon" type="image/png" href="Pa.png" />
-  <link rel="apple-touch-icon" href="Pa.png" />
+  <title>Pa Language — The AI-Native Systems Language (Python Syntax, LLVM Speed)</title>
+  <link rel="icon" type="image/png" href="pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Language — The AI-Native Systems Language. Written by AI, auditable by humans, compiled to native C++ speed with two-way Python interop, deterministic JSON diagnostics, and flat RAII memory."
+    content="Pa Language — The AI-Native Systems Language. Written by AI, auditable by humans, compiled via LLVM to native C++ speed with zero-copy Python interop, deterministic JSON diagnostics, and flat RAII memory."
   />
   <link rel="canonical" href="https://palang.dev/" />
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Pa Language" />
   <meta property="og:title" content="Pa Language — The AI-Native Systems Language" />
   <meta property="og:description" content="Written by AI, auditable by humans, compiled straight to native C++ speed with zero-copy Python interop." />
   <meta property="og:url" content="https://palang.dev/" />
-  <meta property="og:image" content="https://palang.dev/Pa.png" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Pa Language — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Pa Language — The AI-Native Systems Language" />
+  <meta name="twitter:description" content="Written by AI, auditable by humans, compiled straight to native C++ speed with zero-copy Python interop." />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "name": "Pa Language",
+          "alternateName": ["Pa", "pa-lang"],
+          "url": "https://palang.dev/"
+        },
+        {
+          "@type": "SoftwareApplication",
+          "name": "Pa Language (pac)",
+          "applicationCategory": "DeveloperApplication",
+          "applicationSubCategory": "Compiler",
+          "operatingSystem": "Linux",
+          "softwareVersion": "0.1.1",
+          "license": "https://opensource.org/licenses/MIT",
+          "url": "https://palang.dev/",
+          "downloadUrl": "https://pypi.org/project/pa-lang/",
+          "sameAs": [
+            "https://github.com/cyyier/pa",
+            "https://pypi.org/project/pa-lang/"
+          ],
+          "description": "A statically compiled AI-native systems programming language with Python syntax, contiguous C++ RAII memory layout, LLVM native codegen, zero-copy .paw Python interop, and JSON AI diagnostics.",
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          }
+        }
+      ]
+    }
+  </script>
 
   <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -26,31 +68,8 @@
     rel="stylesheet"
   />
 
-  <!-- Tailwind CSS (Zero-build Play CDN) -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            canvas: '#09090B',
-            surface: '#111113',
-            accent: '#C4B5FD',
-            ink: {
-              primary: '#FAFAFA',
-              secondary: '#A1A1AA',
-              muted: '#52525B',
-            },
-          },
-          fontFamily: {
-            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          },
-        },
-      },
-    };
-  </script>
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="styles.css" />
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -113,8 +132,11 @@
           class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2"
         >
           <img
-            src="Pa.png"
+            src="pa-icon-128.png"
             alt="Pa logo"
+            width="28"
+            height="28"
+            decoding="async"
             class="w-7 h-7 rounded border hairline object-cover"
           />
         </a>
@@ -623,12 +645,18 @@
                 <span>pac lsp · hover memory-audit card</span>
                 <span>0 PyObject*</span>
               </div>
-              <img
-                src="lsp-hover.png"
-                alt="VS Code Pa Language Server showing hover memory-audit card with LLVM layout, byte size, element stride, storage strategy, and cyclomatic complexity"
-                class="w-full h-auto block"
-                loading="lazy"
-              />
+              <picture>
+                <source srcset="lsp-hover.webp" type="image/webp" />
+                <img
+                  src="lsp-hover.png"
+                  alt="VS Code Pa Language Server showing hover memory-audit card with LLVM layout, byte size, element stride, storage strategy, and cyclomatic complexity"
+                  width="1076"
+                  height="477"
+                  class="w-full h-auto block"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
             </div>
           </article>
 
@@ -868,8 +896,12 @@
     <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
       <div class="flex items-center gap-2.5 font-mono">
         <img
-          src="Pa.png"
+          src="pa-icon-128.png"
           alt="Pa"
+          width="20"
+          height="20"
+          loading="lazy"
+          decoding="async"
           class="w-5 h-5 rounded border hairline object-cover"
         />
         <span>&copy; 2026 Pa Authors · MIT License</span>

@@ -4,12 +4,48 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Architecture Specification — Pa Language</title>
-  <link rel="icon" type="image/png" href="Pa.png" />
-  <link rel="apple-touch-icon" href="Pa.png" />
+  <link rel="icon" type="image/png" href="pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
     content="Complete architecture and engineering specification for Pa: two-zone .pa/.paw model, type system, RAII memory model, LLVM codegen, AI diagnostics, and tooling."
   />
+  <link rel="canonical" href="https://palang.dev/architecture.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Pa Language" />
+  <meta property="og:title" content="Architecture Specification — Pa Language" />
+  <meta property="og:description" content="Two-zone .pa/.paw architecture, bidirectional type inference, contiguous RAII memory model, LLVM -O2 codegen, and JSON AI diagnostics." />
+  <meta property="og:url" content="https://palang.dev/architecture.html" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Architecture Specification — Pa Language" />
+  <meta name="twitter:description" content="Two-zone .pa/.paw architecture, bidirectional type inference, contiguous RAII memory model, LLVM -O2 codegen, and JSON AI diagnostics." />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "Architecture Specification — Pa Language",
+          "description": "Complete architecture and engineering specification for Pa: two-zone .pa/.paw model, type system, RAII memory model, LLVM codegen, AI diagnostics, and tooling.",
+          "url": "https://palang.dev/architecture.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": { "@type": "Organization", "name": "Pa Authors", "url": "https://palang.dev/" }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            { "@type": "ListItem", "position": 1, "name": "Pa Language", "item": "https://palang.dev/" },
+            { "@type": "ListItem", "position": 2, "name": "Architecture Specification", "item": "https://palang.dev/architecture.html" }
+          ]
+        }
+      ]
+    }
+  </script>
 
   <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -19,31 +55,8 @@
     rel="stylesheet"
   />
 
-  <!-- Tailwind CSS (Zero-build Play CDN) -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            canvas: '#09090B',
-            surface: '#111113',
-            accent: '#C4B5FD',
-            ink: {
-              primary: '#FAFAFA',
-              secondary: '#A1A1AA',
-              muted: '#52525B',
-            },
-          },
-          fontFamily: {
-            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-          },
-        },
-      },
-    };
-  </script>
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="styles.css" />
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -104,7 +117,7 @@
     <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
-          <img src="Pa.png" alt="Pa logo" class="w-7 h-7 rounded border hairline object-cover" />
+          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
           v0.1.1 · MIT
@@ -781,7 +794,7 @@
   <footer class="bg-canvas border-t hairline">
     <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
       <div class="flex items-center gap-2.5 font-mono">
-        <img src="Pa.png" alt="Pa" class="w-5 h-5 rounded border hairline object-cover" />
+        <img src="pa-icon-128.png" alt="Pa" width="20" height="20" loading="lazy" decoding="async" class="w-5 h-5 rounded border hairline object-cover" />
         <span>&copy; 2026 Pa Authors · MIT License</span>
       </div>
       <div class="flex items-center gap-6 font-mono">
