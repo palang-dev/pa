@@ -41,14 +41,22 @@ Measured in pure-native `--mode prod` (LLVM `-O2`, 3&times; median, Linux x86-64
 
 Standalone pure-Pa binaries link **zero `libpython`** and start at **1.7 MB Peak RSS** (10.4&times; smaller than CPython's 17.7 MB).
 
-## Why Pa? (vs. Cython, Numba & Rust/PyO3)
+## Where Pa Fits in the Python Stack
 
-| Dimension | **Pa** | Cython | Numba | Rust (PyO3) |
-| --- | --- | --- | --- | --- |
-| **Syntax** | 100% valid Python (`ast.parse`), zero body annotations | Python + C `cdef` declarations | Python subset + JIT decorators | Rust (separate language) |
-| **Compilation & Cold Start** | AOT LLVM `-O2` (`.so`/`.pyd` or standalone binary, 0 JIT warmup) | AOT C transpiler | Runtime JIT warmup overhead | AOT LLVM (slow compile) |
-| **Memory Model** | Flat C layout, deterministic RAII, no GC, bounds-checked | Mixed C / `PyObject*` | NumPy-centric | Ownership / borrow checker |
-| **AI Agent Ergonomics** | Built-in `pac check --ai-diagnostic` JSON repair tickets + bundled skills | Generic C/Cython tracebacks | Runtime typing errors | Complex lifetime error loops |
+Pa is not meant to replace Cython, Numba, or Rust—each tool is purpose-built for a distinct layer of the ecosystem. Pa focuses on a specific engineering niche: **AI-authored native kernels that humans can white-box audit in seconds**, compiled ahead-of-time into lightweight, zero-dependency `.so`/`.pyd` extensions or standalone binaries.
+
+| Tool | Primary Design Focus | Best-Fit Workload |
+| --- | --- | --- |
+| **Cython** | Direct CPython C-API access and gradual `cdef` typing | Wrapping existing C/C++ libraries or manipulating CPython internals directly |
+| **Numba** | Runtime LLVM JIT compilation tightly integrated with NumPy | Array-centric numerical and scientific computing where JIT warmup is acceptable |
+| **Rust (PyO3)** | Full systems language with explicit ownership, lifetimes, and Cargo | Large-scale native infrastructure maintained by teams with systems-programming expertise |
+| **Pa** | 100% standard Python syntax (`ast.parse`), zero body annotations, deterministic RAII, AOT LLVM `-O2`, and structured JSON diagnostics | AI-native workflows, branch-heavy hot loops, string/byte kernels, and lightweight zero-dependency extensions or CLI binaries |
+
+### Quick Decision Guide — Choose Pa when:
+
+- **Your hot loop resists pure vectorization** — it contains complex `if`/`else` branching, state machines, recursion, or byte/string processing.
+- **You want AI-generated speed with human auditability** — coding agents generate and self-heal kernels via `pac check --ai-diagnostic`, while reviewers read plain Python syntax with enforced size/complexity limits.
+- **You need minimal footprint and instant cold start** — zero JIT warmup, zero external runtime dependencies, tens-of-KB `.so`/`.pyd` extensions, or ~1.7 MB Peak RSS standalone binaries.
 
 ---
 
