@@ -123,7 +123,7 @@ For `.paw` Python bridges, `--relocatable` bundles, `pac doctor`, and the full A
 - **Sensitive-data & `.paw` hygiene**: built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte compare); `--mode prod` redacts raw payload values in `pa_boundary_fault.json` by default (`PA_FAULT_SNAPSHOT=1` to opt in); `.paw` static security audit blocks `eval`/`exec`/`os.system`/`pickle`/`subprocess(..., shell=True)`/unsafe `yaml.load` (`PA_E091`).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/lsp-hover.png" alt="VS Code Pa Language Server hover memory-audit card showing LLVM layout, byte size, element stride, RAII free points, and cyclomatic complexity" width="760" />
+  <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/lsp-hover.png" alt="VS Code showing a tiny Pa program with a hover memory-audit card for a 16-element float array: LLVM layout, 128 B size, 8 B element stride, stack storage, and cyclomatic complexity" width="760" />
 </p>
 
 ---

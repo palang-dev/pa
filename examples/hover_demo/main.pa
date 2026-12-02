@@ -1,0 +1,12 @@
+# hover over any variable to see its memory card
+
+def main() -> int:
+    prices = [0.0] * 16
+    total = 0.0
+    for i in range(16):
+        prices[i] = i * 1.5
+        total = total + prices[i]
+    print(total)
+    return 0
+
+    
