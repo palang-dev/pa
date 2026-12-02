@@ -112,14 +112,6 @@
     .hero-code-stage {
       position: relative;
     }
-    .hero-code-glow {
-      background: radial-gradient(
-        ellipse 66% 56% at 50% 48%,
-        rgba(196, 181, 253, 0.12) 0%,
-        rgba(196, 181, 253, 0.035) 46%,
-        transparent 74%
-      );
-    }
     .hero-code-stars {
       background-image:
         radial-gradient(1px 1px at 14% 18%, rgba(250, 250, 250, 0.35), transparent),
@@ -265,9 +257,8 @@
             </h1>
 
             <p class="mt-5 text-[15px] leading-relaxed text-ink-secondary max-w-md">
-              AI-native compiler for ultra-fast, zero-copy Python acceleration (<code class="font-mono text-xs text-ink-primary">--shared</code>
-              self-contained <code class="font-mono text-xs text-ink-primary">.so</code>/<code class="font-mono text-xs text-ink-primary">.pyd</code> modules)
-              and effortless standalone execution (<code class="font-mono text-xs text-ink-primary">pac run</code>). Deterministic JSON diagnostics
+              AI-native compiler for ultra-fast, zero-copy Python acceleration
+              and effortless standalone execution. Deterministic JSON diagnostics
               eliminate agent retry loops.
             </p>
 
@@ -322,7 +313,7 @@
             </div>
 
             <p class="mt-5 text-xs text-ink-muted leading-relaxed">
-              Just want prebuilt native Python wheels with no compiler setup?
+              Want prebuilt native Python wheels with no compiler setup?
               <a href="libpa.html" class="text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors">Explore libpa &rarr;</a>
             </p>
           </div>
@@ -330,8 +321,7 @@
           <!-- Right Column: Floating Typographic Pseudocode -->
           <div class="lg:col-span-7 w-full flex items-center justify-center lg:justify-end">
             <div class="hero-code-stage relative w-full max-w-[560px] py-8 sm:py-12 lg:py-14 flex items-center justify-center">
-              <!-- Soft radial lavender backdrop & subtle starlight -->
-              <div class="hero-code-glow pointer-events-none absolute -inset-6 sm:-inset-10" aria-hidden="true"></div>
+              <!-- Subtle starlight -->
               <div class="hero-code-stars pointer-events-none absolute inset-0" aria-hidden="true"></div>
 
               <pre
@@ -343,7 +333,7 @@
     <span class="tok-kw">and</span> <span class="hero-cond">human_auditable</span>
     <span class="tok-kw">and</span> <span class="hero-cond">memory_safe</span>
 <span class="text-zinc-500">):</span>
-    <span class="tok-kw">return</span> <span class="hero-pa-str">"pa"</span>
+    <span class="tok-kw">return</span> <span class="hero-pa-str">"Pa"</span>
 
 <span class="hero-fallback"><span class="tok-kw">return</span> <span class="text-ink-secondary">"it depends..."</span></span></code></pre>
             </div>
