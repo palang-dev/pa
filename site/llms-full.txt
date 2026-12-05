@@ -106,10 +106,12 @@ def main() -> int:
 
 ### Static readability & safety guardrails
 
-- `PA_E060`: <= 40 lines / fn
-- `PA_E061`: Complexity <= 8
-- `PA_E062`: Nesting <= 3
-- `PA_E051`: > 2 args: keywords
+Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; pass `--strict` to promote soft warnings to errors):
+
+- `PA_W060` / `PA_E060`: > 50 warn / > 90 err logical lines
+- `PA_W061` / `PA_E061`: > 10 warn / > 18 err complexity
+- `PA_W062` / `PA_E062`: > 3 warn / > 5 err nesting
+- `PA_W051` / `PA_E051`: > 3 warn / > 5 err pos args
 
 Static safety passes also enforce **definite assignment** (`PA_E088`), **one type per variable** (`PA_E086`), **no mutation while iterating** (`PA_E087`), and compile-time checks on constant indexes (`PA_E073`).
 
@@ -360,7 +362,7 @@ Every code below links directly to its full cause, fix strategy, and verified ba
 | Annotations | `PA_E005` · `PA_E081` · `PA_E085` |
 | Layout / inference | `PA_E011` · `PA_E030` (`@struct` surgery) · `PA_E071` · `PA_E086` · `PA_E088` |
 | Memory & concurrency safety | `PA_E004` · `PA_E006` · `PA_E040` · `PA_E041` · `PA_E042` (`@parallel` race) · `PA_E070` · `PA_E072` · `PA_E073` · `PA_E087` · `PA_E089` |
-| Borrow / style / perf | `PA_E050` · `PA_E051` · `PA_E060` · `PA_E061` · `PA_E062` · `PA_W001` |
+| Borrow / style / perf | `PA_E050` · `PA_W051` · `PA_E051` · `PA_W060` · `PA_E060` · `PA_W061` · `PA_E061` · `PA_W062` · `PA_E062` · `PA_W001` |
 
 ## 10 · Tooling, CLI & editor support
 
@@ -370,12 +372,13 @@ Every code below links directly to its full cause, fix strategy, and verified ba
 
 | Command | Purpose |
 | :--- | :--- |
-| `pac check [--ai-diagnostic] [--mode dev|prod] [--allow-unsafe] PATH…` | Front-end & security checks on `.pa` and `.paw` files; exits 1 on errors. |
-| `pac run [--mode dev|prod] [--bounds-check] [--allow-unsafe] FILE [-- ARGS…]` | Compile to a temp dir, execute natively with zero leftover artifacts, and clean up. |
-| `pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]` | Compile to a native executable, hardened direct-import shared library (`.so`/`.pyd`, optional `cp311-abi3`), or LLVM IR. |
+| `pac check [--fix] [--ai-diagnostic] [--compact] [--max-tickets N] [--mode dev|prod] [--strict] [--allow-unsafe] PATH…` | Front-end & security checks on `.pa` and `.paw` files; `--fix` auto-repairs `import math`, `a[-k]`, and non-aliasing `mut()`, `--compact` emits minimal fail-fast tickets (default `--max-tickets 1`) with `rule_doc` routing. |
+| `pac run [--mode dev|prod] [--bounds-check] [--strict] [--allow-unsafe] FILE [-- ARGS…]` | Compile to a temp dir, execute natively with zero leftover artifacts, and clean up. |
+| `pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--strict] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]` | Compile to a native executable, hardened direct-import shared library (`.so`/`.pyd`, optional `cp311-abi3`), or LLVM IR. |
 | `pac doctor [BINARY]` | Diagnose host toolchain or ELF / Mach-O / PE loader dependencies & Python home of a built binary. |
 | `pac bundle BINARY [--dest D] [--with-stdlib]` | Copy `libpython` (and optionally trimmed stdlib) next to a relocatable binary. |
-| `pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]` | Print or idempotently install bundled AI `SKILL.md` files (`pa-coder`, `pa-py`, `py-to-pa`, `cpp-to-pa`). |
+| `pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]` | Print or idempotently install bundled AI `SKILL.md` files (`pa-coder`, `pa-py`, `py-to-pa`, `cpp-to-pa`), `core_cheatsheet.md`, and `rules/*.md`. |
+| `pac sig TARGET [-I DIR] [--json]` | Emit a compact one-line-per-symbol signature index for a `.pa`/`.paw` file, directory, or module so agents inspect library APIs without reading full source. |
 | `pac lsp` | Language server over stdio with `simple`/`detailed` inlay hints, hover memory audit cards, and auto-reload. |
 
 ### VS Code extension

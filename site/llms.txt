@@ -1,6 +1,8 @@
 # Pa Programming Language (palang)
 
 > The Pa Programming Language (`palang`, CLI `pac`, PyPI `pa-compiler`) is an AI-native compiled systems programming language: 100% Python-syntax compatible, compiled through a bundled host-only LLVM (`-O2`) toolchain to native C++ speed with contiguous RAII memory (no GC), compile-time race-free `@parallel` multi-core loops (`PA_E042`, native pthread/Win32 thread pool), two-way zero-copy `.paw` Python interop, and deterministic JSON repair diagnostics for AI coding agents.
+>
+> **CRITICAL AI DRAFTING RULE (ZERO-OVERTHINKING)**: **NEVER `import math`** (`PA_E001`) — `sin`, `cos`, `tan`, `sqrt`, `atan`, `atan2`, `exp`, `log`, `floor`, `ceil`, `pow`, `abs`, `min`, `max` are built-in globals. Write natural Python-subset `.pa` code directly without mentally counting lines/complexity/nesting, then run `pac check --fix --ai-diagnostic --compact FILE` for zero-token autofix and compact repair tickets.
 
 - Homepage: https://palang.dev/
 - Repository: https://github.com/palang-dev/pa
@@ -39,13 +41,14 @@ Agents and RAG crawlers can fetch clean plain Markdown directly without HTML boi
 
 Follow these invariants when generating or refactoring `.pa` and `.paw` code:
 
-1. **Valid Python surface syntax, clean systems subset**: Every `.pa` file parses with standard Python `ast.parse`. Use `if`/`elif`/`else`, `for`, `while`, plain functions, `@struct`, `@export`, and `@parallel`. Do not use `try`/`except`, `lambda`, `yield`, `async`/`await`, closures, `dict`, `set`, `tuple`, or class inheritance (`PA_E000`, `PA_E003`, `PA_E031`).
-2. **Zero-annotation function bodies**: Omit type annotations on local variables and internal function parameters; types are inferred bidirectionally. Annotate `@struct` fields, `@export` parameters + return types, and public `.paw` function headers (`In -> Out`). Return annotations (`-> T`) are allowed everywhere and must match the body (`PA_E005`, `PA_E080`, `PA_E081`, `PA_E085`).
+0. **No Mental Linting (Zero-Overthinking Workflow)**: Focus your reasoning on the algorithm and data layout—write natural, straightforward Python-subset `.pa` code directly on the first pass. Do **NOT** spend reasoning tokens manually counting function lines (`PA_W060`/`PA_E060`), cyclomatic complexity (`PA_W061`/`PA_E061`), nesting depth (`PA_W062`/`PA_E062`), or simulating type inference in your head. Let the millisecond local compiler (`pac check --ai-diagnostic`) perform deterministic checks and apply any returned `suggested_patches` in a clean 1-shot refactor.
+1. **Valid Python surface syntax, clean systems subset, built-in math globals**: Every `.pa` file parses with standard Python `ast.parse`. Use `if`/`elif`/`else`, `for`, `while`, plain functions, `@struct`, `@export`, and `@parallel`. Do not use `try`/`except`, `lambda`, `yield`, `async`/`await`, closures, `dict`, `set`, `tuple`, or class inheritance (`PA_E000`, `PA_E003`, `PA_E031`). **Never `import math`** (`PA_E001`): `sin`, `cos`, `tan`, `sqrt`, `atan`, `atan2`, `exp`, `log`, `floor`, `ceil`, `pow`, `abs`, `min`, `max` are built-in global functions. Note: `%` and `//` use C remainder/truncation semantics on negative numbers (wrap negative remainders explicitly: `r = a % m; if r < 0: r += m`); ternary `a if cond else b` is for scalars only (use `if`/`else` statements for `@struct` values).
+2. **Zero-annotation function bodies & `@export` signatures**: Omit type annotations on local variables and internal function parameters; types are inferred bidirectionally. Annotate `@struct` fields, `@export` parameters + return types (`bytes` -> `span[u8]`, `float64` array -> `span[float]`, `int64` array -> `span[int]`, `uint8` array -> `span[u8]`, scalar -> `int`/`float`), and public `.paw` function headers (`In -> Out`). Return annotations (`-> T`) are allowed everywhere and must match the body (`PA_E005`, `PA_E080`, `PA_E081`, `PA_E085`). Create empty dynamic `Vec`s with `[0] * 0`, `[0.0] * 0`, or `[MyStruct(...)] * 0`.
 3. **Static types & contiguous RAII containers**: Every variable keeps a single static type (`PA_E086`) and must be assigned on all paths before use (`PA_E088`). Lists compile to flat arrays / RAII `Vec[T]` with zero GC: keep elements homogeneous (promote mixed records to `@struct`, `PA_E030`) and make empty-list element types inferable (`PA_E011`).
 4. **Explicit mutation & zero-copy spans**: Assignment deep-copies; calls borrow read-only by default. If a callee mutates an argument, wrap it in `mut(x)` at the call site (`PA_E050`) and never alias the same variable twice with `mut()` (`PA_E089`). Use `span(arr, start, len)` for zero-copy read-only views; spans cannot escape their owner (`PA_E040`) or be read after mutating the owner (`PA_E041`). Avoid implicit slices/concat/extend (`PA_E071`), negative indexes (`a[len(a) - 1]`, `PA_E073`), unbound `String` temporaries (`PA_E072`), and mutating a list during iteration (`PA_E087`).
 5. **Race-free `@parallel` loops**: Iterations in `@parallel` / `parallel()` loops must be completely independent—no outer scalar writes, outer container resizes, outer `mut()` calls, or writes/reads to outer output arrays at indices other than the parallel loop variable (`PA_E042`).
 6. **Two-zone `.pa` / `.paw` isolation**: Keep hot compute in `.pa` and never import third-party Python packages directly in `.pa` (`PA_E001`). Put NumPy/Pandas/PIL/HTTP adapters in stateless `.paw` modules with typed boundary signatures (`PA_E080`, `PA_E082`, `PA_E090`). Batch inputs and cross the `.paw` boundary outside loops (`PA_E002`). Never mutate read-only `.paw` buffer views (`PA_E084`) or use unsafe dynamic calls (`eval`/`exec`/`os.system`/`pickle`/`shell=True`, `PA_E091`).
-7. **Readability & safety limits**: Keep functions `<= 40` lines (`PA_E060`), cyclomatic complexity `<= 8` (`PA_E061`), nesting `<= 3` (`PA_E062`), and pass keyword arguments when a call has `> 2` arguments (`PA_E051`). Raw `alloc()`/`free()` are disabled by default (`PA_E006`, opt-in `--allow-unsafe`); use `zeroize(mut(buf))` and `ct_eq(a, b)` for sensitive data.
+7. **Two-tier readability & safety limits**: Readability checks emit non-blocking soft warnings first and hard-error only at strict caps (use `--strict` in CI to promote warnings): logical lines `> 50` warn / `> 90` error (`PA_W060`/`PA_E060`), cyclomatic complexity `> 10` warn / `> 18` error (`PA_W061`/`PA_E061`), nesting `> 3` warn / `> 5` error with flat `elif` chains staying at the same depth (`PA_W062`/`PA_E062`), and positional args `> 3` warn / `> 5` error (`PA_W051`/`PA_E051`). Raw `alloc()`/`free()` are disabled by default (`PA_E006`, opt-in `--allow-unsafe`); use `zeroize(mut(buf))` and `ct_eq(a, b)` for sensitive data.
 
 ## Diagnostic Codes Quick Reference (PA_E*** / PA_W***)
 
@@ -65,10 +68,10 @@ Run `pac check --ai-diagnostic FILE` to obtain JSON repair tickets (`code`, `cau
 - `PA_E041` (error, memory-safety): `span` invalidated by `Vec` mutation — finish reading the span before mutating or re-create it after. https://palang.dev/diagnostics.html#PA_E041
 - `PA_E042` (error, concurrency-safety): Data race in `@parallel` loop — keep iterations independent; index outer outputs only by the parallel loop variable. https://palang.dev/diagnostics.html#PA_E042
 - `PA_E050` (error, borrow): Missing `mut()` at call site — wrap mutated argument in `mut(x)`. https://palang.dev/diagnostics.html#PA_E050
-- `PA_E051` (error, readability): More than 2 positional args — pass arguments by keyword. https://palang.dev/diagnostics.html#PA_E051
-- `PA_E060` (error, readability): Function longer than 40 lines — split into smaller helpers. https://palang.dev/diagnostics.html#PA_E060
-- `PA_E061` (error, readability): Cyclomatic complexity above 8 — simplify with guard clauses / helpers. https://palang.dev/diagnostics.html#PA_E061
-- `PA_E062` (error, readability): Nesting deeper than 3 levels — flatten with early returns. https://palang.dev/diagnostics.html#PA_E062
+- `PA_E051` (error, readability): More than 5 positional args (hard cap) — pass arguments by keyword. https://palang.dev/diagnostics.html#PA_E051
+- `PA_E060` (error, readability): Function longer than 90 logical lines (hard cap) — split into smaller helpers. https://palang.dev/diagnostics.html#PA_E060
+- `PA_E061` (error, readability): Cyclomatic complexity above 18 (hard cap) — simplify with guard clauses / helpers. https://palang.dev/diagnostics.html#PA_E061
+- `PA_E062` (error, readability): Nesting deeper than 5 levels (hard cap) — flatten with early returns. https://palang.dev/diagnostics.html#PA_E062
 - `PA_E070` (error, memory-safety): Raw pointer aliasing — use `copy(dst, src, count)` or keep a single owner. https://palang.dev/diagnostics.html#PA_E070
 - `PA_E071` (error, layout): Implicit heap copy (slice/concat/extend) — use `span()`, `copy()`, or explicit append loop. https://palang.dev/diagnostics.html#PA_E071
 - `PA_E072` (error, memory-safety): `String` temporary in expression — bind `tmp = a + b` to a local before passing. https://palang.dev/diagnostics.html#PA_E072
@@ -87,12 +90,17 @@ Run `pac check --ai-diagnostic FILE` to obtain JSON repair tickets (`code`, `cau
 - `PA_E091` (error, security): Unsafe dynamic call in `.paw` — remove `eval`/`exec`/`os.system`/`pickle`/`shell=True` (or audit with `--allow-unsafe`). https://palang.dev/diagnostics.html#PA_E091
 - `PA_W001` (warning, performance): Large by-value copy (>4KB) — pass by read-only borrow or `span()`. https://palang.dev/diagnostics.html#PA_W001
 - `PA_W002` (warning, security): Privileged capability in `.paw` — audit `subprocess`/`ctypes` usage. https://palang.dev/diagnostics.html#PA_W002
+- `PA_W051` (warning, readability): More than 3 positional args (soft warning; `--strict` error) — consider keyword args. https://palang.dev/diagnostics.html#PA_W051
+- `PA_W060` (warning, readability): Function longer than 50 logical lines (soft warning; `--strict` error) — consider splitting helpers. https://palang.dev/diagnostics.html#PA_W060
+- `PA_W061` (warning, readability): Cyclomatic complexity above 10 (soft warning; `--strict` error) — consider simplifying branches. https://palang.dev/diagnostics.html#PA_W061
+- `PA_W062` (warning, readability): Nesting deeper than 3 levels (soft warning; `--strict` error) — consider guard returns. https://palang.dev/diagnostics.html#PA_W062
 
 ## Core CLI Commands
 
 - `pac doctor [BINARY]` — Diagnose the build toolchain or inspect missing shared libraries on a built binary.
 - `pac run [--mode dev|prod] FILE` — Compile and execute a `.pa` file in one step with automatic cleanup.
-- `pac check [--ai-diagnostic] [--mode dev|prod] PATH...` — Run front-end checks; `--ai-diagnostic` outputs self-contained JSON repair tickets with causal chains and deterministic patches.
+- `pac check [--fix] [--ai-diagnostic] [--compact] [--max-tickets N] [--mode dev|prod] [--strict] PATH...` — Run front-end checks; `--fix` auto-repairs deterministic issues (`import math`, `a[-k]`, non-aliasing missing `mut()`) locally at zero token cost; `--ai-diagnostic --compact` outputs minimal fail-fast JSON tickets (default `--max-tickets 1`) with `rule_doc` routing.
+- `pac sig TARGET [-I DIR] [--json]` — Emit a compact one-line-per-symbol signature index for a `.pa`/`.paw` file, directory, or module so agents inspect APIs without reading full implementations.
 - `pac build FILE [-o OUT] [--mode dev|prod] [--shared] [--abi3] [--relocatable]` — Compile `.pa` to a native executable or guarded Python `.so`/`.pyd` extension.
 - `pac bundle BINARY [--with-stdlib]` — Bundle `libpython` (and optionally a trimmed stdlib) next to a relocatable binary.
 - `pac skill --install <agent>` — Install bundled AI coding skills (`claude`, `cursor`, `codex`, `copilot`, `antigravity`).

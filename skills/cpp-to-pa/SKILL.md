@@ -5,6 +5,8 @@ description: Modernise legacy C++ into pure Pa (.pa) by mapping std::array/std::
 
 # cpp-to-pa
 
+> **Static Core Prefix**: Always pair with `../core_cheatsheet.md` (shared cacheable drafting rules & **No Mental Linting**). Run `pac check --fix --ai-diagnostic --compact` after drafting and load `../rules/<CODE>.md` only if a diagnostic cites it.
+
 ## Mapping
 | C++ | Pa |
 |---|---|

@@ -7,14 +7,14 @@
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta name="description" content="All 36 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
+  <meta name="description" content="All 40 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
   <link rel="canonical" href="https://palang.dev/diagnostics.html" />
   <link rel="alternate" type="application/json" href="diagnostics.json" title="Diagnostics Reference (JSON)" />
   <meta property="og:type" content="article" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
   <meta property="og:title" content="Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)" />
-  <meta property="og:description" content="All 36 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
+  <meta property="og:description" content="All 40 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
   <meta property="og:url" content="https://palang.dev/diagnostics.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
@@ -22,7 +22,7 @@
   <meta property="og:image:alt" content="Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)" />
-  <meta name="twitter:description" content="All 36 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
+  <meta name="twitter:description" content="All 40 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <meta name="twitter:image:alt" content="Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)" />
   <script type="application/ld+json">
@@ -32,7 +32,7 @@
         {
           "@type": "TechArticle",
           "headline": "Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)",
-          "description": "All 36 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race.",
+          "description": "All 40 Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race.",
           "url": "https://palang.dev/diagnostics.html",
           "image": "https://palang.dev/og-image.png",
           "author": {
@@ -196,37 +196,37 @@
             {
               "@type": "Question",
               "url": "https://palang.dev/diagnostics.html#PA_E051",
-              "name": "What does Pa Programming Language (palang) compiler PA_E051 (More than 2 positional arguments) mean and how do I fix it?",
+              "name": "What does Pa Programming Language (palang) compiler PA_E051 (More than 5 positional arguments (hard cap)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A call passes more than two positional arguments; Pa requires keyword arguments for readability. Fix: Pass arguments by keyword when a call has more than 2 arguments."
+                "text": "A call passes more than 5 positional arguments (hard cap; > 3 emits soft warning `PA_W051`). Use keyword arguments for long parameter lists. Fix: Pass arguments by keyword when a call exceeds 5 positional arguments (soft warning > 3, hard cap > 5)."
               }
             },
             {
               "@type": "Question",
               "url": "https://palang.dev/diagnostics.html#PA_E060",
-              "name": "What does Pa Programming Language (palang) compiler PA_E060 (Function longer than 40 lines) mean and how do I fix it?",
+              "name": "What does Pa Programming Language (palang) compiler PA_E060 (Function longer than 90 logical lines (hard cap)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A function is longer than 40 lines. Fix: Split the function into smaller helpers (<= 40 lines)."
+                "text": "A function exceeds the hard cap of 90 logical (non-blank, non-comment) lines (> 50 emits soft warning `PA_W060`). Fix: Split the function into smaller helpers (hard cap <= 90 logical lines; soft warning > 50)."
               }
             },
             {
               "@type": "Question",
               "url": "https://palang.dev/diagnostics.html#PA_E061",
-              "name": "What does Pa Programming Language (palang) compiler PA_E061 (Cyclomatic complexity above 8) mean and how do I fix it?",
+              "name": "What does Pa Programming Language (palang) compiler PA_E061 (Cyclomatic complexity above 18 (hard cap)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A function's cyclomatic complexity is above 8 (too many branches and loops). Fix: Reduce branches with guard clauses / helpers (cyclomatic complexity <= 8)."
+                "text": "A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`). Fix: Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity <= 18; soft warning > 10)."
               }
             },
             {
               "@type": "Question",
               "url": "https://palang.dev/diagnostics.html#PA_E062",
-              "name": "What does Pa Programming Language (palang) compiler PA_E062 (Nesting deeper than 3 levels) mean and how do I fix it?",
+              "name": "What does Pa Programming Language (palang) compiler PA_E062 (Nesting deeper than 5 levels (hard cap)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Control flow nests more than 3 levels deep. Fix: Flatten nesting to <= 3 levels using early returns."
+                "text": "Control flow nests more than 5 levels deep (hard cap; > 3 emits soft warning `PA_W062`). Flat `elif` chains stay at the same depth. Fix: Flatten nesting to <= 5 levels using early returns (soft warning > 3; flat elif chains stay at the same depth)."
               }
             },
             {
@@ -390,6 +390,42 @@
                 "@type": "Answer",
                 "text": "A `.paw` module imports privileged capabilities (`subprocess`, `ctypes`) that deserve a manual security audit. Fix: Audit privileged capability usage (subprocess/ctypes) in .paw modules."
               }
+            },
+            {
+              "@type": "Question",
+              "url": "https://palang.dev/diagnostics.html#PA_W051",
+              "name": "What does Pa Programming Language (palang) compiler PA_W051 (More than 3 positional arguments (soft warning)) mean and how do I fix it?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "A call passes 4–5 positional arguments (soft readability warning; > 5 becomes hard error `PA_E051`, and `--strict` promotes this warning to an error). Fix: Consider passing arguments by keyword when a call has > 3 positional arguments (hard cap > 5; error under --strict)."
+              }
+            },
+            {
+              "@type": "Question",
+              "url": "https://palang.dev/diagnostics.html#PA_W060",
+              "name": "What does Pa Programming Language (palang) compiler PA_W060 (Function longer than 50 logical lines (soft warning)) mean and how do I fix it?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "A function has 51–90 logical lines (soft readability warning; > 90 becomes hard error `PA_E060`, and `--strict` promotes this warning to an error). Fix: Consider splitting functions longer than 50 logical lines into smaller helpers (hard cap > 90; error under --strict)."
+              }
+            },
+            {
+              "@type": "Question",
+              "url": "https://palang.dev/diagnostics.html#PA_W061",
+              "name": "What does Pa Programming Language (palang) compiler PA_W061 (Cyclomatic complexity above 10 (soft warning)) mean and how do I fix it?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error). Fix: Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; error under --strict)."
+              }
+            },
+            {
+              "@type": "Question",
+              "url": "https://palang.dev/diagnostics.html#PA_W062",
+              "name": "What does Pa Programming Language (palang) compiler PA_W062 (Nesting deeper than 3 levels (soft warning)) mean and how do I fix it?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Control flow nests 4–5 levels deep (soft readability warning; > 5 becomes hard error `PA_E062`, and `--strict` promotes this warning to an error). Fix: Consider flattening nesting deeper than 3 levels with guard returns (hard cap > 5; error under --strict)."
+              }
             }
           ]
         }
@@ -514,6 +550,10 @@
           <a href="#PA_E060" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_E060</a>
           <a href="#PA_E061" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_E061</a>
           <a href="#PA_E062" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_E062</a>
+          <a href="#PA_W051" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_W051</a>
+          <a href="#PA_W060" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_W060</a>
+          <a href="#PA_W061" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_W061</a>
+          <a href="#PA_W062" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_W062</a>
           </div>
           <div class="pt-2"><div class="font-mono text-[10px] uppercase tracking-wider text-ink-muted pl-3.5 py-1">Performance</div>
           <a href="#PA_W001" class="toc-link block pl-3.5 py-0.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">PA_W001</a>
@@ -528,7 +568,7 @@
           </nav>
           <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Diagnostics Reference</h1>
           <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">
-            Every error (<code class="ic">PA_E***</code>) and warning (<code class="ic">PA_W***</code>) emitted by the <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> compiler (<code class="ic">pac</code>) — 34 errors, 2 warnings — with why it fires, how to fix it, and a minimal example that triggers it.
+            Every error (<code class="ic">PA_E***</code>) and warning (<code class="ic">PA_W***</code>) emitted by the <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> compiler (<code class="ic">pac</code>) — 34 errors, 6 warnings — with why it fires, how to fix it, and a minimal example that triggers it.
             Each code has a stable anchor such as <a href="#PA_E050" class="text-accent hover:underline"><code class="ic">#PA_E050</code></a>; the same data is available as
             <a href="diagnostics.json" class="text-accent hover:underline">diagnostics.json</a> for AI agents.
           </p>
@@ -582,10 +622,10 @@ $ pac check main.pa                    # human-readable: file:line:col: error PA
               <tr class="diag-row" data-code="PA_E041" data-category="memory-safety" data-search="pa_e041 span invalidated by vec mutation memory-safety"><td class="font-mono"><a href="#PA_E041" class="text-accent hover:underline">PA_E041</a></td><td>span invalidated by Vec mutation</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Memory safety</td></tr>
               <tr class="diag-row" data-code="PA_E042" data-category="concurrency-safety" data-search="pa_e042 data race in a parallel loop concurrency-safety"><td class="font-mono"><a href="#PA_E042" class="text-accent hover:underline">PA_E042</a></td><td>Data race in a parallel loop</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Concurrency safety</td></tr>
               <tr class="diag-row" data-code="PA_E050" data-category="borrow" data-search="pa_e050 missing mut() at the call site borrow"><td class="font-mono"><a href="#PA_E050" class="text-accent hover:underline">PA_E050</a></td><td>Missing mut() at the call site</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Borrowing &amp; mut()</td></tr>
-              <tr class="diag-row" data-code="PA_E051" data-category="readability" data-search="pa_e051 more than 2 positional arguments readability"><td class="font-mono"><a href="#PA_E051" class="text-accent hover:underline">PA_E051</a></td><td>More than 2 positional arguments</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
-              <tr class="diag-row" data-code="PA_E060" data-category="readability" data-search="pa_e060 function longer than 40 lines readability"><td class="font-mono"><a href="#PA_E060" class="text-accent hover:underline">PA_E060</a></td><td>Function longer than 40 lines</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
-              <tr class="diag-row" data-code="PA_E061" data-category="readability" data-search="pa_e061 cyclomatic complexity above 8 readability"><td class="font-mono"><a href="#PA_E061" class="text-accent hover:underline">PA_E061</a></td><td>Cyclomatic complexity above 8</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
-              <tr class="diag-row" data-code="PA_E062" data-category="readability" data-search="pa_e062 nesting deeper than 3 levels readability"><td class="font-mono"><a href="#PA_E062" class="text-accent hover:underline">PA_E062</a></td><td>Nesting deeper than 3 levels</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_E051" data-category="readability" data-search="pa_e051 more than 5 positional arguments (hard cap) readability"><td class="font-mono"><a href="#PA_E051" class="text-accent hover:underline">PA_E051</a></td><td>More than 5 positional arguments (hard cap)</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_E060" data-category="readability" data-search="pa_e060 function longer than 90 logical lines (hard cap) readability"><td class="font-mono"><a href="#PA_E060" class="text-accent hover:underline">PA_E060</a></td><td>Function longer than 90 logical lines (hard cap)</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_E061" data-category="readability" data-search="pa_e061 cyclomatic complexity above 18 (hard cap) readability"><td class="font-mono"><a href="#PA_E061" class="text-accent hover:underline">PA_E061</a></td><td>Cyclomatic complexity above 18 (hard cap)</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_E062" data-category="readability" data-search="pa_e062 nesting deeper than 5 levels (hard cap) readability"><td class="font-mono"><a href="#PA_E062" class="text-accent hover:underline">PA_E062</a></td><td>Nesting deeper than 5 levels (hard cap)</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Readability limits</td></tr>
               <tr class="diag-row" data-code="PA_E070" data-category="memory-safety" data-search="pa_e070 raw pointer aliasing memory-safety"><td class="font-mono"><a href="#PA_E070" class="text-accent hover:underline">PA_E070</a></td><td>Raw pointer aliasing</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Memory safety</td></tr>
               <tr class="diag-row" data-code="PA_E071" data-category="layout" data-search="pa_e071 implicit heap copy (slice / concat / extend) layout"><td class="font-mono"><a href="#PA_E071" class="text-accent hover:underline">PA_E071</a></td><td>Implicit heap copy (slice / concat / extend)</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Memory layout</td></tr>
               <tr class="diag-row" data-code="PA_E072" data-category="memory-safety" data-search="pa_e072 string temporary in an expression memory-safety"><td class="font-mono"><a href="#PA_E072" class="text-accent hover:underline">PA_E072</a></td><td>String temporary in an expression</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Memory safety</td></tr>
@@ -604,6 +644,10 @@ $ pac check main.pa                    # human-readable: file:line:col: error PA
               <tr class="diag-row" data-code="PA_E091" data-category="security" data-search="pa_e091 unsafe dynamic call in .paw security"><td class="font-mono"><a href="#PA_E091" class="text-accent hover:underline">PA_E091</a></td><td>Unsafe dynamic call in .paw</td><td class="font-mono text-xs">error</td><td class="font-mono text-xs">Security</td></tr>
               <tr class="diag-row" data-code="PA_W001" data-category="performance" data-search="pa_w001 large by-value copy performance"><td class="font-mono"><a href="#PA_W001" class="text-accent hover:underline">PA_W001</a></td><td>Large by-value copy</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Performance</td></tr>
               <tr class="diag-row" data-code="PA_W002" data-category="security" data-search="pa_w002 privileged capability in .paw security"><td class="font-mono"><a href="#PA_W002" class="text-accent hover:underline">PA_W002</a></td><td>Privileged capability in .paw</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Security</td></tr>
+              <tr class="diag-row" data-code="PA_W051" data-category="readability" data-search="pa_w051 more than 3 positional arguments (soft warning) readability"><td class="font-mono"><a href="#PA_W051" class="text-accent hover:underline">PA_W051</a></td><td>More than 3 positional arguments (soft warning)</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_W060" data-category="readability" data-search="pa_w060 function longer than 50 logical lines (soft warning) readability"><td class="font-mono"><a href="#PA_W060" class="text-accent hover:underline">PA_W060</a></td><td>Function longer than 50 logical lines (soft warning)</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_W061" data-category="readability" data-search="pa_w061 cyclomatic complexity above 10 (soft warning) readability"><td class="font-mono"><a href="#PA_W061" class="text-accent hover:underline">PA_W061</a></td><td>Cyclomatic complexity above 10 (soft warning)</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Readability limits</td></tr>
+              <tr class="diag-row" data-code="PA_W062" data-category="readability" data-search="pa_w062 nesting deeper than 3 levels (soft warning) readability"><td class="font-mono"><a href="#PA_W062" class="text-accent hover:underline">PA_W062</a></td><td>Nesting deeper than 3 levels (soft warning)</td><td class="font-mono text-xs">warning</td><td class="font-mono text-xs">Readability limits</td></tr>
             </tbody>
           </table>
         </div>
@@ -1194,64 +1238,64 @@ def main() -&gt; int:
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#mut-borrow</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_E051" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E051" data-severity="error" data-category="readability" data-search="pa_e051 more than 2 positional arguments readability a call passes more than two positional arguments; pa requires keyword arguments for readability.">
+        <section id="PA_E051" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E051" data-severity="error" data-category="readability" data-search="pa_e051 more than 5 positional arguments (hard cap) readability a call passes more than 5 positional arguments (hard cap; &gt; 3 emits soft warning `pa_w051`). use keyword arguments for long parameter lists.">
           <div class="flex flex-wrap items-center gap-3">
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E051" class="hover:text-accent"><span class="font-mono text-accent">PA_E051</span> — More than 2 positional arguments</a></h2>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E051" class="hover:text-accent"><span class="font-mono text-accent">PA_E051</span> — More than 5 positional arguments (hard cap)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-red-400 border-red-400/30 bg-red-400/10 px-1.5 py-0.5 rounded">error</span>
             <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">A call passes more than two positional arguments; Pa requires keyword arguments for readability.</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">A call passes more than 5 positional arguments (hard cap; &gt; 3 emits soft warning `PA_W051`). Use keyword arguments for long parameter lists.</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Pass arguments by keyword when a call has more than 2 arguments.</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Pass arguments by keyword when a call exceeds 5 positional arguments (soft warning &gt; 3, hard cap &gt; 5).</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Avoid</div>
-            <ul class="text-xs leading-relaxed text-ink-secondary list-disc pl-5 space-y-1"><li>No long positional argument lists</li></ul>
+            <ul class="text-xs leading-relaxed text-ink-secondary list-disc pl-5 space-y-1"><li>No very long positional argument lists</li></ul>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-red-400 font-semibold">Triggers PA_E051</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c) -&gt; int:
-    return a + b + c
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c, d, e, f) -&gt; int:
+    return a + b + c + d + e + f
 
 
 def main() -&gt; int:
-    return mix(1, 2, 3)</code></pre>
+    return mix(1, 2, 3, 4, 5, 6)</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c) -&gt; int:
-    return a + b + c
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c, d, e, f) -&gt; int:
+    return a + b + c + d + e + f
 
 
 def main() -&gt; int:
-    return mix(a=1, b=2, c=3)</code></pre>
+    return mix(a=1, b=2, c=3, d=4, e=5, f=6)</code></pre>
             </div>
           </div>
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#keyword-args</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_E060" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E060" data-severity="error" data-category="readability" data-search="pa_e060 function longer than 40 lines readability a function is longer than 40 lines.">
+        <section id="PA_E060" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E060" data-severity="error" data-category="readability" data-search="pa_e060 function longer than 90 logical lines (hard cap) readability a function exceeds the hard cap of 90 logical (non-blank, non-comment) lines (&gt; 50 emits soft warning `pa_w060`).">
           <div class="flex flex-wrap items-center gap-3">
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E060" class="hover:text-accent"><span class="font-mono text-accent">PA_E060</span> — Function longer than 40 lines</a></h2>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E060" class="hover:text-accent"><span class="font-mono text-accent">PA_E060</span> — Function longer than 90 logical lines (hard cap)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-red-400 border-red-400/30 bg-red-400/10 px-1.5 py-0.5 rounded">error</span>
             <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">A function is longer than 40 lines.</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function exceeds the hard cap of 90 logical (non-blank, non-comment) lines (&gt; 50 emits soft warning `PA_W060`).</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Split the function into smaller helpers (&lt;= 40 lines).</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Split the function into smaller helpers (hard cap &lt;= 90 logical lines; soft warning &gt; 50).</p>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1260,7 +1304,7 @@ def main() -&gt; int:
               </div>
               <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
     x = x + 1
-    # ... 41 statements in total: the function is longer than 40 lines
+    # ... 91 statements in total: exceeds the 90-line hard cap
     return x</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1272,7 +1316,7 @@ def main() -&gt; int:
 
 
 def f(x) -&gt; int:
-    for i in range(4):
+    for i in range(9):
         x = step(x)
     return x</code></pre>
             </div>
@@ -1280,19 +1324,19 @@ def f(x) -&gt; int:
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#function-size</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_E061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E061" data-severity="error" data-category="readability" data-search="pa_e061 cyclomatic complexity above 8 readability a function&#x27;s cyclomatic complexity is above 8 (too many branches and loops).">
+        <section id="PA_E061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E061" data-severity="error" data-category="readability" data-search="pa_e061 cyclomatic complexity above 18 (hard cap) readability a function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `pa_w061`).">
           <div class="flex flex-wrap items-center gap-3">
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E061" class="hover:text-accent"><span class="font-mono text-accent">PA_E061</span> — Cyclomatic complexity above 8</a></h2>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E061" class="hover:text-accent"><span class="font-mono text-accent">PA_E061</span> — Cyclomatic complexity above 18 (hard cap)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-red-400 border-red-400/30 bg-red-400/10 px-1.5 py-0.5 rounded">error</span>
             <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">A function's cyclomatic complexity is above 8 (too many branches and loops).</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `PA_W061`).</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Reduce branches with guard clauses / helpers (cyclomatic complexity &lt;= 8).</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity &lt;= 18; soft warning &gt; 10).</p>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1302,7 +1346,7 @@ def f(x) -&gt; int:
               <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
     if x == 0:
         x = x + 1
-    # ... 9 independent `if` branches in total
+    # ... 19 independent `if` branches in total (complexity &gt; 18)
     return x</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1310,7 +1354,7 @@ def f(x) -&gt; int:
                 <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
               </div>
               <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
-    if x &lt; 0 or x &gt; 8:
+    if x &lt; 0 or x &gt; 18:
         return x
     return x + 1  # table / arithmetic instead of a branch ladder</code></pre>
             </div>
@@ -1318,19 +1362,19 @@ def f(x) -&gt; int:
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#complexity</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_E062" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E062" data-severity="error" data-category="readability" data-search="pa_e062 nesting deeper than 3 levels readability control flow nests more than 3 levels deep.">
+        <section id="PA_E062" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E062" data-severity="error" data-category="readability" data-search="pa_e062 nesting deeper than 5 levels (hard cap) readability control flow nests more than 5 levels deep (hard cap; &gt; 3 emits soft warning `pa_w062`). flat `elif` chains stay at the same depth.">
           <div class="flex flex-wrap items-center gap-3">
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E062" class="hover:text-accent"><span class="font-mono text-accent">PA_E062</span> — Nesting deeper than 3 levels</a></h2>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E062" class="hover:text-accent"><span class="font-mono text-accent">PA_E062</span> — Nesting deeper than 5 levels (hard cap)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-red-400 border-red-400/30 bg-red-400/10 px-1.5 py-0.5 rounded">error</span>
             <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">Control flow nests more than 3 levels deep.</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">Control flow nests more than 5 levels deep (hard cap; &gt; 3 emits soft warning `PA_W062`). Flat `elif` chains stay at the same depth.</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Flatten nesting to &lt;= 3 levels using early returns.</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Flatten nesting to &lt;= 5 levels using early returns (soft warning &gt; 3; flat elif chains stay at the same depth).</p>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1342,7 +1386,9 @@ def f(x) -&gt; int:
         if x &gt; 1:
             if x &gt; 2:
                 if x &gt; 3:
-                    return 1
+                    if x &gt; 4:
+                        if x &gt; 5:
+                            return 1
     return 0</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -1350,7 +1396,7 @@ def f(x) -&gt; int:
                 <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
               </div>
               <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
-    if x &lt;= 3:
+    if x &lt;= 5:
         return 0  # early return flattens the nesting
     return 1</code></pre>
             </div>
@@ -2061,6 +2107,166 @@ def f(x: f64) -&gt; f64:
             </div>
           </div>
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#paw-security</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
+        </section>
+
+        <section id="PA_W051" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W051" data-severity="warning" data-category="readability" data-search="pa_w051 more than 3 positional arguments (soft warning) readability a call passes 4–5 positional arguments (soft readability warning; &gt; 5 becomes hard error `pa_e051`, and `--strict` promotes this warning to an error).">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_W051" class="hover:text-accent"><span class="font-mono text-accent">PA_W051</span> — More than 3 positional arguments (soft warning)</a></h2>
+            <span class="font-mono text-[10px] uppercase border text-amber-300 border-amber-300/30 bg-amber-300/10 px-1.5 py-0.5 rounded">warning</span>
+            <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
+            <p class="text-sm leading-relaxed text-ink-secondary">A call passes 4–5 positional arguments (soft readability warning; &gt; 5 becomes hard error `PA_E051`, and `--strict` promotes this warning to an error).</p>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
+            <p class="text-sm leading-relaxed text-ink-primary">Consider passing arguments by keyword when a call has &gt; 3 positional arguments (hard cap &gt; 5; error under --strict).</p>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-red-400 font-semibold">Triggers PA_W051</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c, d) -&gt; int:
+    return a + b + c + d
+
+
+def main() -&gt; int:
+    return mix(1, 2, 3, 4)</code></pre>
+            </div>
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def mix(a, b, c, d) -&gt; int:
+    return a + b + c + d
+
+
+def main() -&gt; int:
+    return mix(a=1, b=2, c=3, d=4)</code></pre>
+            </div>
+          </div>
+          <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#keyword-args</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
+        </section>
+
+        <section id="PA_W060" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W060" data-severity="warning" data-category="readability" data-search="pa_w060 function longer than 50 logical lines (soft warning) readability a function has 51–90 logical lines (soft readability warning; &gt; 90 becomes hard error `pa_e060`, and `--strict` promotes this warning to an error).">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_W060" class="hover:text-accent"><span class="font-mono text-accent">PA_W060</span> — Function longer than 50 logical lines (soft warning)</a></h2>
+            <span class="font-mono text-[10px] uppercase border text-amber-300 border-amber-300/30 bg-amber-300/10 px-1.5 py-0.5 rounded">warning</span>
+            <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function has 51–90 logical lines (soft readability warning; &gt; 90 becomes hard error `PA_E060`, and `--strict` promotes this warning to an error).</p>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
+            <p class="text-sm leading-relaxed text-ink-primary">Consider splitting functions longer than 50 logical lines into smaller helpers (hard cap &gt; 90; error under --strict).</p>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-red-400 font-semibold">Triggers PA_W060</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+    x = x + 1
+    # ... 51 statements in total: soft warning above 50 logical lines
+    return x</code></pre>
+            </div>
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def step(x) -&gt; int:
+    return x + 10
+
+
+def f(x) -&gt; int:
+    for i in range(5):
+        x = step(x)
+    return x</code></pre>
+            </div>
+          </div>
+          <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#function-size</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
+        </section>
+
+        <section id="PA_W061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W061" data-severity="warning" data-category="readability" data-search="pa_w061 cyclomatic complexity above 10 (soft warning) readability a function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `pa_e061`, and `--strict` promotes this warning to an error).">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_W061" class="hover:text-accent"><span class="font-mono text-accent">PA_W061</span> — Cyclomatic complexity above 10 (soft warning)</a></h2>
+            <span class="font-mono text-[10px] uppercase border text-amber-300 border-amber-300/30 bg-amber-300/10 px-1.5 py-0.5 rounded">warning</span>
+            <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error).</p>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
+            <p class="text-sm leading-relaxed text-ink-primary">Consider simplifying functions with cyclomatic complexity &gt; 10 (hard cap &gt; 18; error under --strict).</p>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-red-400 font-semibold">Triggers PA_W061</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+    if x == 0:
+        x = x + 1
+    # ... 11 independent `if` branches in total (complexity &gt; 10)
+    return x</code></pre>
+            </div>
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+    if x &lt; 0 or x &gt; 10:
+        return x
+    return x + 1</code></pre>
+            </div>
+          </div>
+          <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#complexity</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
+        </section>
+
+        <section id="PA_W062" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W062" data-severity="warning" data-category="readability" data-search="pa_w062 nesting deeper than 3 levels (soft warning) readability control flow nests 4–5 levels deep (soft readability warning; &gt; 5 becomes hard error `pa_e062`, and `--strict` promotes this warning to an error).">
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_W062" class="hover:text-accent"><span class="font-mono text-accent">PA_W062</span> — Nesting deeper than 3 levels (soft warning)</a></h2>
+            <span class="font-mono text-[10px] uppercase border text-amber-300 border-amber-300/30 bg-amber-300/10 px-1.5 py-0.5 rounded">warning</span>
+            <span class="font-mono text-[10px] text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">Readability limits</span>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
+            <p class="text-sm leading-relaxed text-ink-secondary">Control flow nests 4–5 levels deep (soft readability warning; &gt; 5 becomes hard error `PA_E062`, and `--strict` promotes this warning to an error).</p>
+          </div>
+          <div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
+            <p class="text-sm leading-relaxed text-ink-primary">Consider flattening nesting deeper than 3 levels with guard returns (hard cap &gt; 5; error under --strict).</p>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-red-400 font-semibold">Triggers PA_W062</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+    if x &gt; 0:
+        if x &gt; 1:
+            if x &gt; 2:
+                if x &gt; 3:
+                    return 1
+    return 0</code></pre>
+            </div>
+            <div class="bg-canvas border hairline rounded-md overflow-hidden">
+              <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
+              </div>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+    if x &lt;= 3:
+        return 0
+    return 1</code></pre>
+            </div>
+          </div>
+          <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#nesting</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
         <div class="pt-6 border-t hairline flex flex-wrap items-center justify-between gap-3">
