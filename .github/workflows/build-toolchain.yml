@@ -65,7 +65,7 @@ jobs:
         shell: pwsh
         run: |
           ${{ matrix.python_bin }} -m pip install --upgrade pip setuptools wheel cmake ninja build twine
-          C:\msys64\usr\bin\pacman.exe --noconfirm -Sy --needed mingw-w64-ucrt-x86_64-headers-git mingw-w64-ucrt-x86_64-crt-git mingw-w64-ucrt-x86_64-winpthreads-git mingw-w64-ucrt-x86_64-gcc-libs
+          C:\msys64\usr\bin\pacman.exe --noconfirm -Sy --needed mingw-w64-ucrt-x86_64-headers-git mingw-w64-ucrt-x86_64-crt-git mingw-w64-ucrt-x86_64-winpthreads-git mingw-w64-ucrt-x86_64-gcc-libs mingw-w64-ucrt-x86_64-gcc
 
       - name: Restore cached trimmed LLVM toolchain
         id: tc-cache

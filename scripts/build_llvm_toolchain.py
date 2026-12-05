@@ -130,18 +130,19 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = No
 def download_llvm_source(version: str, cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     src_dir = cache_dir / f"llvm-project-{version}.src"
-    if (src_dir / "llvm" / "CMakeLists.txt").is_file():
+    if (src_dir / "llvm" / "CMakeLists.txt").is_file() and (src_dir / "libunwind" / "include").is_dir():
         return src_dir
     tarball = cache_dir / f"llvm-project-{version}.src.tar.xz"
     url = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/llvm-project-{version}.src.tar.xz"
     if not tarball.is_file():
         print(f"Downloading {url} ...", flush=True)
         urllib.request.urlretrieve(url, tarball)
-    print(f"Extracting {tarball.name} (llvm, clang, lld, cmake, third-party only) ...", flush=True)
+    print(f"Extracting {tarball.name} (llvm, clang, lld, libunwind, cmake, third-party only) ...", flush=True)
     wanted = (
         f"llvm-project-{version}.src/llvm/",
         f"llvm-project-{version}.src/clang/",
         f"llvm-project-{version}.src/lld/",
+        f"llvm-project-{version}.src/libunwind/",
         f"llvm-project-{version}.src/cmake/",
         f"llvm-project-{version}.src/third-party/",
     )
@@ -432,6 +433,9 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
     for p in mingw_dir.rglob("libclang_rt.builtins*.a"):
         search_libs.append(p.parent)
         shutil.copy2(p, sr_lib / p.name)
+    for p in mingw_dir.rglob("libgcc.a"):
+        if p.parent not in search_libs:
+            search_libs.append(p.parent)
     for d in search_libs:
         if not d.is_dir():
             continue
@@ -440,6 +444,27 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
             if p.is_file() and not (sr_lib / name).exists():
                 shutil.copy2(p, sr_lib / name)
     return any(sr_lib.iterdir())
+
+
+def _macos_sdk_path() -> Optional[str]:
+    if sys.platform != "darwin":
+        return None
+    env_sdk = os.environ.get("SDKROOT")
+    if env_sdk and os.path.isdir(env_sdk):
+        return env_sdk
+    xcrun = shutil.which("xcrun")
+    if xcrun:
+        r = subprocess.run([xcrun, "--show-sdk-path"], capture_output=True, text=True)
+        sdk = r.stdout.strip()
+        if r.returncode == 0 and sdk and os.path.isdir(sdk):
+            return sdk
+    for fallback in (
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ):
+        if os.path.isdir(fallback):
+            return fallback
+    return None
 
 
 def precompile_runtime_core(out_root: Path, triple: str, llvm_version: str) -> bool:
@@ -456,6 +481,10 @@ def precompile_runtime_core(out_root: Path, triple: str, llvm_version: str) -> b
         base_flags.append(f"--target={triple}")
     if res_dir.is_dir():
         base_flags.append(f"-resource-dir={res_dir}")
+    if sys.platform == "darwin":
+        sdk = _macos_sdk_path()
+        if sdk:
+            base_flags += ["-isysroot", sdk]
     sr = out_root / "sysroot"
     if sys.platform == "win32" and sr.is_dir():
         base_flags += [f"--sysroot={sr}", "-isystem", str(sr / "include")]

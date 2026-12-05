@@ -17,11 +17,37 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 EXE_EXT = ".exe" if sys.platform == "win32" else ""
 OBJ_EXT = ".obj" if sys.platform == "win32" else ".o"
+
+
+@lru_cache(maxsize=1)
+def _macos_sdk_path() -> Optional[str]:
+    if sys.platform != "darwin":
+        return None
+    env_sdk = os.environ.get("SDKROOT")
+    if env_sdk and os.path.isdir(env_sdk):
+        return env_sdk
+    xcrun = shutil.which("xcrun")
+    if xcrun:
+        try:
+            r = subprocess.run([xcrun, "--show-sdk-path"], capture_output=True, text=True, timeout=5)
+            sdk = r.stdout.strip()
+            if r.returncode == 0 and sdk and os.path.isdir(sdk):
+                return sdk
+        except Exception:
+            pass
+    for fallback in (
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+    ):
+        if os.path.isdir(fallback):
+            return fallback
+    return None
 
 
 @dataclass(frozen=True)
@@ -73,6 +99,10 @@ class BundledToolchain:
             flags += [f"--target={self.target_triple}"]
         if self.resource_dir is not None:
             flags += [f"-resource-dir={self.resource_dir}"]
+        if sys.platform == "darwin":
+            sdk = _macos_sdk_path()
+            if sdk:
+                flags += ["-isysroot", sdk]
         if self.use_bundled_sysroot() and self.sysroot_dir is not None:
             flags += [f"--sysroot={self.sysroot_dir}"]
             inc = self.sysroot_dir / "include"
