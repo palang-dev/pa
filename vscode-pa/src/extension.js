@@ -20,15 +20,40 @@ function resolvePac() {
   return 'pac';
 }
 
+function resolveIncludePaths(docUri) {
+  const configured = vscode.workspace.getConfiguration('pa', docUri).get('includePaths', []);
+  if (!Array.isArray(configured)) return [];
+  const folder = (docUri && vscode.workspace.getWorkspaceFolder(docUri)) || (vscode.workspace.workspaceFolders || [])[0];
+  const root = folder ? folder.uri.fsPath : null;
+  const out = [];
+  for (const raw of configured) {
+    if (typeof raw !== 'string') continue;
+    let p = raw.trim();
+    if (!p) continue;
+    if (root && p.includes('${workspaceFolder}')) {
+      p = p.replace(/\$\{workspaceFolder\}/g, root);
+    }
+    if (root && !path.isAbsolute(p)) {
+      p = path.resolve(root, p);
+    }
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 async function startClient() {
   const command = resolvePac();
+  const cfg = vscode.workspace.getConfiguration('pa');
   client = new LanguageClient(
     'pac',
     'Pa Language Server',
     { command, args: ['lsp'] },
     {
       documentSelector: [{ language: 'pa' }, { language: 'paw' }],
-      initializationOptions: { hintDetail: vscode.workspace.getConfiguration('pa').get('inlayHints.detail', 'off') }
+      initializationOptions: {
+        hintDetail: cfg.get('inlayHints.detail', 'off'),
+        includePaths: resolveIncludePaths(),
+      }
     }
   );
   try {
@@ -63,7 +88,11 @@ function runInTerminal(args, { onlyPa = false } = {}) {
   editor.document.save().then(() => {
     const term = sharedTerminal();
     term.show(true);
-    term.sendText([quote(resolvePac()), ...args, quote(editor.document.fileName)].join(' '));
+    const includeArgs = [];
+    for (const dir of resolveIncludePaths(editor.document.uri)) {
+      includeArgs.push('-I', dir);
+    }
+    term.sendText([quote(resolvePac()), ...args, ...includeArgs.map(quote), quote(editor.document.fileName)].join(' '));
   });
 }
 
@@ -82,7 +111,7 @@ async function activate(context) {
   );
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (e) => {
-      if (e.affectsConfiguration('pa.inlayHints.detail') || e.affectsConfiguration('pa.pacPath')) {
+      if (e.affectsConfiguration('pa.inlayHints.detail') || e.affectsConfiguration('pa.pacPath') || e.affectsConfiguration('pa.includePaths')) {
         if (client) await client.stop();
         await startClient();
       }
@@ -95,4 +124,4 @@ async function deactivate() {
   if (client) await client.stop();
 }
 
-module.exports = { activate, deactivate, resolvePac };
+module.exports = { activate, deactivate, resolvePac, resolveIncludePaths };

@@ -6,6 +6,10 @@
   "publisher": "palang-dev",
   "license": "MIT",
   "icon": "icons/pa.png",
+  "galleryBanner": {
+    "color": "#111113",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/palang-dev/pa.git",
@@ -155,6 +159,14 @@
           "type": "string",
           "default": "pac",
           "description": "Path to the `pac` executable. When left as `pac`, <workspace>/.venv/bin/pac is preferred if it exists."
+        },
+        "pa.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra directories to search for .pa modules (forwarded to `pac lsp` and `pac run`/`build`/`check` as `-I`). Relative paths resolve against the workspace folder; `${workspaceFolder}` is supported."
         }
       }
     },

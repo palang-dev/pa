@@ -42,12 +42,13 @@ test('manifest registers pa and paw languages, grammars and colours', () => {
 test('intrinsics, decorators and types get Pa scopes', async () => {
   const g = await (await makeRegistry()).loadGrammar('source.pa');
   const flat = (line, text) => scopesOf(g, line, text).flat();
-  for (const fn of ['mut', 'span', 'copy', 'alloc', 'free']) {
+  for (const fn of ['mut', 'span', 'copy', 'alloc', 'free', 'parallel', 'zeroize', 'ct_eq']) {
     assert.ok(flat(`x = ${fn}(a, 1)`, fn).includes('support.function.intrinsic.pa'), fn);
   }
   assert.ok(flat('@struct', 'struct').includes('entity.name.function.decorator.pa'));
   assert.ok(flat('@export', 'export').includes('entity.name.function.decorator.pa'));
   assert.ok(flat('@allow_nan', 'allow_nan').includes('entity.name.function.decorator.pa'));
+  assert.ok(flat('@parallel', 'parallel').includes('entity.name.function.decorator.pa'));
   assert.ok(flat('    x: f64', 'f64').includes('support.type.primitive.pa'));
   assert.ok(flat('def f(a: span[f64]) -> Vec[u8]:', 'Vec').includes('support.type.generic.pa'));
   assert.ok(flat('def f(a: span[f64]) -> Vec[u8]:', 'span').includes('support.type.generic.pa'));

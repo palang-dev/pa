@@ -33,3 +33,11 @@ test('Run commands call `pac run`, are .pa-only, and show in the editor run menu
 test('commands reuse one terminal instead of spawning a new one per run', () => {
   assert.strictEqual((src.match(/createTerminal\(/g) || []).length, 1);
 });
+
+test('pa.includePaths is declared, forwarded to pac lsp, triggers restart, and passes -I to CLI commands', () => {
+  const prop = pkg.contributes.configuration.properties['pa.includePaths'];
+  assert.ok(prop && prop.type === 'array' && Array.isArray(prop.default));
+  assert.match(src, /includePaths:\s*resolveIncludePaths\(/);
+  assert.match(src, /affectsConfiguration\('pa\.includePaths'\)/);
+  assert.match(src, /includeArgs\.push\('-I', dir\)/);
+});
