@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en" class="dark scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memory, Runtime &amp; Parallelism — Pa Architecture</title>
+  <link rel="icon" type="image/png" href="pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
+  <meta
+    name="description"
+    content="Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops."
+  />
+  <link rel="canonical" href="https://palang.dev/architecture-memory.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Pa Language" />
+  <meta property="og:title" content="Memory, Runtime &amp; Parallelism — Pa Architecture" />
+  <meta property="og:description" content="Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops." />
+  <meta property="og:url" content="https://palang.dev/architecture-memory.html" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Memory, Runtime &amp; Parallelism — Pa Architecture" />
+  <meta name="twitter:description" content="Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops." />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "Memory, Runtime & Parallelism — Pa Architecture",
+          "description": "Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.",
+          "url": "https://palang.dev/architecture-memory.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": {
+            "@type": "Organization",
+            "name": "Pa Authors",
+            "url": "https://palang.dev/"
+          }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Pa Language",
+              "item": "https://palang.dev/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Architecture Specification",
+              "item": "https://palang.dev/architecture.html"
+            },
+            {
+              "@type": "ListItem",
+              "position": 3,
+              "name": "Memory, Runtime & Parallelism",
+              "item": "https://palang.dev/architecture-memory.html"
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+
+  <!-- Fonts: Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="extra.css" />
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      background-color: #09090B;
+      color: #FAFAFA;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .hairline { border-color: rgba(255, 255, 255, 0.08); }
+    .tok-kw { color: #C4B5FD; }
+    .tok-id { color: #FAFAFA; }
+    .tok-op { color: #A1A1AA; }
+    .tok-cm { color: #52525B; }
+    pre::-webkit-scrollbar { height: 6px; }
+    pre::-webkit-scrollbar-track { background: #111113; }
+    pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }
+    code.ic {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 0.78rem;
+      color: #FAFAFA;
+      background: #111113;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 0.08rem 0.35rem;
+      border-radius: 0.25rem;
+    }
+    .spec-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .spec-table th {
+      text-align: left;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #A1A1AA;
+      background: #09090B;
+      padding: 0.65rem 0.85rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .spec-table td {
+      padding: 0.65rem 0.85rem;
+      color: #A1A1AA;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      vertical-align: top;
+      line-height: 1.55;
+    }
+    .spec-table tr:last-child td { border-bottom: 0; }
+    .spec-table td:first-child { color: #FAFAFA; }
+  </style>
+</head>
+<body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
+
+  <!-- NAVBAR -->
+  <header class="sticky top-0 z-50 bg-canvas border-b hairline">
+    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
+          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
+        </a>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
+          v0.1.2 · MIT
+        </span>
+      </div>
+
+      <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="libpa.html" class="hover:text-ink-primary transition-colors">libpa</a>
+        <a href="architecture.html" class="text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="hover:text-ink-primary transition-colors">Diagnostics</a>
+        <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
+        <a
+          href="https://github.com/palang-dev/pa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
+        >
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+          <span>GitHub</span>
+        </a>
+      </nav>
+
+      <button
+        id="mobile-menu-btn"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
+      >
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+        </svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <nav id="mobile-menu" aria-label="Mobile navigation" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
+      <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
+      <a href="architecture.html" class="block py-2 text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
+      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
+      <a
+        href="https://github.com/palang-dev/pa"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
+      >
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+
+  <!-- DOCS LAYOUT -->
+  <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+
+      <aside class="lg:col-span-3 lg:sticky lg:top-20">
+        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-3">On this page</p>
+        <nav aria-label="On this page" class="border-l hairline space-y-0.5 text-xs">
+          <a href="#memory" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">05 · Memory Model</a>
+          <a href="#runtime" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">06 · Runtime &amp; Faults</a>
+        </nav>
+        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mt-7 mb-2">Spec pages</p>
+          <nav aria-label="Architecture pages" class="space-y-0.5 text-xs">
+            <a href="architecture.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Overview</a>
+            <a href="architecture-language.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Language Core</a>
+            <a href="architecture-memory.html" class="block py-1 text-ink-primary transition-colors">Memory, Runtime &amp; Parallelism</a>
+            <a href="architecture-paw.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">The .paw Boundary</a>
+            <a href="architecture-compiler.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Compiler, Diagnostics &amp; Tooling</a>
+            <a href="architecture-project.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Skills, Repo &amp; Roadmap</a>
+            <a href="diagnostics.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Diagnostics (PA_E / PA_W)</a>
+          </nav>
+        <div class="mt-7 pt-5 border-t hairline space-y-2 font-mono text-[11px] text-ink-muted">
+          <div class="flex items-center justify-between"><span>Version</span><span class="text-ink-secondary">0.1.2 (alpha)</span></div>
+          <div class="flex items-center justify-between"><span>Platform</span><span class="text-ink-secondary">Linux · macOS · Win</span></div>
+          <div class="flex items-center justify-between"><span>CPython</span><span class="text-ink-secondary tabular-nums">3.10–3.14</span></div>
+        </div>
+      </aside>
+
+      <main class="lg:col-span-9 min-w-0 space-y-14">
+        <div class="pb-8 border-b hairline">
+          <nav aria-label="Breadcrumb" class="font-mono text-[11px] text-ink-muted mb-4">
+            <a href="architecture.html" class="hover:text-ink-primary">Architecture</a> / <span class="text-ink-secondary">Memory, Runtime &amp; Parallelism</span>
+          </nav>
+          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Memory, Runtime &amp; Parallelism</h1>
+          <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.</p>
+        </div>
+
+<!-- 05. MEMORY MODEL -->
+        <section id="memory" class="scroll-mt-20 space-y-4">
+          <div class="flex items-baseline gap-3">
+            <span class="font-mono text-xs text-accent tabular-nums">05</span>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Memory model</h2>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
+              <div class="font-mono text-ink-primary font-semibold">Assignment copies</div>
+              <p class="text-ink-secondary leading-relaxed"><code class="ic">b = a</code> deep-copies arrays, structs, and vecs (<code class="ic">llvm.memcpy</code>; stack copies &gt; 4 KB warn <code class="ic">PA_W001</code>). Raw pointer aliasing is forbidden (<code class="ic">PA_E070</code>).</p>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
+              <div class="font-mono text-ink-primary font-semibold">Calls borrow</div>
+              <p class="text-ink-secondary leading-relaxed">Containers and structs pass as zero-copy read-only borrows. Mutating callees require explicit <code class="ic">mut(x)</code> at the call site (<code class="ic">PA_E050</code>).</p>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
+              <div class="font-mono text-ink-primary font-semibold">No mut() aliasing or dangling spans</div>
+              <p class="text-ink-secondary leading-relaxed">Passing the same container twice when one is <code class="ic">mut()</code>&mdash;including via a local <code class="ic">span</code>&mdash;is rejected (<code class="ic">PA_E089</code>). Mutating a <code class="ic">Vec</code>/<code class="ic">StackVec</code>/<code class="ic">String</code> while a borrowing <code class="ic">span</code> is still live fails statically (<code class="ic">PA_E041</code>).</p>
+            </div>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Storage Tier</th><th>Condition</th><th>Compiled Representation</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="font-mono text-accent">Tier 1 · Stack</td>
+                  <td>Scalars, structs, constant lists (&le; 64 KB), or non-escaping dynamic lists with a known constant append bound</td>
+                  <td><code class="ic">[N x T]</code> or stack-backed <code class="ic">StackVec</code>: zero <code class="ic">malloc</code>, O(1) stack pointer release.</td>
+                </tr>
+                <tr>
+                  <td class="font-mono text-accent">Tier 2 · Heap RAII</td>
+                  <td>Unbounded appends, runtime <code class="ic">[x] * n</code>, escapes via <code class="ic">return</code>, or &gt; 64 KB</td>
+                  <td><code class="ic">Vec[T]</code> allocated via overflow/OOM-checked <code class="ic">pa_alloc_checked</code>/<code class="ic">pa_realloc_checked</code>; compiler frees on every exit and unwinds via TLS RAII stack on <code class="ic">--shared</code> <code class="ic">longjmp</code> faults.</td>
+                </tr>
+                <tr>
+                  <td class="font-mono text-accent">Tier 3 · Hard Error</td>
+                  <td>Heterogeneous list (<code class="ic">PA_E030</code>), uninferable <code class="ic">[]</code> (<code class="ic">PA_E011</code>), escaping/invalidated <code class="ic">span</code> (<code class="ic">PA_E040</code>/<code class="ic">PA_E041</code>), raw <code class="ic">alloc</code>/<code class="ic">free</code> (<code class="ic">PA_E006</code> unless <code class="ic">--allow-unsafe</code>; leak/UAF <code class="ic">PA_E004</code>)</td>
+                  <td>Compilation stops with a structured repair ticket.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="text-xs leading-relaxed text-ink-secondary">
+            <strong class="text-ink-primary">Strings &amp; sensitive buffers:</strong> UTF-8 bytes (<code class="ic">len("héllo") == 6</code>, <code class="ic">s[i]</code> is <code class="ic">u8</code>). Concatenation (<code class="ic">a + b</code>, <code class="ic">s += x</code>) allocates an RAII-owned <code class="ic">String</code>; temporary strings must be bound to a local (<code class="ic">PA_E072</code>) so RAII owns and frees them. For secrets/keys in mutable byte buffers, use built-in <code class="ic">zeroize(mut(buf))</code> (non-elidable wipe) and <code class="ic">ct_eq(a, b)</code> (constant-time byte comparison).
+          </p>
+        </section>
+
+<!-- 06. RUNTIME SEMANTICS & FAULTS -->
+        <section id="runtime" class="scroll-mt-20 space-y-4">
+          <div class="flex items-baseline gap-3">
+            <span class="font-mono text-xs text-accent tabular-nums">06</span>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Runtime semantics, modes &amp; faults</h2>
+          </div>
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Topic</th><th>Pa Behaviour</th><th>Python</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Integer <code class="ic">//</code>, <code class="ic">%</code></td><td>C semantics: truncates toward zero (<code class="ic">-7 // 2 == -3</code>, <code class="ic">-7 % 3 == -1</code>)</td><td>Floors toward &minus;&infin;</td></tr>
+                <tr><td>Float <code class="ic">%</code></td><td>C <code class="ic">fmod</code> (<code class="ic">-1.0 % 6.283 == -1.0</code>)</td><td>Floored</td></tr>
+                <tr><td>Div / mod by zero</td><td>Integer: <code class="ic">ZeroDivisionError</code> fault (both modes; <code class="ic">INT_MIN // -1</code> safe). Float <code class="ic">/</code>: IEEE <code class="ic">inf</code>/<code class="ic">nan</code>.</td><td>Exception</td></tr>
+                <tr><td>Indexing</td><td><code class="ic">0 &le; i &lt; len</code> only; <strong class="text-ink-primary">negative indexes are out of range</strong> (write <code class="ic">a[len(a) - 1]</code>)</td><td>Negative wraps</td></tr>
+                <tr><td>Ternary <code class="ic">IfExp</code></td><td>Scalar-only (<code class="ic">a if c else b</code>); use <code class="ic">if / else</code> for structs or lists</td><td>Any value</td></tr>
+                <tr><td><code class="ic">print()</code></td><td>Matches Python <code class="ic">repr</code> for ints, <code class="ic">u64</code>, bools, strs, and floats</td><td>—</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Check</th><th>--mode dev (default)</th><th>--mode prod</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Variable index bounds (<code class="ic">a[i]</code>, <code class="ic">m[i, j]</code>, <code class="ic">span</code>, <code class="ic">str</code>)</td><td class="text-ink-primary">Checked (<code class="ic">IndexError</code>)</td><td>Removed by default; <strong class="text-ink-primary">checked with <code class="ic">--bounds-check</code></strong></td></tr>
+                <tr><td><code class="ic">span()</code> / overlap-safe <code class="ic">copy()</code>, heap alloc overflow/OOM, bit shifts, div-by-zero, <code class="ic">range</code> step 0, <code class="ic">@export</code> buffer &amp; narrow-int checks</td><td class="text-ink-primary">Checked</td><td class="text-ink-primary">Always checked</td></tr>
+                <tr><td>Narrowing on assignments / fields / args</td><td class="text-ink-primary">Checked (<code class="ic">OverflowError</code>)</td><td>Removed (boundary params stay checked)</td></tr>
+                <tr><td><code class="ic">.paw</code> static lint, security audit &amp; boundary customs</td><td class="text-ink-primary">Deep lint + <code class="ic">PA_E091</code> audit + element NaN scans (1024-elem snapshots)</td><td>Signature check + <code class="ic">PA_E091</code> audit + scalar customs (snapshots redacted by default; opt-in via <code class="ic">PA_FAULT_SNAPSHOT=1</code>)</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="text-xs leading-relaxed text-ink-secondary">
+            Executables write a structured JSON report (<code class="ic">pa_runtime_fault.json</code> or <code class="ic">pa_boundary_fault.json</code>, override with <code class="ic">PA_FAULT_PATH</code>) and exit with code <strong class="text-ink-primary">70</strong>. Shared libraries unwind local RAII heap buffers via the TLS cleanup stack, record the fault in TLS, and raise <code class="ic">RuntimeError</code> in Python (or return <code class="ic">0</code> to C callers).
+          </p>
+
+          <!-- Data-Parallel Loops (@parallel / PA_E042) -->
+          <div class="bg-surface border hairline rounded-md p-4 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-mono text-ink-primary font-semibold">Data-Parallel Multi-Core Loops (<code class="ic">@parallel</code> · <code class="ic">PA_E042</code>)</div>
+              <span class="font-mono text-[11px] text-accent">pthread / Win32 pool · PA_NUM_THREADS</span>
+            </div>
+            <p class="text-ink-secondary leading-relaxed">
+              For compute-heavy kernels or large iteration counts, decorate a function with <code class="ic">@parallel</code> (preferred for readability; stackable with <code class="ic">@export</code>; inline <code class="ic">for i in parallel(start, stop):</code> is also available for sub-loops). Small or trivial loops should remain sequential so thread-pool dispatch overhead does not outweigh compute.
+            </p>
+            <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
+              <li><strong class="text-ink-primary">Compile-time data-race prevention (<code class="ic">PA_E042</code>):</strong> forbids mutating outer scalars, reassigning the loop variable, calling <code class="ic">.append()</code>/<code class="ic">mut(outer)</code>/<code class="ic">copy</code>/<code class="ic">zeroize</code> on outer containers, <code class="ic">return</code>, outer <code class="ic">break</code>, nested <code class="ic">parallel()</code>, and <code class="ic">print()</code>. Writes to outer containers must be disjoint and indexed directly by <code class="ic">i</code> (<code class="ic">out[i]</code>, <code class="ic">out[i].x</code>, <code class="ic">mat[i, j]</code>); read-only containers allow arbitrary indices (stencils).</li>
+              <li><strong class="text-ink-primary">Outlining &amp; fault-safe thread pool:</strong> <code class="ic">codegen.py</code> outlines the loop body into an internal worker function dispatched via <code class="ic">pa_parallel_for()</code> over a lazy-initialized persistent <code class="ic">pthread</code>/Win32 pool (defaults to CPU core count <code class="ic">1..64</code>, override via <code class="ic">PA_NUM_THREADS</code>). Each worker chunk runs inside <code class="ic">PaGuard</code> (<code class="ic">setjmp</code> + TLS RAII unwind), freeing thread-private <code class="ic">Vec</code>/<code class="ic">String</code> buffers per iteration and safely re-raising any worker fault on the calling thread.</li>
+            </ul>
+          </div>
+        </section>
+
+        <div class="pt-6 border-t hairline flex flex-wrap items-center justify-between gap-3">
+          <a href="architecture-language.html" class="font-mono text-xs text-ink-secondary hover:text-ink-primary">&larr; Language Core</a>
+          <a href="architecture-paw.html" class="font-mono text-xs text-accent hover:underline">The .paw Boundary &rarr;</a>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <footer class="bg-canvas border-t hairline">
+    <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
+      <div class="flex items-center gap-2.5 font-mono">
+        <img src="pa-icon-128.png" alt="Pa" width="20" height="20" loading="lazy" decoding="async" class="w-5 h-5 rounded border hairline object-cover" />
+        <span>&copy; 2026 Pa Authors · MIT License</span>
+      </div>
+      <div class="flex items-center gap-6 font-mono">
+        <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">GitHub</a>
+        <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    lucide.createIcons();
+
+    const tocLinks = document.querySelectorAll('.toc-link');
+    const sections = Array.from(tocLinks)
+      .map((a) => document.querySelector(a.getAttribute('href')))
+      .filter(Boolean);
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const id = '#' + entry.target.id;
+          tocLinks.forEach((link) => {
+            const active = link.getAttribute('href') === id;
+            link.classList.toggle('text-ink-primary', active);
+            link.classList.toggle('border-accent', active);
+            link.classList.toggle('text-ink-secondary', !active);
+            link.classList.toggle('border-transparent', !active);
+          });
+        });
+      },
+      { rootMargin: '-15% 0px -70% 0px' }
+    );
+    sections.forEach((s) => observer.observe(s));
+
+    // Mobile navbar menu toggle
+    const mobileBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    const iconOpen = document.getElementById('menu-icon-open');
+    const iconClose = document.getElementById('menu-icon-close');
+    if (mobileBtn && mobileMenu) {
+      const setMenu = (open) => {
+        mobileMenu.classList.toggle('hidden', !open);
+        iconOpen.classList.toggle('hidden', open);
+        iconClose.classList.toggle('hidden', !open);
+        mobileBtn.setAttribute('aria-expanded', String(open));
+      };
+      mobileBtn.addEventListener('click', () => setMenu(mobileMenu.classList.contains('hidden')));
+      mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
+    }
+  </script>
+</body>
+</html>

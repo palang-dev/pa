@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en" class="dark scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compiler, Diagnostics &amp; Tooling — Pa Architecture</title>
+  <link rel="icon" type="image/png" href="pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
+  <meta
+    name="description"
+    content="Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension."
+  />
+  <link rel="canonical" href="https://palang.dev/architecture-compiler.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Pa Language" />
+  <meta property="og:title" content="Compiler, Diagnostics &amp; Tooling — Pa Architecture" />
+  <meta property="og:description" content="Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension." />
+  <meta property="og:url" content="https://palang.dev/architecture-compiler.html" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Compiler, Diagnostics &amp; Tooling — Pa Architecture" />
+  <meta name="twitter:description" content="Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension." />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "Compiler, Diagnostics & Tooling — Pa Architecture",
+          "description": "Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.",
+          "url": "https://palang.dev/architecture-compiler.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": {
+            "@type": "Organization",
+            "name": "Pa Authors",
+            "url": "https://palang.dev/"
+          }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Pa Language",
+              "item": "https://palang.dev/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Architecture Specification",
+              "item": "https://palang.dev/architecture.html"
+            },
+            {
+              "@type": "ListItem",
+              "position": 3,
+              "name": "Compiler, Diagnostics & Tooling",
+              "item": "https://palang.dev/architecture-compiler.html"
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+
+  <!-- Fonts: Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="extra.css" />
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      background-color: #09090B;
+      color: #FAFAFA;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .hairline { border-color: rgba(255, 255, 255, 0.08); }
+    .tok-kw { color: #C4B5FD; }
+    .tok-id { color: #FAFAFA; }
+    .tok-op { color: #A1A1AA; }
+    .tok-cm { color: #52525B; }
+    pre::-webkit-scrollbar { height: 6px; }
+    pre::-webkit-scrollbar-track { background: #111113; }
+    pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }
+    code.ic {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 0.78rem;
+      color: #FAFAFA;
+      background: #111113;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 0.08rem 0.35rem;
+      border-radius: 0.25rem;
+    }
+    .spec-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .spec-table th {
+      text-align: left;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #A1A1AA;
+      background: #09090B;
+      padding: 0.65rem 0.85rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .spec-table td {
+      padding: 0.65rem 0.85rem;
+      color: #A1A1AA;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      vertical-align: top;
+      line-height: 1.55;
+    }
+    .spec-table tr:last-child td { border-bottom: 0; }
+    .spec-table td:first-child { color: #FAFAFA; }
+  </style>
+</head>
+<body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
+
+  <!-- NAVBAR -->
+  <header class="sticky top-0 z-50 bg-canvas border-b hairline">
+    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
+          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
+        </a>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
+          v0.1.2 · MIT
+        </span>
+      </div>
+
+      <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="libpa.html" class="hover:text-ink-primary transition-colors">libpa</a>
+        <a href="architecture.html" class="text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="hover:text-ink-primary transition-colors">Diagnostics</a>
+        <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
+        <a
+          href="https://github.com/palang-dev/pa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
+        >
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+          <span>GitHub</span>
+        </a>
+      </nav>
+
+      <button
+        id="mobile-menu-btn"
+        type="button"
+        aria-label="Toggle navigation"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
+      >
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+        </svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <nav id="mobile-menu" aria-label="Mobile navigation" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
+      <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
+      <a href="architecture.html" class="block py-2 text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
+      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
+      <a
+        href="https://github.com/palang-dev/pa"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
+      >
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+        <span>GitHub</span>
+      </a>
+    </nav>
+  </header>
+
+  <!-- DOCS LAYOUT -->
+  <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+
+      <aside class="lg:col-span-3 lg:sticky lg:top-20">
+        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-3">On this page</p>
+        <nav aria-label="On this page" class="border-l hairline space-y-0.5 text-xs">
+          <a href="#compiler" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">08 · Compiler Pipeline</a>
+          <a href="#diagnostics" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">09 · AI Diagnostics</a>
+          <a href="#tooling" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">10 · Tooling &amp; LSP</a>
+        </nav>
+        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mt-7 mb-2">Spec pages</p>
+          <nav aria-label="Architecture pages" class="space-y-0.5 text-xs">
+            <a href="architecture.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Overview</a>
+            <a href="architecture-language.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Language Core</a>
+            <a href="architecture-memory.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Memory, Runtime &amp; Parallelism</a>
+            <a href="architecture-paw.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">The .paw Boundary</a>
+            <a href="architecture-compiler.html" class="block py-1 text-ink-primary transition-colors">Compiler, Diagnostics &amp; Tooling</a>
+            <a href="architecture-project.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Skills, Repo &amp; Roadmap</a>
+            <a href="diagnostics.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Diagnostics (PA_E / PA_W)</a>
+          </nav>
+        <div class="mt-7 pt-5 border-t hairline space-y-2 font-mono text-[11px] text-ink-muted">
+          <div class="flex items-center justify-between"><span>Version</span><span class="text-ink-secondary">0.1.2 (alpha)</span></div>
+          <div class="flex items-center justify-between"><span>Platform</span><span class="text-ink-secondary">Linux · macOS · Win</span></div>
+          <div class="flex items-center justify-between"><span>CPython</span><span class="text-ink-secondary tabular-nums">3.10–3.14</span></div>
+        </div>
+      </aside>
+
+      <main class="lg:col-span-9 min-w-0 space-y-14">
+        <div class="pb-8 border-b hairline">
+          <nav aria-label="Breadcrumb" class="font-mono text-[11px] text-ink-muted mb-4">
+            <a href="architecture.html" class="hover:text-ink-primary">Architecture</a> / <span class="text-ink-secondary">Compiler, Diagnostics &amp; Tooling</span>
+          </nav>
+          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Compiler, Diagnostics &amp; Tooling</h1>
+          <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.</p>
+        </div>
+
+<!-- 08. COMPILER PIPELINE -->
+        <section id="compiler" class="scroll-mt-20 space-y-4">
+          <div class="flex items-baseline gap-3">
+            <span class="font-mono text-xs text-accent tabular-nums">08</span>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Compiler pipeline &amp; modules</h2>
+          </div>
+
+          <!-- Clean Visual Pipeline Diagram -->
+          <div class="bg-surface border hairline rounded-md p-5 overflow-x-auto">
+            <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">.pa + .paw headers</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">ast.parse</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">validator.py</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">infer.py (fixed-point)</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">codegen.py (LLVM IR)</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">bundled LLVM -O2 .o</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">link (+ runtime C)</span>
+              <span class="text-ink-muted">&rarr;</span>
+              <span class="px-2.5 py-1.5 rounded bg-accent text-canvas font-semibold">native bin / shared lib</span>
+            </div>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Module</th><th>Responsibility</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="font-mono">pa_lang/types.py</td><td>Contiguous memory type system (<code class="ic">i32/i64/u8/u32/u64/f32/f64/bool</code>, structs, vecs, spans), intrinsics (<code class="ic">parallel</code>, <code class="ic">zeroize</code>, <code class="ic">ct_eq</code>) &amp; math registry.</td></tr>
+                <tr><td class="font-mono">pa_lang/validator.py</td><td>Subset rules, <code class="ic">.paw</code> import isolation, loop batching, <code class="ic">@parallel</code> data-race checks (<code class="ic">PA_E042</code>), <code class="ic">mut()</code> checks, definite assignment, readability limits.</td></tr>
+                <tr><td class="font-mono">pa_lang/infer.py</td><td>Fixed-point bidirectional type inference, stack-bound escape analysis, <code class="ic">Vec</code> promotion, span-invalidation (<code class="ic">PA_E041</code>), alias &amp; temp-string checks, LSP hints.</td></tr>
+                <tr><td class="font-mono">pa_lang/paw.py</td><td><code class="ic">.paw</code> signature header parser, static security audit (<code class="ic">PA_E091</code>, <code class="ic">PA_W002</code>), and dev-mode deep static lint (<code class="ic">PA_E083</code>, <code class="ic">PA_E084</code>).</td></tr>
+                <tr><td class="font-mono">pa_lang/diagnostics.py</td><td>Structured JSON repair tickets and <code class="ic">PA_E030</code> <code class="ic">@struct</code> surgery engine.</td></tr>
+                <tr><td class="font-mono">pa_lang/codegen.py &amp; _ir/</td><td>Pure-Python opaque-pointer LLVM IR emitter, <code class="ic">@parallel</code> loop outlining, checked <code class="ic">span</code>/<code class="ic">copy</code>/shifts/allocs, optional prod <code class="ic">--bounds-check</code>, TLS RAII cleanup, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
+                <tr><td class="font-mono">pa_lang/build.py &amp; toolchain.py</td><td>Bundled trimmed host-only LLVM multicall (<code class="ic">clang</code>+<code class="ic">lld</code>, &lt; 100 MB wheel) with <code class="ic">llvmlite</code>/system-CC fallback, <code class="ic">.paw</code> embedding, hardened <code class="ic">@export</code> (<code class="ic">--shared</code>/<code class="ic">--abi3</code>) wrappers with buffer &amp; overflow checks.</td></tr>
+                <tr><td class="font-mono">pa_lang/pa/</td><td>Python fast lane (<code class="ic">from pa_lang import pa</code>): non-capturing <code class="ic">lambda</code> <code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>, contiguous buffer validator, private <code class="ic">0700</code> <code class="ic">.so</code>/<code class="ic">.pyd</code> cache.</td></tr>
+                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (checked allocs, TLS <code class="ic">setjmp</code> + RAII unwind, <code class="ic">pa_parallel_for</code> pthread/Win32 pool, <code class="ic">pa_zeroize</code>/<code class="ic">pa_ct_eq</code>, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge with prod snapshot redaction.</td></tr>
+                <tr><td class="font-mono">doctor.py / skills_cmd.py / lsp_server.py</td><td>Pure-Python ELF / Mach-O / PE inspector (<code class="ic">pac doctor</code>/<code class="ic">bundle</code>), <code class="ic">pac skill</code> installer, and <code class="ic">pygls</code> LSP server.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+<!-- 09. AI DIAGNOSTICS -->
+        <section id="diagnostics" class="scroll-mt-20 space-y-4">
+          <div class="flex items-baseline gap-3">
+            <span class="font-mono text-xs text-accent tabular-nums">09</span>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Diagnostics for AI agents</h2>
+          </div>
+          <p class="text-sm leading-relaxed text-ink-secondary">
+            <code class="ic">pac check --ai-diagnostic</code> emits a JSON array of self-contained repair tickets (<code class="ic">code</code>, <code class="ic">category</code>, <code class="ic">skill_rule_ref</code>, <code class="ic">location</code>, <code class="ic">inferred_context</code>, <code class="ic">causal_chain</code>, <code class="ic">source_context</code>, and <code class="ic">repair_plan.suggested_patches</code>).
+          </p>
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Family</th><th>Codes</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Syntax / subset</td><td class="font-mono text-xs">PA_E000 · PA_E003 · PA_E031</td></tr>
+                <tr><td>Isolation / <code class="ic">.paw</code> security</td><td class="font-mono text-xs">PA_E001 · PA_E002 · PA_E080 · PA_E082 · PA_E083 · PA_E084 · PA_E090 · PA_E091 · PA_W002</td></tr>
+                <tr><td>Annotations</td><td class="font-mono text-xs">PA_E005 · PA_E081 · PA_E085</td></tr>
+                <tr><td>Layout / inference</td><td class="font-mono text-xs">PA_E011 · PA_E030 (@struct surgery) · PA_E071 · PA_E086 · PA_E088</td></tr>
+                <tr><td>Memory &amp; concurrency safety</td><td class="font-mono text-xs">PA_E004 · PA_E006 · PA_E040 · PA_E041 · PA_E042 (@parallel race) · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
+                <tr><td>Borrow / style / perf</td><td class="font-mono text-xs">PA_E050 · PA_E051 · PA_E060–E062 · PA_W001</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+<!-- 10. TOOLING & LSP -->
+        <section id="tooling" class="scroll-mt-20 space-y-4">
+          <div class="flex items-baseline gap-3">
+            <span class="font-mono text-xs text-accent tabular-nums">10</span>
+            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Tooling, CLI &amp; editor support</h2>
+          </div>
+          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+            <table class="spec-table">
+              <thead>
+                <tr><th>Command</th><th>Purpose</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="font-mono">pac check [--ai-diagnostic] [--mode dev|prod] [--allow-unsafe] PATH…</td><td>Front-end &amp; security checks on <code class="ic">.pa</code> and <code class="ic">.paw</code> files; exits 1 on errors.</td></tr>
+                <tr><td class="font-mono">pac run [--mode dev|prod] [--bounds-check] [--allow-unsafe] FILE [-- ARGS…]</td><td>Compile to a temp dir, execute natively with zero leftover artifacts, and clean up.</td></tr>
+                <tr><td class="font-mono">pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]</td><td>Compile to a native binary, hardened direct-import shared library (<code class="ic">.so</code>/<code class="ic">.pyd</code>, optional <code class="ic">cp311-abi3</code>), or LLVM IR.</td></tr>
+                <tr><td class="font-mono">pac doctor [BINARY]</td><td>Diagnose host toolchain or ELF / Mach-O / PE loader dependencies &amp; Python home of a built binary.</td></tr>
+                <tr><td class="font-mono">pac bundle BINARY [--dest D] [--with-stdlib]</td><td>Copy <code class="ic">libpython</code> (and optionally trimmed stdlib) next to a relocatable binary.</td></tr>
+                <tr><td class="font-mono">pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]</td><td>Print or idempotently install bundled AI <code class="ic">SKILL.md</code> files (<code class="ic">pa-coder</code>, <code class="ic">pa-py</code>, <code class="ic">py-to-pa</code>, <code class="ic">cpp-to-pa</code>).</td></tr>
+                <tr><td class="font-mono">pac lsp</td><td>Language server over stdio with <code class="ic">simple</code>/<code class="ic">detailed</code> inlay hints, hover memory audit cards, and auto-reload.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="text-xs leading-relaxed text-ink-secondary">
+            <strong class="text-ink-primary">VS Code extension (<code class="ic">vscode-pa/</code>):</strong> registers <code class="ic">pa</code> and <code class="ic">paw</code> languages with TextMate grammars inheriting <code class="ic">source.python</code>, highlights Pa intrinsics/decorators/narrow types, and connects to <code class="ic">pac lsp</code>.
+          </p>
+        </section>
+
+        <div class="pt-6 border-t hairline flex flex-wrap items-center justify-between gap-3">
+          <a href="architecture-paw.html" class="font-mono text-xs text-ink-secondary hover:text-ink-primary">&larr; The .paw Boundary</a>
+          <a href="architecture-project.html" class="font-mono text-xs text-accent hover:underline">Skills, Repo &amp; Roadmap &rarr;</a>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- FOOTER -->
+  <footer class="bg-canvas border-t hairline">
+    <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
+      <div class="flex items-center gap-2.5 font-mono">
+        <img src="pa-icon-128.png" alt="Pa" width="20" height="20" loading="lazy" decoding="async" class="w-5 h-5 rounded border hairline object-cover" />
+        <span>&copy; 2026 Pa Authors · MIT License</span>
+      </div>
+      <div class="flex items-center gap-6 font-mono">
+        <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">GitHub</a>
+        <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    lucide.createIcons();
+
+    const tocLinks = document.querySelectorAll('.toc-link');
+    const sections = Array.from(tocLinks)
+      .map((a) => document.querySelector(a.getAttribute('href')))
+      .filter(Boolean);
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const id = '#' + entry.target.id;
+          tocLinks.forEach((link) => {
+            const active = link.getAttribute('href') === id;
+            link.classList.toggle('text-ink-primary', active);
+            link.classList.toggle('border-accent', active);
+            link.classList.toggle('text-ink-secondary', !active);
+            link.classList.toggle('border-transparent', !active);
+          });
+        });
+      },
+      { rootMargin: '-15% 0px -70% 0px' }
+    );
+    sections.forEach((s) => observer.observe(s));
+
+    // Mobile navbar menu toggle
+    const mobileBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    const iconOpen = document.getElementById('menu-icon-open');
+    const iconClose = document.getElementById('menu-icon-close');
+    if (mobileBtn && mobileMenu) {
+      const setMenu = (open) => {
+        mobileMenu.classList.toggle('hidden', !open);
+        iconOpen.classList.toggle('hidden', open);
+        iconClose.classList.toggle('hidden', !open);
+        mobileBtn.setAttribute('aria-expanded', String(open));
+      };
+      mobileBtn.addEventListener('click', () => setMenu(mobileMenu.classList.contains('hidden')));
+      mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
+    }
+  </script>
+</body>
+</html>

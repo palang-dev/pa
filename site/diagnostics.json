@@ -1,0 +1,608 @@
+{
+  "version": 1,
+  "source": "pa_lang/diagnostics.py",
+  "page": "https://palang.dev/diagnostics.html",
+  "count": 36,
+  "codes": [
+    {
+      "code": "PA_E000",
+      "title": "Invalid Python syntax",
+      "severity": "error",
+      "category": "syntax",
+      "cause": "The file is not valid Python: Pa sources are parsed with `ast.parse` before anything else runs.",
+      "fix_strategy": "Fix the Python syntax error; Pa files must be valid Python.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#python-syntax",
+      "url": "https://palang.dev/diagnostics.html#PA_E000",
+      "bad": "def f(:\n    return 1\n",
+      "fix": "def f(x) -> int:\n    return x\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E001",
+      "title": "Third-party import in a .pa file",
+      "severity": "error",
+      "category": "host-isolation",
+      "cause": "A `.pa` file imports a third-party package (numpy, sqlite3, requests, ...). Pure `.pa` only imports other `.pa` modules and `.paw` bridges.",
+      "fix_strategy": "Move the third-party usage into a <tool>.paw module (typed In -> Out signatures) and import that instead.",
+      "anti_patterns": [
+        "Do not import third-party libs in .pa",
+        "Do not leak dynamic objects into .pa"
+      ],
+      "skill_rule_ref": "pa-coder#host-first-isolation",
+      "url": "https://palang.dev/diagnostics.html#PA_E001",
+      "bad": "import numpy as np\n\n\ndef main() -> int:\n    return 0\n",
+      "fix": "import stats  # stats.paw wraps numpy behind a typed signature\n\n\ndef main() -> int:\n    return 0\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E002",
+      "title": ".paw call inside a loop",
+      "severity": "error",
+      "category": "batching",
+      "cause": "A `.paw` function is called inside a `for`/`while` loop (directly or through a helper), so every iteration would cross the Pa<->Python boundary.",
+      "fix_strategy": "Pack inputs into one batch before the loop, cross the boundary once, then iterate the result.",
+      "anti_patterns": [
+        "Do not call a .paw function inside for/while",
+        "Do not hide a .paw call in a helper called from a loop"
+      ],
+      "skill_rule_ref": "pa-coder#batching-rule",
+      "url": "https://palang.dev/diagnostics.html#PA_E002",
+      "bad": "import tool\n\n\ndef main() -> int:\n    total = 0.0\n    for i in range(100):\n        total += tool.double(float(i))\n    return 0\n",
+      "fix": "import tool\n\n\ndef main() -> int:\n    xs = [1.0] * 100\n    ys = tool.double_all(xs)  # one crossing for the whole batch\n    return len(ys)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E003",
+      "title": "Construct outside the clean Pa subset",
+      "severity": "error",
+      "category": "syntax-subset",
+      "cause": "The code uses a Python feature outside the clean Pa subset: lambda, closures, nested functions, try/except, yield, `*args`, metaclasses, eval/exec.",
+      "fix_strategy": "Rewrite with if/for/while and plain functions only.",
+      "anti_patterns": [
+        "No try/except, yield, closures, lambda, eval/exec, metaclass, reflection, *args/**kwargs"
+      ],
+      "skill_rule_ref": "pa-coder#clean-subset",
+      "url": "https://palang.dev/diagnostics.html#PA_E003",
+      "bad": "def f(x) -> int:\n    g = lambda v: v + 1\n    return g(x)\n",
+      "fix": "def add_one(v) -> int:\n    return v + 1\n\n\ndef f(x) -> int:\n    return add_one(x)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E004",
+      "title": "Raw alloc leak or double free",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A raw `alloc()` pointer is leaked or freed twice (only reachable with `--allow-unsafe`).",
+      "fix_strategy": "Pair every alloc with exactly one free on all exits; never use the pointer afterwards.",
+      "anti_patterns": [
+        "Do not free twice",
+        "Do not return before free"
+      ],
+      "skill_rule_ref": "pa-coder#alloc-free",
+      "url": "https://palang.dev/diagnostics.html#PA_E004",
+      "bad": "def f() -> int:\n    p = alloc(8)\n    return 0\n",
+      "fix": "def f() -> int:\n    buf = [0] * 8  # RAII Vec: freed automatically\n    return len(buf)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E005",
+      "title": "Redundant or forbidden annotation",
+      "severity": "error",
+      "category": "annotations",
+      "cause": "Annotations are only allowed on `@export` / `.paw` signatures, `@struct` fields and return types; parameters and locals of normal functions are inferred.",
+      "fix_strategy": "Remove annotations inside function bodies and on non-export parameters; annotate @struct fields and @export/.paw signatures (return annotations are allowed everywhere).",
+      "anti_patterns": [
+        "No Any/Union/Optional",
+        "No redundant local annotations"
+      ],
+      "skill_rule_ref": "pa-coder#zero-annotation-bodies",
+      "url": "https://palang.dev/diagnostics.html#PA_E005",
+      "bad": "def f(x: int) -> int:\n    return x + 1\n",
+      "fix": "def f(x) -> int:\n    return x + 1\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E006",
+      "title": "Raw alloc()/free() is disabled",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "Raw `alloc()` / `free()` pointers are disabled by default because they bypass RAII and bounds checks.",
+      "fix_strategy": "Use RAII Vec ([0] * n) and span(...) instead of raw alloc()/free(), or pass --allow-unsafe explicitly.",
+      "anti_patterns": [
+        "Do not use raw alloc()/free() pointers in normal Pa code"
+      ],
+      "skill_rule_ref": "pa-coder#no-raw-alloc",
+      "url": "https://palang.dev/diagnostics.html#PA_E006",
+      "bad": "def f(n) -> int:\n    p = alloc(n)\n    free(p)\n    return 0\n",
+      "fix": "def f(n) -> int:\n    buf = [0] * n  # RAII Vec\n    return len(buf)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E011",
+      "title": "Cannot infer element type of empty list",
+      "severity": "error",
+      "category": "inference",
+      "cause": "An empty list `[]` never receives a value the compiler can see, so its element type cannot be inferred.",
+      "fix_strategy": "Make the element type inferable: append a value, or use a fixed list like [0.0] * N.",
+      "anti_patterns": [
+        "Do not leave an empty list that is never appended"
+      ],
+      "skill_rule_ref": "pa-coder#empty-list-inference",
+      "url": "https://palang.dev/diagnostics.html#PA_E011",
+      "bad": "def f() -> int:\n    xs = []\n    return len(xs)\n",
+      "fix": "def f() -> int:\n    xs = [0] * 0  # typed empty Vec[int]\n    xs.append(1)\n    return len(xs)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E030",
+      "title": "Heterogeneous list",
+      "severity": "error",
+      "category": "layout",
+      "cause": "A list mixes element types (for example an int and a str), which cannot be laid out contiguously.",
+      "fix_strategy": "Promote the mixed row(s) to a @struct and use a contiguous Vec<Record> (AoS).",
+      "anti_patterns": [
+        "Do not mix element types in a list",
+        "Do not use tuple/dict as a row substitute"
+      ],
+      "skill_rule_ref": "pa-coder#no-heterogeneous-list",
+      "url": "https://palang.dev/diagnostics.html#PA_E030",
+      "bad": "def f() -> int:\n    row = [1, \"a\"]\n    return len(row)\n",
+      "fix": "@struct\nclass Row:\n    id: int\n    score: float\n\n\ndef f() -> int:\n    rows = [Row(id=1, score=2.5)]\n    return len(rows)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E031",
+      "title": "dict / set / tuple is not supported",
+      "severity": "error",
+      "category": "data-type",
+      "cause": "`dict`, `set` and `tuple` are dynamic containers that have no flat memory layout in Pa.",
+      "fix_strategy": "Replace dict/set/tuple with a @struct or a homogeneous list.",
+      "anti_patterns": [
+        "No dynamic dict",
+        "No set",
+        "No tuple"
+      ],
+      "skill_rule_ref": "pa-coder#data-type-whitelist",
+      "url": "https://palang.dev/diagnostics.html#PA_E031",
+      "bad": "def f() -> int:\n    d = {}\n    return len(d)\n",
+      "fix": "def f() -> int:\n    keys = [0] * 4  # parallel homogeneous lists or a @struct\n    return len(keys)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E040",
+      "title": "span escapes its owner",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A `span` (borrowed view) over a local container is returned, but the container is freed when the function exits.",
+      "fix_strategy": "Return an owned Vec<T>/value instead of a span over a local.",
+      "anti_patterns": [
+        "Do not return span() of a local container"
+      ],
+      "skill_rule_ref": "pa-coder#span-escape",
+      "url": "https://palang.dev/diagnostics.html#PA_E040",
+      "bad": "def head(n):\n    xs = [0] * n\n    return span(xs, 0, 2)\n",
+      "fix": "def head(n):\n    xs = [0] * n\n    return xs  # return the owned Vec instead\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E041",
+      "title": "span invalidated by Vec mutation",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A `Vec` is mutated (append / rebind / `mut()`) while a `span` borrowing it is still read afterwards; a realloc would leave the span dangling.",
+      "fix_strategy": "Do not append/rebind/mut() a container while a span borrowing it is still used afterwards; finish reading the span first or re-create it after mutation.",
+      "anti_patterns": [
+        "Do not mutate a Vec while a span over it is live (use-after-free on realloc)"
+      ],
+      "skill_rule_ref": "pa-coder#span-invalidation",
+      "url": "https://palang.dev/diagnostics.html#PA_E041",
+      "bad": "def f(n) -> int:\n    v = [0] * n\n    s = span(v, 0, 2)\n    v.append(1)\n    return s[0]\n",
+      "fix": "def f(n) -> int:\n    v = [0] * n\n    s = span(v, 0, 2)\n    first = s[0]  # finish reading the span first\n    v.append(1)\n    return first\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E042",
+      "title": "Data race in a parallel loop",
+      "severity": "error",
+      "category": "concurrency-safety",
+      "cause": "A parallel loop (`@parallel` / `parallel()`) shares mutable state across iterations: outer scalar writes, non-disjoint outer writes, cross-iteration reads of written outputs, `return`/`break`/`print`, or nested `parallel()`.",
+      "fix_strategy": "Keep parallel loop iterations completely independent: do not mutate outer scalars, resize outer containers, pass outer variables via mut(), or write/read outer output arrays at indices other than the parallel loop variable.",
+      "anti_patterns": [
+        "No shared mutable state across iterations",
+        "Write only to out[i] (disjoint index)",
+        "No return/break/print/nested parallel inside parallel loops"
+      ],
+      "skill_rule_ref": "pa-coder#parallel-for",
+      "url": "https://palang.dev/diagnostics.html#PA_E042",
+      "bad": "def f(xs) -> float:\n    total = 0.0\n    for i in parallel(len(xs)):\n        total += xs[i]\n    return total\n",
+      "fix": "def f(xs, out) -> float:\n    for i in parallel(len(xs)):\n        out[i] = xs[i]  # disjoint write to out[i]\n    total = 0.0\n    for i in range(len(out)):  # reduce sequentially afterwards\n        total += out[i]\n    return total\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E050",
+      "title": "Missing mut() at the call site",
+      "severity": "error",
+      "category": "borrow",
+      "cause": "The callee mutates a container parameter, but the caller passed it as a default read-only borrow.",
+      "fix_strategy": "Wrap the argument in mut(...) at the call site because the callee mutates it.",
+      "anti_patterns": [
+        "Do not mutate through an implicit read-only borrow"
+      ],
+      "skill_rule_ref": "pa-coder#mut-borrow",
+      "url": "https://palang.dev/diagnostics.html#PA_E050",
+      "bad": "def fill(xs):\n    xs[0] = 1\n\n\ndef main() -> int:\n    v = [0] * 4\n    fill(v)\n    return v[0]\n",
+      "fix": "def fill(xs):\n    xs[0] = 1\n\n\ndef main() -> int:\n    v = [0] * 4\n    fill(mut(v))\n    return v[0]\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E051",
+      "title": "More than 2 positional arguments",
+      "severity": "error",
+      "category": "readability",
+      "cause": "A call passes more than two positional arguments; Pa requires keyword arguments for readability.",
+      "fix_strategy": "Pass arguments by keyword when a call has more than 2 arguments.",
+      "anti_patterns": [
+        "No long positional argument lists"
+      ],
+      "skill_rule_ref": "pa-coder#keyword-args",
+      "url": "https://palang.dev/diagnostics.html#PA_E051",
+      "bad": "def mix(a, b, c) -> int:\n    return a + b + c\n\n\ndef main() -> int:\n    return mix(1, 2, 3)\n",
+      "fix": "def mix(a, b, c) -> int:\n    return a + b + c\n\n\ndef main() -> int:\n    return mix(a=1, b=2, c=3)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E060",
+      "title": "Function longer than 40 lines",
+      "severity": "error",
+      "category": "readability",
+      "cause": "A function is longer than 40 lines.",
+      "fix_strategy": "Split the function into smaller helpers (<= 40 lines).",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#function-size",
+      "url": "https://palang.dev/diagnostics.html#PA_E060",
+      "bad": "def f(x) -> int:\n    x = x + 1\n    # ... 41 statements in total: the function is longer than 40 lines\n    return x\n",
+      "fix": "def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(4):\n        x = step(x)\n    return x\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E061",
+      "title": "Cyclomatic complexity above 8",
+      "severity": "error",
+      "category": "readability",
+      "cause": "A function's cyclomatic complexity is above 8 (too many branches and loops).",
+      "fix_strategy": "Reduce branches with guard clauses / helpers (cyclomatic complexity <= 8).",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#complexity",
+      "url": "https://palang.dev/diagnostics.html#PA_E061",
+      "bad": "def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 9 independent `if` branches in total\n    return x\n",
+      "fix": "def f(x) -> int:\n    if x < 0 or x > 8:\n        return x\n    return x + 1  # table / arithmetic instead of a branch ladder\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E062",
+      "title": "Nesting deeper than 3 levels",
+      "severity": "error",
+      "category": "readability",
+      "cause": "Control flow nests more than 3 levels deep.",
+      "fix_strategy": "Flatten nesting to <= 3 levels using early returns.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#nesting",
+      "url": "https://palang.dev/diagnostics.html#PA_E062",
+      "bad": "def f(x) -> int:\n    if x > 0:\n        if x > 1:\n            if x > 2:\n                if x > 3:\n                    return 1\n    return 0\n",
+      "fix": "def f(x) -> int:\n    if x <= 3:\n        return 0  # early return flattens the nesting\n    return 1\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E070",
+      "title": "Raw pointer aliasing",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A raw `ptr[T]` is aliased with a bare assignment, which would double-free (only reachable with `--allow-unsafe`).",
+      "fix_strategy": "Use copy(dst, src, count) or keep a single owner of the pointer.",
+      "anti_patterns": [
+        "Do not alias ptr[T] with bare assignment (double free)"
+      ],
+      "skill_rule_ref": "pa-coder#no-ptr-alias",
+      "url": "https://palang.dev/diagnostics.html#PA_E070",
+      "bad": "def f() -> int:\n    p = alloc(8)\n    q = p\n    free(p)\n    free(q)\n    return 0\n",
+      "fix": "def f() -> int:\n    a = [0] * 8\n    b = copy_of(a)\n    return len(b)\n",
+      "example_kind": "pa",
+      "example_verified": false
+    },
+    {
+      "code": "PA_E071",
+      "title": "Implicit heap copy (slice / concat / extend)",
+      "severity": "error",
+      "category": "layout",
+      "cause": "List slicing, list concatenation and `.extend()` would allocate implicit heap copies.",
+      "fix_strategy": "Use span(arr, start, len), copy(...) or an explicit loop with append.",
+      "anti_patterns": [
+        "No arr[1:5] slices",
+        "No a + b list concatenation",
+        "No .extend()"
+      ],
+      "skill_rule_ref": "pa-coder#no-implicit-heap",
+      "url": "https://palang.dev/diagnostics.html#PA_E071",
+      "bad": "def f(xs) -> int:\n    ys = xs[1:3]\n    return len(ys)\n",
+      "fix": "def f(xs) -> int:\n    ys = span(xs, 1, 2)  # zero-copy view\n    return len(ys)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E072",
+      "title": "String temporary in an expression",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A String temporary (concatenation or String-returning call) is used directly as a call argument, operand or index, so nothing owns and frees it.",
+      "fix_strategy": "Bind the String temporary to a local first (tmp = a + b; f(tmp)) so RAII frees it.",
+      "anti_patterns": [
+        "Do not concatenate or return-by-call a String inside call arguments, comparisons or indexes"
+      ],
+      "skill_rule_ref": "pa-coder#string-temporaries",
+      "url": "https://palang.dev/diagnostics.html#PA_E072",
+      "bad": "def show(s) -> int:\n    return len(s)\n\n\ndef main() -> int:\n    b = \"b\"\n    return show(\"a\" + b)\n",
+      "fix": "def show(s) -> int:\n    return len(s)\n\n\ndef main() -> int:\n    b = \"b\"\n    tmp = \"a\" + b  # RAII owns the String\n    return show(tmp)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E073",
+      "title": "Negative index",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "Negative indexes are out of range in Pa (no Python-style wrap-around).",
+      "fix_strategy": "Negative indexes are out of range in Pa: write a[len(a) - 1] instead of a[-1].",
+      "anti_patterns": [
+        "No Python-style negative indexing"
+      ],
+      "skill_rule_ref": "pa-coder#no-negative-index",
+      "url": "https://palang.dev/diagnostics.html#PA_E073",
+      "bad": "def last(xs) -> int:\n    return xs[-1]\n",
+      "fix": "def last(xs) -> int:\n    return xs[len(xs) - 1]\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E080",
+      "title": ".paw function without a signature",
+      "severity": "error",
+      "category": "boundary",
+      "cause": "A public `.paw` function has no `In -> Out` type signature, so the boundary cannot be checked.",
+      "fix_strategy": "Give every public .paw function a static In -> Out signature (the 'header').",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-signature",
+      "url": "https://palang.dev/diagnostics.html#PA_E080",
+      "bad": "def scale(x):\n    return x * 2.0\n",
+      "fix": "def scale(x: f64) -> f64:\n    return x * 2.0\n",
+      "example_kind": "paw",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E081",
+      "title": "@export without full annotations",
+      "severity": "error",
+      "category": "annotations",
+      "cause": "An `@export` function is missing a parameter or return annotation; exported functions are C/Python ABI entry points and must be fully typed.",
+      "fix_strategy": "Annotate every parameter and the return type of @export functions.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#export-annotations",
+      "url": "https://palang.dev/diagnostics.html#PA_E081",
+      "bad": "@export\ndef scale(x):\n    return x * 2.0\n",
+      "fix": "@export\ndef scale(x: float) -> float:\n    return x * 2.0\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E082",
+      "title": "Type not allowed at the .paw boundary",
+      "severity": "error",
+      "category": "boundary",
+      "cause": "A `.paw` signature uses a type that cannot cross the boundary (dict, list of str, Optional, ...). Allowed: scalars, str_view, span[T], list[T, N], Vec[T]; returns scalar | Vec[T] | void.",
+      "fix_strategy": "Use only boundary types: scalars, str_view, span[T], list[T, N], Vec[T] (T numeric); return scalar | Vec[T] | void.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-types",
+      "url": "https://palang.dev/diagnostics.html#PA_E082",
+      "bad": "def f(x: dict) -> f64:\n    return 0.0\n",
+      "fix": "def f(xs: span[f64]) -> f64:\n    return 0.0\n",
+      "example_kind": "paw",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E083",
+      "title": ".paw return type violation",
+      "severity": "error",
+      "category": "boundary",
+      "cause": "A `.paw` function returns a value that does not match its declared return type (implicit/explicit `None`, int for f64, ...).",
+      "fix_strategy": "Make every return path produce the declared return type (no implicit/explicit None, no int for f64).",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-return",
+      "url": "https://palang.dev/diagnostics.html#PA_E083",
+      "bad": "def f(x: f64) -> f64:\n    if x > 0.0:\n        return x\n",
+      "fix": "def f(x: f64) -> f64:\n    if x > 0.0:\n        return x\n    return 0.0\n",
+      "example_kind": "paw",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E084",
+      "title": "Write to a read-only .paw input view",
+      "severity": "error",
+      "category": "boundary",
+      "cause": "A `.paw` function writes into a `span` / `list` / `Vec` parameter, but these cross the boundary as read-only zero-copy views.",
+      "fix_strategy": "span/list/Vec parameters are read-only zero-copy views: copy first (np.array(arr)) before writing.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-readonly-input",
+      "url": "https://palang.dev/diagnostics.html#PA_E084",
+      "bad": "def f(xs: span[f64]) -> void:\n    xs[0] = 1.0\n",
+      "fix": "def f(xs: span[f64]) -> Vec[f64]:\n    out = [v for v in xs]  # copy first, then write\n    out[0] = 1.0\n    return out\n",
+      "example_kind": "paw",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E085",
+      "title": "Return annotation does not match the body",
+      "severity": "error",
+      "category": "annotations",
+      "cause": "The declared `-> T` return annotation disagrees with what the function body actually returns.",
+      "fix_strategy": "Make the `-> T` annotation match what the body actually returns (or fix the body).",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#return-annotation",
+      "url": "https://palang.dev/diagnostics.html#PA_E085",
+      "bad": "def f() -> float:\n    return \"x\"\n",
+      "fix": "def f() -> float:\n    return 1.5  # body now matches the declared Out\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E086",
+      "title": "Variable changed type",
+      "severity": "error",
+      "category": "inference",
+      "cause": "A variable is rebound to a value of a different type (or a different fixed list length); every local keeps one static type.",
+      "fix_strategy": "Use a new variable name for a value of a different type (a variable keeps one type).",
+      "anti_patterns": [
+        "Do not rebind a name to a different type or a different fixed length"
+      ],
+      "skill_rule_ref": "pa-coder#stable-variable-types",
+      "url": "https://palang.dev/diagnostics.html#PA_E086",
+      "bad": "def f() -> int:\n    x = 1\n    x = \"one\"\n    return 0\n",
+      "fix": "def f() -> int:\n    count = 1\n    label = \"one\"  # new name for a different type\n    return count + len(label)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E087",
+      "title": "List modified while iterating it",
+      "severity": "error",
+      "category": "memory-safety",
+      "cause": "A list is modified (append / `mut()` / rebind) inside a `for x in that_list` loop.",
+      "fix_strategy": "Do not modify the list you are iterating over; iterate by index over a fixed range(len(x)) or build a second list.",
+      "anti_patterns": [
+        "No append/mut()/rebind of the iterated list inside the loop body"
+      ],
+      "skill_rule_ref": "pa-coder#no-mutation-while-iterating",
+      "url": "https://palang.dev/diagnostics.html#PA_E087",
+      "bad": "def f() -> int:\n    v = [1, 2, 3]\n    for x in v:\n        v.append(x)\n    return len(v)\n",
+      "fix": "def f() -> int:\n    v = [1, 2, 3]\n    out = [0] * 0\n    for x in v:\n        out.append(x)  # build a second list\n    return len(out)\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E088",
+      "title": "Variable may be unassigned",
+      "severity": "error",
+      "category": "definite-assignment",
+      "cause": "A variable is read on a path where it may not have been assigned (assigned only in one branch or inside a loop body).",
+      "fix_strategy": "Assign the variable on every path before using it (initialise it before the if/loop).",
+      "anti_patterns": [
+        "Do not read a variable that is only assigned inside a branch or a loop body"
+      ],
+      "skill_rule_ref": "pa-coder#definite-assignment",
+      "url": "https://palang.dev/diagnostics.html#PA_E088",
+      "bad": "def f(c) -> int:\n    if c > 0:\n        y = 1\n    return y\n",
+      "fix": "def f(c) -> int:\n    y = 0  # initialise before the branch\n    if c > 0:\n        y = 1\n    return y\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E089",
+      "title": "Aliased mut() argument",
+      "severity": "error",
+      "category": "borrow",
+      "cause": "The same container is passed twice in one call while one occurrence is `mut(...)`, creating a mutable alias.",
+      "fix_strategy": "Do not pass the same variable twice in one call when one of them is mut(); copy it to a local first.",
+      "anti_patterns": [
+        "No f(v, mut(v))",
+        "No f(mut(v), mut(v))"
+      ],
+      "skill_rule_ref": "pa-coder#no-aliasing",
+      "url": "https://palang.dev/diagnostics.html#PA_E089",
+      "bad": "def mix(a, b):\n    b[0] = a[0]\n\n\ndef main() -> int:\n    v = [1, 2]\n    mix(v, mut(v))\n    return v[0]\n",
+      "fix": "def mix(a, b):\n    b[0] = a[0]\n\n\ndef main() -> int:\n    v = [1, 2]\n    snapshot = v  # assignment deep-copies\n    mix(snapshot, mut(v))\n    return v[0]\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E090",
+      "title": ".paw call does not match its signature",
+      "severity": "error",
+      "category": "boundary",
+      "cause": "A `.paw` function is called with arguments that do not match its declared signature (arity or type).",
+      "fix_strategy": "Call the .paw function with arguments matching its declared signature.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-call",
+      "url": "https://palang.dev/diagnostics.html#PA_E090",
+      "bad": "import tool\n\n\ndef main() -> int:\n    y = tool.double(1.0, 2.0)\n    return 0\n",
+      "fix": "import tool\n\n\ndef main() -> int:\n    y = tool.double(1.0)\n    return 0\n",
+      "example_kind": "pa",
+      "example_verified": true
+    },
+    {
+      "code": "PA_E091",
+      "title": "Unsafe dynamic call in .paw",
+      "severity": "error",
+      "category": "security",
+      "cause": "A `.paw` module uses dynamic execution, unsafe deserialization or shell injection primitives (eval, exec, os.system, pickle.load, subprocess(shell=True), yaml.load).",
+      "fix_strategy": "Remove unsafe dynamic execution / deserialization / shell-injection calls from .paw (or pass --allow-unsafe if explicitly audited).",
+      "anti_patterns": [
+        "No eval/exec/compile/__import__",
+        "No os.system/os.popen/subprocess(shell=True)",
+        "No pickle/marshal/yaml.load"
+      ],
+      "skill_rule_ref": "pa-coder#paw-security",
+      "url": "https://palang.dev/diagnostics.html#PA_E091",
+      "bad": "def run(code: str_view) -> f64:\n    return float(eval(code))\n",
+      "fix": "def run(x: f64) -> f64:\n    return x * 2.0  # compute directly; never eval input\n",
+      "example_kind": "paw",
+      "example_verified": true
+    },
+    {
+      "code": "PA_W001",
+      "title": "Large by-value copy",
+      "severity": "warning",
+      "category": "performance",
+      "cause": "A large (> 4 KB) aggregate is passed or assigned by value, forcing a memcpy.",
+      "fix_strategy": "Pass by read-only borrow or use span(...) to avoid a >4KB memcpy.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#large-copy",
+      "url": "https://palang.dev/diagnostics.html#PA_W001",
+      "bad": "@struct\nclass Big:\n    a: float\n    b: float\n\n\ndef f() -> int:\n    return 0\n",
+      "fix": "def f(xs) -> int:\n    view = span(xs, 0, len(xs))  # borrow instead of copying\n    return len(view)\n",
+      "example_kind": "pa",
+      "example_verified": false
+    },
+    {
+      "code": "PA_W002",
+      "title": "Privileged capability in .paw",
+      "severity": "warning",
+      "category": "security",
+      "cause": "A `.paw` module imports privileged capabilities (`subprocess`, `ctypes`) that deserve a manual security audit.",
+      "fix_strategy": "Audit privileged capability usage (subprocess/ctypes) in .paw modules.",
+      "anti_patterns": [],
+      "skill_rule_ref": "pa-coder#paw-security",
+      "url": "https://palang.dev/diagnostics.html#PA_W002",
+      "bad": "import subprocess\n\n\ndef f(x: f64) -> f64:\n    return x\n",
+      "fix": "def f(x: f64) -> f64:\n    return x  # keep .paw modules free of subprocess/ctypes\n",
+      "example_kind": "paw",
+      "example_verified": true
+    }
+  ]
+}

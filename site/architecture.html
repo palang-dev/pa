@@ -9,20 +9,20 @@
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Complete architecture and engineering specification for Pa: two-zone .pa/.paw model, type system, RAII memory model, LLVM codegen, AI diagnostics, and tooling."
+    content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference."
   />
   <link rel="canonical" href="https://palang.dev/architecture.html" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Pa Language" />
   <meta property="og:title" content="Architecture Specification — Pa Language" />
-  <meta property="og:description" content="Two-zone .pa/.paw architecture, bidirectional type inference, contiguous RAII memory model, LLVM -O2 codegen, and JSON AI diagnostics." />
+  <meta property="og:description" content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference." />
   <meta property="og:url" content="https://palang.dev/architecture.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Architecture Specification — Pa Language" />
-  <meta name="twitter:description" content="Two-zone .pa/.paw architecture, bidirectional type inference, contiguous RAII memory model, LLVM -O2 codegen, and JSON AI diagnostics." />
+  <meta name="twitter:description" content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <script type="application/ld+json">
     {
@@ -31,16 +31,30 @@
         {
           "@type": "TechArticle",
           "headline": "Architecture Specification — Pa Language",
-          "description": "Complete architecture and engineering specification for Pa: two-zone .pa/.paw model, type system, RAII memory model, LLVM codegen, AI diagnostics, and tooling.",
+          "description": "Pa architecture and engineering specification, split into focused pages: language core, memory & runtime, the .paw boundary, compiler & tooling, and the diagnostics reference.",
           "url": "https://palang.dev/architecture.html",
           "image": "https://palang.dev/og-image.png",
-          "author": { "@type": "Organization", "name": "Pa Authors", "url": "https://palang.dev/" }
+          "author": {
+            "@type": "Organization",
+            "name": "Pa Authors",
+            "url": "https://palang.dev/"
+          }
         },
         {
           "@type": "BreadcrumbList",
           "itemListElement": [
-            { "@type": "ListItem", "position": 1, "name": "Pa Language", "item": "https://palang.dev/" },
-            { "@type": "ListItem", "position": 2, "name": "Architecture Specification", "item": "https://palang.dev/architecture.html" }
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Pa Language",
+              "item": "https://palang.dev/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Architecture Specification",
+              "item": "https://palang.dev/architecture.html"
+            }
           ]
         }
       ]
@@ -57,6 +71,7 @@
 
   <!-- Precompiled Tailwind CSS -->
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="extra.css" />
 
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -128,6 +143,7 @@
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
         <a href="libpa.html" class="hover:text-ink-primary transition-colors">libpa</a>
         <a href="architecture.html" class="text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="hover:text-ink-primary transition-colors">Diagnostics</a>
         <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
         <a
           href="https://github.com/palang-dev/pa"
@@ -164,6 +180,7 @@
       <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
       <a href="architecture.html" class="block py-2 text-ink-primary">Architecture</a>
+        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
       <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
       <a
         href="https://github.com/palang-dev/pa"
@@ -179,632 +196,107 @@
 
   <!-- DOCS LAYOUT -->
   <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-
-      <!-- Sticky Left Sidebar TOC -->
-      <aside class="lg:col-span-3 lg:sticky lg:top-20">
-        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-3">
-          Architecture Spec
+    <main class="min-w-0 space-y-12">
+      <div class="pb-8 border-b hairline">
+        <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-4">
+          <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
+          <span>Engineering Specification · v0.1.2 · 5 focused pages</span>
+        </div>
+        <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Pa Architecture &amp; Specification</h1>
+        <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">
+          <strong class="text-ink-primary font-medium">Inspired by Python, 100% Python-syntax compatible. Written by AI, auditable by humans.</strong>
+          Pa (<code class="ic">.pa</code>) compiles clean, zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code — while reaching the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.
+          The specification is split into short, independently linkable pages so humans and AI agents can fetch exactly the part they need.
         </p>
-        <nav aria-label="On this page" class="border-l hairline space-y-0.5 text-xs">
-          <a href="#principles" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">01 · Design Principles</a>
-          <a href="#zones" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">02 · Two-Zone Model</a>
-          <a href="#subset" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">03 · Clean Python Subset</a>
-          <a href="#types" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">04 · Type System</a>
-          <a href="#memory" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">05 · Memory Model</a>
-          <a href="#runtime" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">06 · Runtime &amp; Faults</a>
-          <a href="#paw" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">07 · The .paw Boundary</a>
-          <a href="#compiler" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">08 · Compiler Pipeline</a>
-          <a href="#diagnostics" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">09 · AI Diagnostics</a>
-          <a href="#tooling" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">10 · Tooling &amp; LSP</a>
-          <a href="#skills" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">11 · AI Skills</a>
-          <a href="#layout" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">12 · Repo &amp; Testing</a>
-          <a href="#roadmap" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">13 · Design Choices &amp; Roadmap</a>
-        </nav>
+      </div>
 
-        <div class="mt-7 pt-5 border-t hairline space-y-2 font-mono text-[11px] text-ink-muted">
-          <div class="flex items-center justify-between"><span>Version</span><span class="text-ink-secondary">0.1.2 (alpha)</span></div>
-          <div class="flex items-center justify-between"><span>Platform</span><span class="text-ink-secondary">Linux · macOS · Win</span></div>
-          <div class="flex items-center justify-between"><span>CPython</span><span class="text-ink-secondary tabular-nums">3.10–3.14</span></div>
-          <div class="flex items-center justify-between"><span>Backend</span><span class="text-ink-secondary">LLVM (bundled)</span></div>
-        </div>
-      </aside>
-
-      <!-- Main Spec Content -->
-      <main class="lg:col-span-9 min-w-0 space-y-14">
-
-        <!-- Header -->
-        <div class="pb-8 border-b hairline">
-          <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-4">
-            <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
-            <span>Engineering Specification · v0.1.2</span>
-          </div>
-          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">
-            Pa Architecture &amp; Specification
-          </h1>
-          <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">
-            <strong class="text-ink-primary font-medium">Inspired by Python, 100% Python-syntax compatible. Written by AI, auditable by humans.</strong>
-            Pa (<code class="ic">.pa</code>) compiles clean, zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code — while reaching the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.
-          </p>
-        </div>
-
-        <!-- 01. DESIGN PRINCIPLES -->
-        <section id="principles" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">01</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Design principles</h2>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">1. Python syntax, zero type noise</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Every <code class="ic">.pa</code> file parses with <code class="ic">ast.parse</code>. Function bodies carry no type noise; types come from bidirectional inference.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">2. Contiguous memory, RAII</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Lists compile to flat arrays (<code class="ic">[N x T]</code>, <code class="ic">{T*, len, cap}</code>), never <code class="ic">PyObject*</code> arrays. Heap memory is freed at scope exit with zero GC.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">3. Host-first architecture</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Pa owns <code class="ic">main()</code>, control flow, and compute. Python libraries live behind a locked boundary as a sandboxed toolbox.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">4. First-class boundary customs</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Every crossing is typed, checked in both directions, and replayable from a JSON fault snapshot — no silent corruption.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">5. AI-native diagnostics</div>
-              <p class="text-xs leading-relaxed text-ink-secondary"><code class="ic">pac check --ai-diagnostic</code> emits self-contained JSON repair tickets with causal chains and deterministic patches.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-xs text-accent mb-1">6. Safe by default, lean on demand</div>
-              <p class="text-xs leading-relaxed text-ink-secondary"><code class="ic">--mode dev</code> bounds-checks and deep-lints; <code class="ic">--mode prod</code> removes runtime checks for C++/LLVM-class throughput.</p>
-            </div>
-          </div>
-        </section>
-
-        <!-- 02. TWO-ZONE MODEL -->
-        <section id="zones" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">02</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Source files &amp; the two-zone architecture</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Suffix</th><th>Zone</th><th>Rules &amp; Role</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="font-mono">*.pa</td>
-                  <td class="text-ink-primary">Native zone (LLVM)</td>
-                  <td>100% compiled to native machine code. May import only <code class="ic">pa</code>, <code class="ic">pa_lang</code>, and project-local <code class="ic">.paw</code> modules (<code class="ic">PA_E001</code> otherwise).</td>
-                </tr>
-                <tr>
-                  <td class="font-mono">*.paw</td>
-                  <td class="text-ink-primary">Crossing zone (CPython)</td>
-                  <td>Standard Python (NumPy, Pandas, PIL, requests, …). Every public function requires a locked static <code class="ic">In -&gt; Out</code> signature acting like a C header.</td>
-                </tr>
-                <tr>
-                  <td class="font-mono">*.py</td>
-                  <td class="text-ink-primary">Thin shell (optional)</td>
-                  <td>For frameworks owning the event loop (FastAPI, Flask, Streamlit). Calls <code class="ic">@export</code> functions in a compiled <code class="ic">.so</code>; holds no business logic.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="border hairline bg-surface rounded-md p-4 space-y-2 text-xs leading-relaxed text-ink-secondary">
-            <div><strong class="text-ink-primary">Host-First &amp; Batching rule:</strong> <code class="ic">.paw</code> modules are stateless adapters — dynamic objects (DataFrame, PIL Image, HTTP Response) are created and consumed inside <code class="ic">.paw</code>; only scalars, strings, and flat numeric buffers cross. Calling a <code class="ic">.paw</code> function inside any loop is a compile error (<code class="ic">PA_E002</code>): pack inputs on the Pa side and cross once.</div>
-            <div><strong class="text-ink-primary">Framework-driven apps:</strong> Compile <code class="ic">@export</code> entry points with <code class="ic">pac build lib.pa --shared -o lib.so</code>. Calls are guarded by <code class="ic">setjmp</code> so faults return an error code via <code class="ic">pa_error_code()</code> without crashing the host process.</div>
-          </div>
-        </section>
-
-        <!-- 03. CLEAN PYTHON SUBSET -->
-        <section id="subset" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">03</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">The clean Python subset</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Aspect</th><th>Allowed</th><th>Rejected (Diagnostic)</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Annotations</td>
-                  <td><code class="ic">@struct</code> fields; <code class="ic">@export</code> &amp; <code class="ic">.paw</code> signatures; <code class="ic">-&gt; T</code> return type on any function</td>
-                  <td>Body or non-export param annotations (<code class="ic">PA_E005</code>); <code class="ic">Any</code>/<code class="ic">Union</code>/<code class="ic">Optional</code>; return mismatch (<code class="ic">PA_E085</code>)</td>
-                </tr>
-                <tr>
-                  <td>Data</td>
-                  <td>Scalars, <code class="ic">str</code>, homogeneous lists, <code class="ic">@struct</code></td>
-                  <td>Heterogeneous lists (<code class="ic">PA_E030</code>), <code class="ic">dict</code> / <code class="ic">set</code> / <code class="ic">tuple</code> (<code class="ic">PA_E031</code>)</td>
-                </tr>
-                <tr>
-                  <td>Control flow</td>
-                  <td><code class="ic">if/elif/else</code>, <code class="ic">for … in range/list</code>, <code class="ic">while</code>, <code class="ic">break</code>, <code class="ic">continue</code>, guard returns</td>
-                  <td><code class="ic">try/except</code>, <code class="ic">with</code>, <code class="ic">yield</code>, <code class="ic">await</code>, <code class="ic">global</code>, <code class="ic">nonlocal</code>, <code class="ic">del</code> (<code class="ic">PA_E003</code>)</td>
-                </tr>
-                <tr>
-                  <td>Functions</td>
-                  <td>Top-level functions, keyword calls, <code class="ic">libm</code> math builtins (<code class="ic">sin</code>, <code class="ic">cos</code>, <code class="ic">sqrt</code>, <code class="ic">atan2</code>, <code class="ic">exp</code>, <code class="ic">log</code>, <code class="ic">floor</code>, <code class="ic">ceil</code>)</td>
-                  <td>Closures, <code class="ic">lambda</code>, nested functions, <code class="ic">*args/**kwargs</code>, <code class="ic">eval/exec</code>, reflection (<code class="ic">PA_E003</code>)</td>
-                </tr>
-                <tr>
-                  <td>Views &amp; slicing</td>
-                  <td><code class="ic">s[i]</code>, <code class="ic">span(arr, start, len)</code></td>
-                  <td><code class="ic">arr[1:5]</code>, list <code class="ic">a + b</code>, <code class="ic">.extend()</code> (<code class="ic">PA_E071</code>)</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
-            <div class="bg-surface border hairline rounded-md p-3.5">
-              <div class="text-ink-muted text-[11px]">PA_E060</div>
-              <div class="text-ink-primary font-semibold mt-0.5">&le; 40 lines / fn</div>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-3.5">
-              <div class="text-ink-muted text-[11px]">PA_E061</div>
-              <div class="text-ink-primary font-semibold mt-0.5">Complexity &le; 8</div>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-3.5">
-              <div class="text-ink-muted text-[11px]">PA_E062</div>
-              <div class="text-ink-primary font-semibold mt-0.5">Nesting &le; 3</div>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-3.5">
-              <div class="text-ink-muted text-[11px]">PA_E051</div>
-              <div class="text-ink-primary font-semibold mt-0.5">&gt;2 args: keywords</div>
-            </div>
-          </div>
-          <p class="text-xs leading-relaxed text-ink-secondary">
-            Static safety passes also enforce <strong class="text-ink-primary">definite assignment</strong> (<code class="ic">PA_E088</code>), <strong class="text-ink-primary">one type per variable</strong> (<code class="ic">PA_E086</code>), <strong class="text-ink-primary">no mutation while iterating</strong> (<code class="ic">PA_E087</code>), and compile-time checks on constant indexes (<code class="ic">PA_E073</code>).
-          </p>
-        </section>
-
-        <!-- 04. TYPE SYSTEM -->
-        <section id="types" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">04</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Type system</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Pa Type</th><th>Python Alias / Cast</th><th>Size</th><th>Notes</th></tr>
-              </thead>
-              <tbody>
-                <tr><td class="font-mono">int / int64</td><td class="font-mono">int(x) <span class="text-ink-muted">(alias: i64)</span></td><td>8 B</td><td>Default 64-bit signed integer for literals and <code class="ic">range</code>. Wraps on 64-bit overflow.</td></tr>
-                <tr><td class="font-mono">uint / uint64</td><td class="font-mono">uint(x) <span class="text-ink-muted">(alias: u64)</span></td><td>8 B</td><td>Default 64-bit unsigned integer with logical right shift (<code class="ic">lshr</code>), unsigned <code class="ic">//</code>, <code class="ic">%</code>, and unsigned comparisons.</td></tr>
-                <tr><td class="font-mono">float / float64</td><td class="font-mono">float(x) <span class="text-ink-muted">(alias: f64)</span></td><td>8 B</td><td>Default 64-bit floating-point type. <code class="ic">/</code> is always float division.</td></tr>
-                <tr><td class="font-mono">int32, float32</td><td class="font-mono">int32(x), float32(x) <span class="text-ink-muted">(i32, f32)</span></td><td>4 B</td><td>Explicit narrow signed/float types for struct packing, big arrays, or C / <code class="ic">.paw</code> ABI.</td></tr>
-                <tr><td class="font-mono">uint8, uint32</td><td class="font-mono">uint8(x), uint32(x) <span class="text-ink-muted">(u8, u32)</span></td><td>1 / 4 B</td><td>Explicit narrow unsigned integers (matches NumPy <code class="ic">uint8</code>/<code class="ic">uint32</code>; short <code class="ic">u8</code>/<code class="ic">u32</code> aliases also supported).</td></tr>
-                <tr><td class="font-mono">bool</td><td class="font-mono">bool / bool(x)</td><td>1 B</td><td>Boolean scalar.</td></tr>
-                <tr><td class="font-mono">str_view / String</td><td class="font-mono">str</td><td>16 / 24 B</td><td>Read-only <code class="ic">{u8*, len}</code> view vs RAII-owned <code class="ic">{u8*, len, cap}</code> string from <code class="ic">+</code> / <code class="ic">+=</code>.</td></tr>
-                <tr><td class="font-mono">list[T, N]</td><td class="font-mono">[x] * N</td><td>N &times; sizeof(T)</td><td>Flat stack array (&le; 64 KB). Nested 2-D arrays flatten and support <code class="ic">m[i, j]</code>.</td></tr>
-                <tr><td class="font-mono">StackVec / Vec[T]</td><td class="font-mono">[], [x] * n, [0] * 0</td><td>24 B header</td><td><code class="ic">{T*, len, cap}</code> — stack-backed if bounded &amp; non-escaping (&le; 64 KB), else RAII heap.</td></tr>
-                <tr><td class="font-mono">@struct</td><td class="font-mono">class S: …</td><td>C layout</td><td>Natural alignment, AoS inside <code class="ic">Vec[S]</code>, supports nested structs &amp; fixed-list fields.</td></tr>
-                <tr><td class="font-mono">span[T] / ptr[T]</td><td class="font-mono">span(a, s, n) / alloc</td><td>16 / 8 B</td><td>Zero-copy borrowed view vs manual FFI pointer (<code class="ic">alloc</code>/<code class="ic">free</code>).</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="text-xs leading-relaxed text-ink-secondary">
-            <strong class="text-ink-primary">Bidirectional inference:</strong> runs per function and iterates to a fixed point across call sites. Empty lists infer their element type from the first <code class="ic">append</code> or a single-level <code class="ic">mut()</code> callee; use <code class="ic">[0] * 0</code>, <code class="ic">[0.0] * 0</code>, or <code class="ic">[Node(...)] * 0</code> for typed empty heap vecs. Module-level scalar/string constants fold at compile time.
-          </p>
-        </section>
-
-        <!-- 05. MEMORY MODEL -->
-        <section id="memory" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">05</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Memory model</h2>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">Assignment copies</div>
-              <p class="text-ink-secondary leading-relaxed"><code class="ic">b = a</code> deep-copies arrays, structs, and vecs (<code class="ic">llvm.memcpy</code>; stack copies &gt; 4 KB warn <code class="ic">PA_W001</code>). Raw pointer aliasing is forbidden (<code class="ic">PA_E070</code>).</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">Calls borrow</div>
-              <p class="text-ink-secondary leading-relaxed">Containers and structs pass as zero-copy read-only borrows. Mutating callees require explicit <code class="ic">mut(x)</code> at the call site (<code class="ic">PA_E050</code>).</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">No mut() aliasing or dangling spans</div>
-              <p class="text-ink-secondary leading-relaxed">Passing the same container twice when one is <code class="ic">mut()</code>&mdash;including via a local <code class="ic">span</code>&mdash;is rejected (<code class="ic">PA_E089</code>). Mutating a <code class="ic">Vec</code>/<code class="ic">StackVec</code>/<code class="ic">String</code> while a borrowing <code class="ic">span</code> is still live fails statically (<code class="ic">PA_E041</code>).</p>
-            </div>
-          </div>
-
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Storage Tier</th><th>Condition</th><th>Compiled Representation</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="font-mono text-accent">Tier 1 · Stack</td>
-                  <td>Scalars, structs, constant lists (&le; 64 KB), or non-escaping dynamic lists with a known constant append bound</td>
-                  <td><code class="ic">[N x T]</code> or stack-backed <code class="ic">StackVec</code>: zero <code class="ic">malloc</code>, O(1) stack pointer release.</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">Tier 2 · Heap RAII</td>
-                  <td>Unbounded appends, runtime <code class="ic">[x] * n</code>, escapes via <code class="ic">return</code>, or &gt; 64 KB</td>
-                  <td><code class="ic">Vec[T]</code> allocated via overflow/OOM-checked <code class="ic">pa_alloc_checked</code>/<code class="ic">pa_realloc_checked</code>; compiler frees on every exit and unwinds via TLS RAII stack on <code class="ic">--shared</code> <code class="ic">longjmp</code> faults.</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">Tier 3 · Hard Error</td>
-                  <td>Heterogeneous list (<code class="ic">PA_E030</code>), uninferable <code class="ic">[]</code> (<code class="ic">PA_E011</code>), escaping/invalidated <code class="ic">span</code> (<code class="ic">PA_E040</code>/<code class="ic">PA_E041</code>), raw <code class="ic">alloc</code>/<code class="ic">free</code> (<code class="ic">PA_E006</code> unless <code class="ic">--allow-unsafe</code>; leak/UAF <code class="ic">PA_E004</code>)</td>
-                  <td>Compilation stops with a structured repair ticket.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="text-xs leading-relaxed text-ink-secondary">
-            <strong class="text-ink-primary">Strings &amp; sensitive buffers:</strong> UTF-8 bytes (<code class="ic">len("héllo") == 6</code>, <code class="ic">s[i]</code> is <code class="ic">u8</code>). Concatenation (<code class="ic">a + b</code>, <code class="ic">s += x</code>) allocates an RAII-owned <code class="ic">String</code>; temporary strings must be bound to a local (<code class="ic">PA_E072</code>) so RAII owns and frees them. For secrets/keys in mutable byte buffers, use built-in <code class="ic">zeroize(mut(buf))</code> (non-elidable wipe) and <code class="ic">ct_eq(a, b)</code> (constant-time byte comparison).
-          </p>
-        </section>
-
-        <!-- 06. RUNTIME SEMANTICS & FAULTS -->
-        <section id="runtime" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">06</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Runtime semantics, modes &amp; faults</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Topic</th><th>Pa Behaviour</th><th>Python</th></tr>
-              </thead>
-              <tbody>
-                <tr><td>Integer <code class="ic">//</code>, <code class="ic">%</code></td><td>C semantics: truncates toward zero (<code class="ic">-7 // 2 == -3</code>, <code class="ic">-7 % 3 == -1</code>)</td><td>Floors toward &minus;&infin;</td></tr>
-                <tr><td>Float <code class="ic">%</code></td><td>C <code class="ic">fmod</code> (<code class="ic">-1.0 % 6.283 == -1.0</code>)</td><td>Floored</td></tr>
-                <tr><td>Div / mod by zero</td><td>Integer: <code class="ic">ZeroDivisionError</code> fault (both modes; <code class="ic">INT_MIN // -1</code> safe). Float <code class="ic">/</code>: IEEE <code class="ic">inf</code>/<code class="ic">nan</code>.</td><td>Exception</td></tr>
-                <tr><td>Indexing</td><td><code class="ic">0 &le; i &lt; len</code> only; <strong class="text-ink-primary">negative indexes are out of range</strong> (write <code class="ic">a[len(a) - 1]</code>)</td><td>Negative wraps</td></tr>
-                <tr><td>Ternary <code class="ic">IfExp</code></td><td>Scalar-only (<code class="ic">a if c else b</code>); use <code class="ic">if / else</code> for structs or lists</td><td>Any value</td></tr>
-                <tr><td><code class="ic">print()</code></td><td>Matches Python <code class="ic">repr</code> for ints, <code class="ic">u64</code>, bools, strs, and floats</td><td>—</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Check</th><th>--mode dev (default)</th><th>--mode prod</th></tr>
-              </thead>
-              <tbody>
-                <tr><td>Variable index bounds (<code class="ic">a[i]</code>, <code class="ic">m[i, j]</code>, <code class="ic">span</code>, <code class="ic">str</code>)</td><td class="text-ink-primary">Checked (<code class="ic">IndexError</code>)</td><td>Removed by default; <strong class="text-ink-primary">checked with <code class="ic">--bounds-check</code></strong></td></tr>
-                <tr><td><code class="ic">span()</code> / overlap-safe <code class="ic">copy()</code>, heap alloc overflow/OOM, bit shifts, div-by-zero, <code class="ic">range</code> step 0, <code class="ic">@export</code> buffer &amp; narrow-int checks</td><td class="text-ink-primary">Checked</td><td class="text-ink-primary">Always checked</td></tr>
-                <tr><td>Narrowing on assignments / fields / args</td><td class="text-ink-primary">Checked (<code class="ic">OverflowError</code>)</td><td>Removed (boundary params stay checked)</td></tr>
-                <tr><td><code class="ic">.paw</code> static lint, security audit &amp; boundary customs</td><td class="text-ink-primary">Deep lint + <code class="ic">PA_E091</code> audit + element NaN scans (1024-elem snapshots)</td><td>Signature check + <code class="ic">PA_E091</code> audit + scalar customs (snapshots redacted by default; opt-in via <code class="ic">PA_FAULT_SNAPSHOT=1</code>)</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="text-xs leading-relaxed text-ink-secondary">
-            Executables write a structured JSON report (<code class="ic">pa_runtime_fault.json</code> or <code class="ic">pa_boundary_fault.json</code>, override with <code class="ic">PA_FAULT_PATH</code>) and exit with code <strong class="text-ink-primary">70</strong>. Shared libraries unwind local RAII heap buffers via the TLS cleanup stack, record the fault in TLS, and raise <code class="ic">RuntimeError</code> in Python (or return <code class="ic">0</code> to C callers).
-          </p>
-
-          <!-- Data-Parallel Loops (@parallel / PA_E042) -->
-          <div class="bg-surface border hairline rounded-md p-4 space-y-2.5 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-mono text-ink-primary font-semibold">Data-Parallel Multi-Core Loops (<code class="ic">@parallel</code> · <code class="ic">PA_E042</code>)</div>
-              <span class="font-mono text-[11px] text-accent">pthread / Win32 pool · PA_NUM_THREADS</span>
-            </div>
-            <p class="text-ink-secondary leading-relaxed">
-              For compute-heavy kernels or large iteration counts, decorate a function with <code class="ic">@parallel</code> (preferred for readability; stackable with <code class="ic">@export</code>; inline <code class="ic">for i in parallel(start, stop):</code> is also available for sub-loops). Small or trivial loops should remain sequential so thread-pool dispatch overhead does not outweigh compute.
-            </p>
-            <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-              <li><strong class="text-ink-primary">Compile-time data-race prevention (<code class="ic">PA_E042</code>):</strong> forbids mutating outer scalars, reassigning the loop variable, calling <code class="ic">.append()</code>/<code class="ic">mut(outer)</code>/<code class="ic">copy</code>/<code class="ic">zeroize</code> on outer containers, <code class="ic">return</code>, outer <code class="ic">break</code>, nested <code class="ic">parallel()</code>, and <code class="ic">print()</code>. Writes to outer containers must be disjoint and indexed directly by <code class="ic">i</code> (<code class="ic">out[i]</code>, <code class="ic">out[i].x</code>, <code class="ic">mat[i, j]</code>); read-only containers allow arbitrary indices (stencils).</li>
-              <li><strong class="text-ink-primary">Outlining &amp; fault-safe thread pool:</strong> <code class="ic">codegen.py</code> outlines the loop body into an internal worker function dispatched via <code class="ic">pa_parallel_for()</code> over a lazy-initialized persistent <code class="ic">pthread</code>/Win32 pool (defaults to CPU core count <code class="ic">1..64</code>, override via <code class="ic">PA_NUM_THREADS</code>). Each worker chunk runs inside <code class="ic">PaGuard</code> (<code class="ic">setjmp</code> + TLS RAII unwind), freeing thread-private <code class="ic">Vec</code>/<code class="ic">String</code> buffers per iteration and safely re-raising any worker fault on the calling thread.</li>
-            </ul>
-          </div>
-        </section>
-
-        <!-- 07. THE .PAW BOUNDARY -->
-        <section id="paw" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">07</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">The <code class="font-mono text-accent">.paw</code> boundary</h2>
-          </div>
-
-          <!-- At-a-glance Data Flow Table -->
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Direction</th><th>Pa Type</th><th>Python Side</th><th>Copy &amp; Ownership</th><th>Boundary Customs</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">int, uint, float, bool<br /><span class="text-ink-muted">int32, uint8, uint32, float32</span></td>
-                  <td class="font-mono">int / float / bool</td>
-                  <td>Boxed value copy</td>
-                  <td>Rejects <code class="ic">NaN</code>/<code class="ic">Inf</code> (unless <code class="ic">@allow_nan</code>); narrow int <code class="ic">OverflowError</code> guard</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">str_view / String</td>
-                  <td class="font-mono">str</td>
-                  <td>Strict UTF-8 decode copy</td>
-                  <td><code class="ic">len &ge; 0</code>, non-NULL pointer, strict UTF-8</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">span[T], Vec[T], list[T, N]</td>
-                  <td class="font-mono">read-only memoryview</td>
-                  <td><strong class="text-ink-primary">Zero-copy</strong> (borrows Pa memory)</td>
-                  <td><code class="ic">len &ge; 0</code>, non-NULL; <strong class="text-ink-primary">dev</strong>: element-wise <code class="ic">NaN</code>/<code class="ic">Inf</code> scan on floats</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">void</td>
-                  <td class="font-mono">None</td>
-                  <td>&mdash;</td>
-                  <td>Must return <code class="ic">None</code> (any other object faults)</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">int, uint, float, bool<br /><span class="text-ink-muted">int32, uint8, uint32, float32</span></td>
-                  <td class="font-mono">int / float / bool / np.bool_</td>
-                  <td>Unboxed value copy</td>
-                  <td>Rejects <code class="ic">None</code>, type drift (<code class="ic">bool</code> &ne; <code class="ic">int</code> &ne; <code class="ic">float</code>), width overflow, <code class="ic">NaN</code>/<code class="ic">Inf</code></td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">Vec[T]<br /><span class="text-ink-muted">(text via Vec[uint8])</span></td>
-                  <td class="font-mono">ndarray / array / bytes / list</td>
-                  <td><strong class="text-ink-primary">RAII-owned copy</strong> (<code class="ic">malloc</code> + <code class="ic">memcpy</code>)</td>
-                  <td>Buffer format &amp; <code class="ic">itemsize</code> check (or sequence element checks); <strong class="text-ink-primary">dev</strong>: float <code class="ic">NaN</code>/<code class="ic">Inf</code> scan</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <p class="text-sm leading-relaxed text-ink-secondary">
-            When <code class="ic">infer.py</code> sees <code class="ic">import x</code> and <code class="ic">x.paw</code> exists, it reads only the public function signatures as a static header. At codegen time, each call emits a marshaling stub into <code class="ic">pa_call_paw()</code> in <code class="ic">runtime_bridge.c</code>:
-          </p>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Inbound (<code class="ic">PA_TO_PY_IN</code>) &middot; .pa &rarr; .paw</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li><strong class="text-ink-primary">Pre-flight customs (<code class="ic">check_out</code>):</strong> validates finite floats (unless <code class="ic">@allow_nan</code>), non-negative lengths, and non-NULL pointers; in <code class="ic">--mode dev</code> scans every element of <code class="ic">float32</code>/<code class="ic">float64</code> buffers for <code class="ic">NaN</code>/<code class="ic">Inf</code> (<code class="ic">--mode prod</code> skips the scan).</li>
-                <li><strong class="text-ink-primary">Zero-copy buffer views (<code class="ic">build_arg</code>):</strong> contiguous Pa containers (<code class="ic">FixedList</code>, <code class="ic">Vec</code>, <code class="ic">StackVec</code>, <code class="ic">Span</code>) are wrapped with <code class="ic">PyMemoryView_FromMemory(..., PyBUF_READ)</code> and <code class="ic">.cast()</code> to native format codes (<code class="ic">i/q/B/I/Q/f/d/?</code>), so <code class="ic">np.frombuffer(arr, &hellip;)</code> reads Pa memory directly without copying or mutating it.</li>
-                <li><strong class="text-ink-primary">Strings &amp; scalars:</strong> <code class="ic">str_view</code> decodes as strict UTF-8 <code class="ic">str</code>; scalars box to Python <code class="ic">int</code>/<code class="ic">float</code>/<code class="ic">bool</code>.</li>
-              </ul>
-            </div>
-
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Outbound (<code class="ic">PY_TO_PA_OUT</code>) &middot; .paw &rarr; .pa</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li><strong class="text-ink-primary">Strict scalar unboxing (<code class="ic">unbox</code>):</strong> catches Python exceptions, rejects <code class="ic">None</code> for non-<code class="ic">void</code> returns, blocks <code class="ic">bool</code>/<code class="ic">int</code>/<code class="ic">float</code> type drift, checks exact integer width bounds, and rejects <code class="ic">NaN</code>/<code class="ic">Inf</code>.</li>
-                <li><strong class="text-ink-primary">Fast-path buffer handoff (<code class="ic">unbox_buffer</code>):</strong> C-contiguous buffers (<code class="ic">numpy.ndarray</code>, <code class="ic">array.array</code>, <code class="ic">bytes</code>, <code class="ic">memoryview</code>) validate format &amp; <code class="ic">itemsize</code> via <code class="ic">PyObject_GetBuffer</code>, then transfer into a fresh <code class="ic">malloc</code> buffer with a single <code class="ic">memcpy</code> so Pa owns its RAII lifetime independently of Python GC.</li>
-                <li><strong class="text-ink-primary">Sequence fallback:</strong> plain Python <code class="ic">list</code>/<code class="ic">tuple</code> falls back to <code class="ic">PySequence_Fast</code> with per-element <code class="ic">None</code>, type, and overflow checks; <code class="ic">--mode dev</code> additionally scans returned float <code class="ic">Vec</code>s for <code class="ic">NaN</code>/<code class="ic">Inf</code>.</li>
-              </ul>
-            </div>
-          </div>
-
-          <ul class="text-xs leading-relaxed text-ink-secondary space-y-1.5 list-disc pl-5">
-            <li><strong class="text-ink-primary">Fault reporting &amp; isolation:</strong> any violation or Python exception writes <code class="ic">pa_boundary_fault.json</code>. In <code class="ic">dev</code> mode it includes a replayable <code class="ic">in_payload_snapshot</code> (up to 1024 buffer elements); in <code class="ic">prod</code> mode raw values are redacted by default (<code class="ic">snapshot_redacted: true</code>; set <code class="ic">PA_FAULT_SNAPSHOT=1</code> to include 16-element truncated snapshots). Executables exit with code <strong class="text-ink-primary">70</strong>; <code class="ic">--shared</code> libraries release the GIL, unwind local RAII allocations, and <code class="ic">longjmp</code> cleanly back to the host.</li>
-            <li><strong class="text-ink-primary">Static security audit (<code class="ic">PA_E091</code> / <code class="ic">PA_W002</code>):</strong> <code class="ic">paw.py</code> blocks <code class="ic">eval</code>/<code class="ic">exec</code>/<code class="ic">compile</code>/<code class="ic">__import__</code>, <code class="ic">os.system</code>/<code class="ic">os.popen</code>, <code class="ic">subprocess(..., shell=True)</code>, <code class="ic">pickle</code>/<code class="ic">marshal</code>/<code class="ic">shelve</code>, and unsafe <code class="ic">yaml.load</code> unless <code class="ic">--allow-unsafe</code> is passed, and warns on <code class="ic">subprocess</code>/<code class="ic">ctypes</code> imports.</li>
-            <li><strong class="text-ink-primary">Embedded &amp; relocatable:</strong> imported <code class="ic">.paw</code> sources are embedded into the binary (runtime <code class="ic">__file__</code> is <code class="ic">&lt;embedded&gt;/&lt;name&gt;.paw</code>; override with <code class="ic">PA_PATH</code>). Pure-native binaries with no <code class="ic">.paw</code> link no Python at all.</li>
-          </ul>
-
-          <!-- Runtime Footprint & Isolation -->
-          <div class="bg-surface border hairline rounded-md p-4 space-y-3 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-mono text-ink-primary font-semibold">Runtime Footprint &amp; Isolation (with vs without <code class="ic">.paw</code>)</div>
-              <span class="font-mono text-[11px] text-ink-muted">Linux x86-64 · Peak RSS</span>
-            </div>
-            <p class="text-ink-secondary leading-relaxed">
-              Pure-native <code class="ic">.pa</code> binaries link zero <code class="ic">libpython</code> and run in a <strong class="text-ink-primary">2–3 MB</strong> resident footprint. When a program imports a <code class="ic">.paw</code> bridge that loads PIL (~25 MB) or NumPy (~38 MB), the process RSS rises to <strong class="text-ink-primary">20–38 MB</strong> — that baseline comes from the on-demand embedded CPython runtime and third-party C extensions themselves, not from Pa&rsquo;s native runtime.
-            </p>
-            <div class="bg-canvas border hairline rounded overflow-hidden overflow-x-auto">
-              <table class="spec-table">
-                <thead>
-                  <tr><th>Example</th><th>Pure-Native Pa RSS</th><th>Pa + <code class="ic">.paw</code> RSS</th><th>Python Equivalent RSS</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td class="font-mono">pipeline_demo (NumPy)</td><td class="text-ink-muted">n/a (uses NumPy RNG)</td><td class="font-mono text-ink-primary">38.57 MB</td><td class="font-mono">41.79 MB</td></tr>
-                  <tr><td class="font-mono">hashlib_pa (stdlib verify)</td><td class="font-mono text-accent">2.67 MB</td><td class="font-mono text-ink-primary">19.86 MB</td><td class="font-mono">~21.1 MB</td></tr>
-                  <tr><td class="font-mono">raytracer (PIL PNG save)</td><td class="font-mono text-accent">2.10 MB</td><td class="font-mono text-ink-primary">27.28 MB</td><td class="font-mono text-ink-muted">4.25 MB (g++ -O2, no PIL)</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <p class="text-ink-secondary leading-relaxed">
-              <strong class="text-ink-primary">Engineering best practice:</strong> for ultra-lightweight CLIs, edge workers, or high-concurrency micro-processes (2–3 MB RSS), stay pure-native with zero <code class="ic">.paw</code> imports. When you need NumPy/PIL/ecosystem libraries, keep large intermediate arrays in Pa&rsquo;s flat <code class="ic">Vec[T]</code> and cross <code class="ic">.paw</code> only at the final I/O or export step to avoid Python container bloat.
-            </p>
-          </div>
-        </section>
-
-        <!-- 08. COMPILER PIPELINE -->
-        <section id="compiler" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">08</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Compiler pipeline &amp; modules</h2>
-          </div>
-
-          <!-- Clean Visual Pipeline Diagram -->
-          <div class="bg-surface border hairline rounded-md p-5 overflow-x-auto">
-            <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">.pa + .paw headers</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">ast.parse</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">validator.py</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">infer.py (fixed-point)</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">codegen.py (LLVM IR)</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">bundled LLVM -O2 .o</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">link (+ runtime C)</span>
-              <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-accent text-canvas font-semibold">native bin / shared lib</span>
-            </div>
-          </div>
-
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Module</th><th>Responsibility</th></tr>
-              </thead>
-              <tbody>
-                <tr><td class="font-mono">pa_lang/types.py</td><td>Contiguous memory type system (<code class="ic">i32/i64/u8/u32/u64/f32/f64/bool</code>, structs, vecs, spans), intrinsics (<code class="ic">parallel</code>, <code class="ic">zeroize</code>, <code class="ic">ct_eq</code>) &amp; math registry.</td></tr>
-                <tr><td class="font-mono">pa_lang/validator.py</td><td>Subset rules, <code class="ic">.paw</code> import isolation, loop batching, <code class="ic">@parallel</code> data-race checks (<code class="ic">PA_E042</code>), <code class="ic">mut()</code> checks, definite assignment, readability limits.</td></tr>
-                <tr><td class="font-mono">pa_lang/infer.py</td><td>Fixed-point bidirectional type inference, stack-bound escape analysis, <code class="ic">Vec</code> promotion, span-invalidation (<code class="ic">PA_E041</code>), alias &amp; temp-string checks, LSP hints.</td></tr>
-                <tr><td class="font-mono">pa_lang/paw.py</td><td><code class="ic">.paw</code> signature header parser, static security audit (<code class="ic">PA_E091</code>, <code class="ic">PA_W002</code>), and dev-mode deep static lint (<code class="ic">PA_E083</code>, <code class="ic">PA_E084</code>).</td></tr>
-                <tr><td class="font-mono">pa_lang/diagnostics.py</td><td>Structured JSON repair tickets and <code class="ic">PA_E030</code> <code class="ic">@struct</code> surgery engine.</td></tr>
-                <tr><td class="font-mono">pa_lang/codegen.py &amp; _ir/</td><td>Pure-Python opaque-pointer LLVM IR emitter, <code class="ic">@parallel</code> loop outlining, checked <code class="ic">span</code>/<code class="ic">copy</code>/shifts/allocs, optional prod <code class="ic">--bounds-check</code>, TLS RAII cleanup, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
-                <tr><td class="font-mono">pa_lang/build.py &amp; toolchain.py</td><td>Bundled trimmed host-only LLVM multicall (<code class="ic">clang</code>+<code class="ic">lld</code>, &lt; 100 MB wheel) with <code class="ic">llvmlite</code>/system-CC fallback, <code class="ic">.paw</code> embedding, hardened <code class="ic">@export</code> (<code class="ic">--shared</code>/<code class="ic">--abi3</code>) wrappers with buffer &amp; overflow checks.</td></tr>
-                <tr><td class="font-mono">pa_lang/pa/</td><td>Python fast lane (<code class="ic">from pa_lang import pa</code>): non-capturing <code class="ic">lambda</code> <code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>, contiguous buffer validator, private <code class="ic">0700</code> <code class="ic">.so</code>/<code class="ic">.pyd</code> cache.</td></tr>
-                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (checked allocs, TLS <code class="ic">setjmp</code> + RAII unwind, <code class="ic">pa_parallel_for</code> pthread/Win32 pool, <code class="ic">pa_zeroize</code>/<code class="ic">pa_ct_eq</code>, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge with prod snapshot redaction.</td></tr>
-                <tr><td class="font-mono">doctor.py / skills_cmd.py / lsp_server.py</td><td>Pure-Python ELF / Mach-O / PE inspector (<code class="ic">pac doctor</code>/<code class="ic">bundle</code>), <code class="ic">pac skill</code> installer, and <code class="ic">pygls</code> LSP server.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- 09. AI DIAGNOSTICS -->
-        <section id="diagnostics" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">09</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Diagnostics for AI agents</h2>
-          </div>
-          <p class="text-sm leading-relaxed text-ink-secondary">
-            <code class="ic">pac check --ai-diagnostic</code> emits a JSON array of self-contained repair tickets (<code class="ic">code</code>, <code class="ic">category</code>, <code class="ic">skill_rule_ref</code>, <code class="ic">location</code>, <code class="ic">inferred_context</code>, <code class="ic">causal_chain</code>, <code class="ic">source_context</code>, and <code class="ic">repair_plan.suggested_patches</code>).
-          </p>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Family</th><th>Codes</th></tr>
-              </thead>
-              <tbody>
-                <tr><td>Syntax / subset</td><td class="font-mono text-xs">PA_E000 · PA_E003 · PA_E031</td></tr>
-                <tr><td>Isolation / <code class="ic">.paw</code> security</td><td class="font-mono text-xs">PA_E001 · PA_E002 · PA_E080 · PA_E082 · PA_E083 · PA_E084 · PA_E090 · PA_E091 · PA_W002</td></tr>
-                <tr><td>Annotations</td><td class="font-mono text-xs">PA_E005 · PA_E081 · PA_E085</td></tr>
-                <tr><td>Layout / inference</td><td class="font-mono text-xs">PA_E011 · PA_E030 (@struct surgery) · PA_E071 · PA_E086 · PA_E088</td></tr>
-                <tr><td>Memory &amp; concurrency safety</td><td class="font-mono text-xs">PA_E004 · PA_E006 · PA_E040 · PA_E041 · PA_E042 (@parallel race) · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
-                <tr><td>Borrow / style / perf</td><td class="font-mono text-xs">PA_E050 · PA_E051 · PA_E060–E062 · PA_W001</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- 10. TOOLING & LSP -->
-        <section id="tooling" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">10</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Tooling, CLI &amp; editor support</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Command</th><th>Purpose</th></tr>
-              </thead>
-              <tbody>
-                <tr><td class="font-mono">pac check [--ai-diagnostic] [--mode dev|prod] [--allow-unsafe] PATH…</td><td>Front-end &amp; security checks on <code class="ic">.pa</code> and <code class="ic">.paw</code> files; exits 1 on errors.</td></tr>
-                <tr><td class="font-mono">pac run [--mode dev|prod] [--bounds-check] [--allow-unsafe] FILE [-- ARGS…]</td><td>Compile to a temp dir, execute natively with zero leftover artifacts, and clean up.</td></tr>
-                <tr><td class="font-mono">pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]</td><td>Compile to a native binary, hardened direct-import shared library (<code class="ic">.so</code>/<code class="ic">.pyd</code>, optional <code class="ic">cp311-abi3</code>), or LLVM IR.</td></tr>
-                <tr><td class="font-mono">pac doctor [BINARY]</td><td>Diagnose host toolchain or ELF / Mach-O / PE loader dependencies &amp; Python home of a built binary.</td></tr>
-                <tr><td class="font-mono">pac bundle BINARY [--dest D] [--with-stdlib]</td><td>Copy <code class="ic">libpython</code> (and optionally trimmed stdlib) next to a relocatable binary.</td></tr>
-                <tr><td class="font-mono">pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]</td><td>Print or idempotently install bundled AI <code class="ic">SKILL.md</code> files (<code class="ic">pa-coder</code>, <code class="ic">pa-py</code>, <code class="ic">py-to-pa</code>, <code class="ic">cpp-to-pa</code>).</td></tr>
-                <tr><td class="font-mono">pac lsp</td><td>Language server over stdio with <code class="ic">simple</code>/<code class="ic">detailed</code> inlay hints, hover memory audit cards, and auto-reload.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="text-xs leading-relaxed text-ink-secondary">
-            <strong class="text-ink-primary">VS Code extension (<code class="ic">vscode-pa/</code>):</strong> registers <code class="ic">pa</code> and <code class="ic">paw</code> languages with TextMate grammars inheriting <code class="ic">source.python</code>, highlights Pa intrinsics/decorators/narrow types, and connects to <code class="ic">pac lsp</code>.
-          </p>
-        </section>
-
-        <!-- 11. AI SKILLS -->
-        <section id="skills" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">11</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">AI skills</h2>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">pa-coder</div>
-              <p class="text-ink-secondary leading-relaxed">New projects: Host-First skeleton, zero-annotation bodies with <code class="ic">-&gt; T</code>, RAII structs/vecs, selective <code class="ic">@parallel</code> for heavy loops (<code class="ic">PA_E042</code>), <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> isolation, JSON self-heal.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-[#5EEAD4] font-semibold">pa-py</div>
-              <p class="text-ink-secondary leading-relaxed">Python-First 4-tier ladder: prebuilt <a href="libpa.html" class="text-accent hover:underline"><code class="ic">libpa</code></a> wheels &rarr; <code class="ic">from pa_lang import pa</code> (<code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>) &rarr; <code class="ic">loop-template/</code> &rarr; <code class="ic">py-to-pa</code>.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">py-to-pa</div>
-              <p class="text-ink-secondary leading-relaxed">Port full Python modules using a three-colour feasibility gate (green compute / yellow invert control / red keep in Python) + differential verification.</p>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
-              <div class="font-mono text-ink-primary font-semibold">cpp-to-pa</div>
-              <p class="text-ink-secondary leading-relaxed">Modernise C++: map <code class="ic">std::vector</code>, <code class="ic">std::span</code>, structs, and <code class="ic">Node*</code> pools into Pa vecs, spans, and index arenas; verify byte-for-byte vs <code class="ic">g++ -O3</code>.</p>
-            </div>
-          </div>
-        </section>
-
-        <!-- 12. REPO & TESTING -->
-        <section id="layout" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">12</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Repository layout &amp; verification</h2>
-          </div>
-          <div class="bg-surface border hairline rounded-md overflow-hidden">
-            <pre class="p-4 font-mono text-[12px] leading-[1.65] overflow-x-auto text-ink-secondary"><code><span class="text-ink-primary">pa/</span>
-├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
-├── scripts/                  host-only trimmed LLVM toolchain builder &amp; wheel size guard (&lt; 100 MB)
-├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
-├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, libpa, architecture)
-├── examples/
-│   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
-│   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
-│   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill)
-└── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release</code></pre>
-          </div>
-        </section>
-
-        <!-- 13. DESIGN CHOICES & ROADMAP -->
-        <section id="roadmap" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">13</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Design choices &amp; roadmap</h2>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Design choices (by intent)</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li>Native LLVM targets for Linux x86-64, macOS (arm64 / x86-64), and Windows x64 with zero GC pauses.</li>
-                <li><strong class="text-ink-primary">Explicit boundary ownership:</strong> <code class="ic">.paw</code> returns text as RAII-managed <code class="ic">Vec[uint8]</code> (UTF-8 byte buffer) rather than raw <code class="ic">str</code>, and structured data crosses as flat SoA arrays instead of opaque structs.</li>
-                <li><strong class="text-ink-primary">Flat, cache-friendly layouts:</strong> helpers are monomorphic over container layouts (unify mixed stack/heap callers via <code class="ic">span[T]</code>), ragged 2-D lists lower to flat CSR <code class="ic">Vec[Vec[T]]</code>, and <code class="ic">@struct</code> stays flat POD.</li>
-                <li><strong class="text-ink-primary">Predictable compute:</strong> no <code class="ic">dict</code>/<code class="ic">set</code>/<code class="ic">tuple</code>, closures, generators, or <code class="ic">try/except</code> in <code class="ic">.pa</code> — keep dynamic Python logic in <code class="ic">.paw</code>.</li>
-              </ul>
-            </div>
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Roadmap &amp; Non-goals</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li>Prebuilt ecosystem packages (<a href="libpa.html" class="text-accent hover:underline"><code class="ic">libpa</code></a>) built on multi-file <code class="ic">.pa</code> module imports (<code class="ic">-I</code> / <code class="ic">PA_PATH</code> / <code class="ic">pa_lang.libs</code>).</li>
-                <li><em>(Low priority)</em> Nested <code class="ic">Vec</code> fields inside <code class="ic">@struct</code> with recursive RAII destructors (flat SoA arrays and CSR <code class="ic">Vec[Vec[T]]</code> are preferred).</li>
-                <li><strong class="text-ink-primary">Non-goal:</strong> static <code class="ic">libpython</code> single-file binaries (incompatible with Windows/macOS CPython distributions and third-party <code class="ic">.pyd</code>/<code class="ic">.so</code> C extensions; use <code class="ic">pac build --bundle --with-stdlib</code> instead).</li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="pt-4 flex flex-wrap items-center gap-3">
-            <a href="quickstart.html" class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors">
-              <span>Read Quickstart</span>
-              <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+      <section class="space-y-4">
+        <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Spec pages</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <a href="architecture-language.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-accent mb-1">Language Core</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">Pa language core: design principles, the two-zone .pa/.paw model, the clean Python subset and the static type system.</p>
             </a>
-            <a href="index.html" class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors">
-              <span>&larr; Back to Overview</span>
+            <a href="architecture-memory.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-accent mb-1">Memory, Runtime &amp; Parallelism</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.</p>
             </a>
-          </div>
-        </section>
+            <a href="architecture-paw.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-accent mb-1">The .paw Boundary</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p>
+            </a>
+            <a href="architecture-compiler.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-accent mb-1">Compiler, Diagnostics &amp; Tooling</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.</p>
+            </a>
+            <a href="architecture-project.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-accent mb-1">Skills, Repo &amp; Roadmap</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">Pa AI skills, repository layout and verification, design choices, roadmap and non-goals.</p>
+            </a>
+            <a href="diagnostics.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
+              <div class="font-mono text-xs text-[#5EEAD4] mb-1">Diagnostics Reference · PA_E*** / PA_W***</div>
+              <p class="text-xs leading-relaxed text-ink-secondary">Every compiler error and warning with its own anchor (<code class="ic">#PA_E050</code>), cause, fix strategy and a minimal bad/fix example.</p>
+            </a>
+        </div>
+      </section>
 
-      </main>
-    </div>
+      <section class="space-y-4">
+        <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Section index</h2>
+        <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
+          <table class="spec-table">
+            <thead><tr><th>Section</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td class="font-mono"><a href="architecture-language.html#principles" class="text-accent hover:underline">01 · Design Principles</a></td><td>Language Core</td></tr>
+                <tr><td class="font-mono"><a href="architecture-language.html#zones" class="text-accent hover:underline">02 · Two-Zone Model</a></td><td>Language Core</td></tr>
+                <tr><td class="font-mono"><a href="architecture-language.html#subset" class="text-accent hover:underline">03 · Clean Python Subset</a></td><td>Language Core</td></tr>
+                <tr><td class="font-mono"><a href="architecture-language.html#types" class="text-accent hover:underline">04 · Type System</a></td><td>Language Core</td></tr>
+                <tr><td class="font-mono"><a href="architecture-memory.html#memory" class="text-accent hover:underline">05 · Memory Model</a></td><td>Memory, Runtime &amp; Parallelism</td></tr>
+                <tr><td class="font-mono"><a href="architecture-memory.html#runtime" class="text-accent hover:underline">06 · Runtime &amp; Faults</a></td><td>Memory, Runtime &amp; Parallelism</td></tr>
+                <tr><td class="font-mono"><a href="architecture-paw.html#paw" class="text-accent hover:underline">07 · The .paw Boundary</a></td><td>The .paw Boundary</td></tr>
+                <tr><td class="font-mono"><a href="architecture-compiler.html#compiler" class="text-accent hover:underline">08 · Compiler Pipeline</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
+                <tr><td class="font-mono"><a href="architecture-compiler.html#diagnostics" class="text-accent hover:underline">09 · AI Diagnostics</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
+                <tr><td class="font-mono"><a href="architecture-compiler.html#tooling" class="text-accent hover:underline">10 · Tooling &amp; LSP</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
+                <tr><td class="font-mono"><a href="architecture-project.html#skills" class="text-accent hover:underline">11 · AI Skills</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
+                <tr><td class="font-mono"><a href="architecture-project.html#layout" class="text-accent hover:underline">12 · Repo &amp; Testing</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
+                <tr><td class="font-mono"><a href="architecture-project.html#roadmap" class="text-accent hover:underline">13 · Design Choices &amp; Roadmap</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="text-xs leading-relaxed text-ink-secondary">
+          AI agents: a plain-text index of every page is available at <a href="llms.txt" class="text-accent hover:underline">/llms.txt</a>, and a machine-readable catalogue of all diagnostic codes at <a href="diagnostics.json" class="text-accent hover:underline">/diagnostics.json</a>.
+        </p>
+      </section>
+
+      <div class="pt-2 flex flex-wrap items-center gap-3">
+        <a href="architecture-language.html" class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"><span>Start with Language Core</span></a>
+        <a href="quickstart.html" class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"><span>Quickstart</span></a>
+        <a href="index.html" class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"><span>&larr; Back to Overview</span></a>
+      </div>
+    </main>
   </div>
+
+  <script>
+    // Old single-page anchors (architecture.html#paw, #memory, ...) -> new sub-pages
+    (function () {
+      var map = {
+      "principles": "architecture-language.html",
+      "zones": "architecture-language.html",
+      "subset": "architecture-language.html",
+      "types": "architecture-language.html",
+      "memory": "architecture-memory.html",
+      "runtime": "architecture-memory.html",
+      "paw": "architecture-paw.html",
+      "compiler": "architecture-compiler.html",
+      "diagnostics": "architecture-compiler.html",
+      "tooling": "architecture-compiler.html",
+      "skills": "architecture-project.html",
+      "layout": "architecture-project.html",
+      "roadmap": "architecture-project.html"
+      };
+      var id = location.hash.replace('#', '');
+      if (id && map[id]) location.replace(map[id] + '#' + id);
+    })();
+  </script>
 
   <!-- FOOTER -->
   <footer class="bg-canvas border-t hairline">

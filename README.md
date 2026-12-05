@@ -21,6 +21,7 @@
   <a href="https://palang.dev/quickstart.html">Quickstart</a> ·
   <a href="https://palang.dev/libpa.html">libpa</a> ·
   <a href="https://palang.dev/architecture.html">Architecture</a> ·
+  <a href="https://palang.dev/diagnostics.html">Diagnostics</a> ·
   <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
@@ -142,11 +143,11 @@ pa/
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + cache)
 │   └── skills/                            # Bundled SKILL.md assets shipped inside the wheel
-├── scripts/                               # Host-only trimmed LLVM toolchain builder & wheel size guard (< 100 MB)
+├── scripts/                               # Trimmed LLVM toolchain builder, wheel size guard, diagnostics page generator
 ├── skills/                                # Source AI skills (pa-coder, pa-py, py-to-pa, cpp-to-pa)
 ├── vscode-pa/                             # VS Code extension (TextMate grammar, LSP client, grammar tests)
 ├── examples/                              # pipeline_demo, hashlib_pa (Python port), raytracer (C++ port)
-├── site/                                  # palang.dev static site (index, quickstart, libpa, architecture)
+├── site/                                  # palang.dev static site (index, quickstart, libpa, split architecture-*.html, generated diagnostics.html/json)
 └── tests/                                 # Pytest suites (front-end, codegen, parallel, hardening, LSP, doctor, skill)
 ```
 

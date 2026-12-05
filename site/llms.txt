@@ -14,7 +14,14 @@
 - [Overview & Benchmarks](https://palang.dev/): Language positioning, differential-verified speedups over CPython 3.12 (up to 530x batch speedup, 1.7 MB standalone Peak RSS), VS Code LSP hover memory audit, and architecture overview.
 - [Quickstart](https://palang.dev/quickstart.html): 60-second AI workflow, standalone LLVM native builds (`pac run` / `pac build`), direct-import Python `.so`/`.pyd` extensions (`--shared`), and human review cheatsheet.
 - [libpa Packages](https://palang.dev/libpa.html): Pre-compiled LLVM native packages built with Pa—zero-compiler `pip install` wheels for Python 3.10–3.14+ and zero-dependency static `.pa` imports.
-- [Architecture Specification](https://palang.dev/architecture.html): Complete engineering spec covering the two-zone `.pa`/`.paw` model, clean Python subset, bidirectional type inference, RAII memory layout, runtime faults, LLVM codegen, and CLI tooling.
+- [Architecture Specification (index)](https://palang.dev/architecture.html): Hub for the engineering spec, split into short independent pages.
+- [Architecture: Language Core](https://palang.dev/architecture-language.html): Design principles, two-zone `.pa`/`.paw` model, clean Python subset, bidirectional type system.
+- [Architecture: Memory, Runtime & Parallelism](https://palang.dev/architecture-memory.html): Stack/RAII heap/CSR memory model, dev vs prod runtime semantics, faults, race-free `@parallel` loops.
+- [Architecture: The .paw Boundary](https://palang.dev/architecture-paw.html): Typed Python bridge, zero-copy buffer views, boundary customs, security audit, runtime footprint.
+- [Architecture: Compiler, Diagnostics & Tooling](https://palang.dev/architecture-compiler.html): Pipeline and modules, AI JSON diagnostics, `pac` CLI, LSP and VS Code extension.
+- [Architecture: Skills, Repo & Roadmap](https://palang.dev/architecture-project.html): AI skills, repository layout, design choices, roadmap.
+- [Diagnostics Reference](https://palang.dev/diagnostics.html): Every `PA_E***` / `PA_W***` compiler code with its own anchor (e.g. `#PA_E050`), cause, fix and minimal bad/fixed example.
+- [Diagnostics (machine-readable JSON)](https://palang.dev/diagnostics.json): Same catalogue as structured data for agents (code, severity, category, cause, fix_strategy, anti_patterns, bad, fix).
 
 ## Core CLI Commands
 
