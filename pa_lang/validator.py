@@ -11,9 +11,15 @@ from .modules import is_pa_import_node, link_modules
 from .paw import find_paw, parse_paw
 from .types import ALLOWED_IMPORT_ROOTS, FORBIDDEN_CALLS, INTRINSICS, LIST_MUTATORS
 
-MAX_FUNC_LINES = 40
-MAX_COMPLEXITY = 8
-MAX_NESTING = 3
+WARN_FUNC_LINES = 50
+MAX_FUNC_LINES = 90
+WARN_COMPLEXITY = 10
+MAX_COMPLEXITY = 18
+WARN_NESTING = 3
+MAX_NESTING = 5
+WARN_POS_ARGS = 3
+MAX_POS_ARGS = 5
+READABILITY_WARNINGS = {"PA_W051", "PA_W060", "PA_W061", "PA_W062"}
 BAD_ANN_NAMES = {"Any", "Union", "Optional"}
 LOOPS = (ast.For, ast.While)
 SKIP_FIELDS = {"annotation", "returns", "decorator_list"}
@@ -43,14 +49,33 @@ def complexity(fn: ast.FunctionDef) -> int:
     return c
 
 
+def func_logical_lines(fn: ast.FunctionDef, source_lines: list[str]) -> int:
+    """Count non-blank, non-comment lines inside a function definition."""
+    if not source_lines:
+        return fn.end_lineno - fn.lineno + 1
+    lo = max(1, fn.lineno)
+    hi = min(len(source_lines), fn.end_lineno)
+    return sum(
+        1
+        for ln in source_lines[lo - 1 : hi]
+        if ln.strip() and not ln.lstrip().startswith("#")
+    )
+
+
 def max_nesting(stmts, depth: int = 0) -> tuple:
-    """Return (deepest level, node at that level)."""
+    """Return (deepest level, node at that level). Flat elif chains keep the same depth."""
     best = (depth, None)
     for s in stmts:
         if isinstance(s, (ast.If, ast.For, ast.While)):
-            inner = [s.body, getattr(s, "orelse", [])]
-            for blk in inner:
-                cand = max_nesting(blk, depth + 1)
+            cand = max_nesting(s.body, depth + 1)
+            if cand[0] > best[0]:
+                best = (cand[0], s if cand[1] is None else cand[1])
+            orelse = getattr(s, "orelse", [])
+            if orelse:
+                if isinstance(s, ast.If) and len(orelse) == 1 and isinstance(orelse[0], ast.If):
+                    cand = max_nesting(orelse, depth)
+                else:
+                    cand = max_nesting(orelse, depth + 1)
                 if cand[0] > best[0]:
                     best = (cand[0], s if cand[1] is None else cand[1])
             if depth + 1 > best[0]:
@@ -106,6 +131,16 @@ class Validator:
                 if root in ALLOWED_IMPORT_ROOTS:
                     continue
                 if isinstance(n, ast.Import) and find_paw(m, self.search_dirs):
+                    continue
+                if root == "math":
+                    self.sink.report(
+                        "PA_E001", n,
+                        "'math' import is unnecessary and forbidden in .pa: sin, cos, tan, sqrt, atan, atan2, exp, log, floor, ceil, pow are built-in globals",
+                        inferred_context={"module": m},
+                        causal_chain=["Pa provides libm math functions as built-in globals without imports"],
+                        strategy="Remove `import math` and call `sin(x)`, `cos(x)`, `sqrt(x)`, etc. directly.",
+                        patches=[{"line": n.lineno, "replacement": "# remove `import math`; call sin/cos/tan/sqrt/exp/log/floor directly"}],
+                    )
                     continue
                 self.sink.report("PA_E001", n, f"'{m}' import is forbidden in a .pa module (only pa, pa_lang, .pa and .paw modules)",
                                  inferred_context={"module": m},
@@ -173,10 +208,15 @@ class Validator:
             if name in ("dict", "set", "tuple"):
                 self.sink.report("PA_E031", n, f"{name}() is not an allowed Pa data type",
                                  inferred_context={"construct": name})
-            if name not in INTRINSICS and len(n.args) + len(n.keywords) > 2 and len(n.args) > 2 \
-                    and name in self.funcs:
-                self.sink.report("PA_E051", n, f"call to '{name}' passes {len(n.args)} positional arguments",
-                                 inferred_context={"callee": name})
+            if name not in INTRINSICS and name in self.funcs:
+                if len(n.args) > MAX_POS_ARGS:
+                    self.sink.report("PA_E051", n,
+                                     f"call to '{name}' passes {len(n.args)} positional arguments (hard cap {MAX_POS_ARGS})",
+                                     inferred_context={"callee": name, "positional_args": len(n.args)})
+                elif len(n.args) > WARN_POS_ARGS:
+                    self.sink.report("PA_W051", n,
+                                     f"call to '{name}' passes {len(n.args)} positional arguments (recommended <= {WARN_POS_ARGS}; hard cap {MAX_POS_ARGS})",
+                                     inferred_context={"callee": name, "positional_args": len(n.args)})
             if name in self.funcs:
                 self.check_mut_args(n, name)
 
@@ -587,17 +627,32 @@ class Validator:
                                            f"{ast.unparse(n.target)} = {ast.unparse(n.value)}" if n.value else "# removed"}])
 
     def check_size(self, fn) -> None:
-        lines = fn.end_lineno - fn.lineno + 1
+        lines = func_logical_lines(fn, self.sink.lines)
         if lines > MAX_FUNC_LINES:
-            self.sink.report("PA_E060", fn, f"function '{fn.name}' is {lines} lines (max {MAX_FUNC_LINES})",
+            self.sink.report("PA_E060", fn,
+                             f"function '{fn.name}' is {lines} logical lines (hard cap {MAX_FUNC_LINES})",
+                             inferred_context={"lines": lines})
+        elif lines > WARN_FUNC_LINES:
+            self.sink.report("PA_W060", fn,
+                             f"function '{fn.name}' is {lines} logical lines (recommended <= {WARN_FUNC_LINES}; hard cap {MAX_FUNC_LINES})",
                              inferred_context={"lines": lines})
         cx = complexity(fn)
         if cx > MAX_COMPLEXITY:
-            self.sink.report("PA_E061", fn, f"function '{fn.name}' has cyclomatic complexity {cx} (max {MAX_COMPLEXITY})",
+            self.sink.report("PA_E061", fn,
+                             f"function '{fn.name}' has cyclomatic complexity {cx} (hard cap {MAX_COMPLEXITY})",
+                             inferred_context={"complexity": cx})
+        elif cx > WARN_COMPLEXITY:
+            self.sink.report("PA_W061", fn,
+                             f"function '{fn.name}' has cyclomatic complexity {cx} (recommended <= {WARN_COMPLEXITY}; hard cap {MAX_COMPLEXITY})",
                              inferred_context={"complexity": cx})
         depth, node = max_nesting(fn.body)
         if depth > MAX_NESTING:
-            self.sink.report("PA_E062", node or fn, f"function '{fn.name}' nests {depth} levels (max {MAX_NESTING})",
+            self.sink.report("PA_E062", node or fn,
+                             f"function '{fn.name}' nests {depth} levels (hard cap {MAX_NESTING})",
+                             inferred_context={"depth": depth})
+        elif depth > WARN_NESTING:
+            self.sink.report("PA_W062", node or fn,
+                             f"function '{fn.name}' nests {depth} levels (recommended <= {WARN_NESTING}; hard cap {MAX_NESTING})",
                              inferred_context={"depth": depth})
 
     def check_closures(self, fn) -> None:
@@ -711,7 +766,7 @@ def default_search_dirs(filename: str) -> list:
 
 
 def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = None, search_dirs=None,
-                 mode: str = "dev", allow_unsafe: bool = False) -> list:
+                 mode: str = "dev", allow_unsafe: bool = False, strict: bool = False) -> list:
     """Run all front-end checks. kind: 'pa' (default) or 'paw' (inferred from *.paw).
 
     mode 'dev' additionally runs the deep static In -> Out lint of .paw bodies; 'prod' only checks signatures.
@@ -755,19 +810,28 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
                     continue
                 for n in walk_code(fn):
                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id.startswith("__pa_m"):
-                        if len(n.args) > 2 and n.func.id in lv.funcs:
-                            sink.report("PA_E051", n, f"call to imported function passes {len(n.args)} positional arguments",
-                                        inferred_context={"callee": n.func.id})
                         if n.func.id in lv.funcs:
+                            if len(n.args) > MAX_POS_ARGS:
+                                sink.report("PA_E051", n,
+                                            f"call to imported function passes {len(n.args)} positional arguments (hard cap {MAX_POS_ARGS})",
+                                            inferred_context={"callee": n.func.id, "positional_args": len(n.args)})
+                            elif len(n.args) > WARN_POS_ARGS:
+                                sink.report("PA_W051", n,
+                                            f"call to imported function passes {len(n.args)} positional arguments (recommended <= {WARN_POS_ARGS}; hard cap {MAX_POS_ARGS})",
+                                            inferred_context={"callee": n.func.id, "positional_args": len(n.args)})
                             lv.check_mut_args(n, n.func.id)
                 lv.check_boundary_calls_in_loops(fn)
         analyze(linked_tree, sink, source, filename, dirs, paw_paths=paw_paths)
         sink.items.extend(extra_diags)
+    if strict:
+        for d in sink.items:
+            if d.code in READABILITY_WARNINGS:
+                d.severity = "error"
     sink.items.sort(key=lambda d: (d.location["file"], d.location["line"], d.code))
     return sink.items
 
 
-def check_file(path: str, mode: str = "dev", include_dirs=None, allow_unsafe: bool = False) -> list:
+def check_file(path: str, mode: str = "dev", include_dirs=None, allow_unsafe: bool = False, strict: bool = False) -> list:
     with open(path, encoding="utf-8") as f:
         dirs = default_search_dirs(path) + list(include_dirs or [])
-        return check_source(f.read(), path, search_dirs=dirs, mode=mode, allow_unsafe=allow_unsafe)
+        return check_source(f.read(), path, search_dirs=dirs, mode=mode, allow_unsafe=allow_unsafe, strict=strict)

@@ -105,23 +105,62 @@ def test_mut_borrow_is_transitive():
     assert "PA_E050" in codes(src)
 
 
-def test_keyword_args_over_two():
-    src = "def g(a, b, c):\n    return a\ndef f():\n    return g(1, 2, 3)\n"
-    assert "PA_E051" in codes(src)
-    assert "PA_E051" not in codes(src.replace("g(1, 2, 3)", "g(a=1, b=2, c=3)"))
-    assert "PA_E051" not in codes("def g(a, b):\n    return a\ndef f():\n    return g(1, 2)\n")
+def test_keyword_args_two_tier():
+    # <= 3 positional args: clean
+    src3 = "def g(a, b, c):\n    return a\ndef f():\n    return g(1, 2, 3)\n"
+    assert codes(src3) == []
+    # 4-5 positional args: soft warning PA_W051 (promoted to error under --strict)
+    src4 = "def g(a, b, c, d):\n    return a\ndef f():\n    return g(1, 2, 3, 4)\n"
+    d4 = check_source(src4, "t.pa")
+    assert [x.code for x in d4] == ["PA_W051"] and d4[0].severity == "warning"
+    d4_strict = check_source(src4, "t.pa", strict=True)
+    assert [x.code for x in d4_strict] == ["PA_W051"] and d4_strict[0].severity == "error"
+    assert codes(src4.replace("g(1, 2, 3, 4)", "g(a=1, b=2, c=3, d=4)")) == []
+    # > 5 positional args: hard cap PA_E051
+    src6 = "def g(a, b, c, d, e, h):\n    return a\ndef f():\n    return g(1, 2, 3, 4, 5, 6)\n"
+    d6 = check_source(src6, "t.pa")
+    assert [x.code for x in d6] == ["PA_E051"] and d6[0].severity == "error"
 
 
-def test_readability_limits():
-    long_body = "\n".join(f"    x{i} = {i}" for i in range(42))
-    assert "PA_E060" in codes(f"def f():\n{long_body}\n    return 0\n")
-    branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(9))
-    assert "PA_E061" in codes(f"def f(a):\n{branches}\n    return 0\n")
-    deep = ("def f(a):\n    if a:\n        if a:\n            if a:\n                if a:\n"
-            "                    return 1\n    return 0\n")
-    assert "PA_E062" in codes(deep)
+def test_readability_limits_two_tier_and_elif_nesting():
+    # Logical line count: comments/blanks do not trigger PA_W060
+    commented = "def f():\n" + "\n".join("    # comment\n\n    x = 1" for _ in range(30)) + "\n    return 0\n"
+    assert "PA_W060" not in codes(commented) and "PA_E060" not in codes(commented)
+    # 51 logical lines -> soft warning PA_W060; 91 logical lines -> hard cap PA_E060
+    warn_body = "\n".join(f"    x{i} = {i}" for i in range(52))
+    d_w60 = check_source(f"def f():\n{warn_body}\n    return 0\n", "t.pa")
+    assert any(d.code == "PA_W060" and d.severity == "warning" for d in d_w60)
+    hard_body = "\n".join(f"    x{i} = {i}" for i in range(92))
+    d_e60 = check_source(f"def f():\n{hard_body}\n    return 0\n", "t.pa")
+    assert any(d.code == "PA_E060" and d.severity == "error" for d in d_e60)
+    # Cyclomatic complexity: >10 warning, >18 hard error
+    w_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(11))
+    assert any(d.code == "PA_W061" and d.severity == "warning" for d in check_source(f"def f(a):\n{w_branches}\n    return 0\n", "t.pa"))
+    e_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(19))
+    assert any(d.code == "PA_E061" and d.severity == "error" for d in check_source(f"def f(a):\n{e_branches}\n    return 0\n", "t.pa"))
+    # Flat elif chain stays at depth 1 (regression test for AST orelse bug)
+    flat_elif = (
+        "def f(a):\n    if a == 0:\n        return 0\n    elif a == 1:\n        return 1\n"
+        "    elif a == 2:\n        return 2\n    elif a == 3:\n        return 3\n"
+        "    elif a == 4:\n        return 4\n    else:\n        return 5\n"
+    )
+    assert "PA_W062" not in codes(flat_elif) and "PA_E062" not in codes(flat_elif)
+    # True nesting: 4 levels -> PA_W062, 6 levels -> PA_E062
+    deep4 = "def f(a):\n    if a:\n        if a:\n            if a:\n                if a:\n                    return 1\n    return 0\n"
+    assert any(d.code == "PA_W062" and d.severity == "warning" for d in check_source(deep4, "t.pa"))
+    deep6 = (
+        "def f(a):\n    if a:\n        if a:\n            if a:\n                if a:\n"
+        "                    if a:\n                        if a:\n                            return 1\n    return 0\n"
+    )
+    assert any(d.code == "PA_E062" and d.severity == "error" for d in check_source(deep6, "t.pa"))
     ok3 = "def f(a):\n    if a:\n        if a:\n            if a:\n                return 1\n    return 0\n"
-    assert "PA_E062" not in codes(ok3)
+    assert "PA_W062" not in codes(ok3) and "PA_E062" not in codes(ok3)
+
+
+def test_import_math_gives_builtin_hint():
+    d = check_source("import math\n\ndef f(x) -> float:\n    return sin(x)\n", "t.pa")
+    assert len(d) == 1 and d[0].code == "PA_E001"
+    assert "built-in globals" in d[0].summary
 
 
 def test_subscript_tuple_index_not_flagged():

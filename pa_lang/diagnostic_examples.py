@@ -11,8 +11,10 @@ from __future__ import annotations
 
 _PAW_TOOL = "def double(x: f64) -> f64:\n    return x * 2.0\n\n\ndef double_all(xs: span[f64]) -> Vec[f64]:\n    return [v * 2.0 for v in xs]\n"
 
-_LONG_BODY = "def f(x) -> int:\n" + "    x = x + 1\n" * 41 + "    return x\n"
-_BRANCHY = "def f(x) -> int:\n" + "".join(f"    if x == {i}:\n        x = x + 1\n" for i in range(9)) + "    return x\n"
+_WARN_LONG_BODY = "def f(x) -> int:\n" + "    x = x + 1\n" * 51 + "    return x\n"
+_LONG_BODY = "def f(x) -> int:\n" + "    x = x + 1\n" * 91 + "    return x\n"
+_WARN_BRANCHY = "def f(x) -> int:\n" + "".join(f"    if x == {i}:\n        x = x + 1\n" for i in range(11)) + "    return x\n"
+_BRANCHY = "def f(x) -> int:\n" + "".join(f"    if x == {i}:\n        x = x + 1\n" for i in range(19)) + "    return x\n"
 
 EXAMPLES: dict[str, dict] = {
     "PA_E000": dict(
@@ -92,26 +94,26 @@ EXAMPLES: dict[str, dict] = {
         fix="def fill(xs):\n    xs[0] = 1\n\n\ndef main() -> int:\n    v = [0] * 4\n    fill(mut(v))\n    return v[0]\n",
     ),
     "PA_E051": dict(
-        cause="A call passes more than two positional arguments; Pa requires keyword arguments for readability.",
-        bad="def mix(a, b, c) -> int:\n    return a + b + c\n\n\ndef main() -> int:\n    return mix(1, 2, 3)\n",
-        fix="def mix(a, b, c) -> int:\n    return a + b + c\n\n\ndef main() -> int:\n    return mix(a=1, b=2, c=3)\n",
+        cause="A call passes more than 5 positional arguments (hard cap; > 3 emits soft warning `PA_W051`). Use keyword arguments for long parameter lists.",
+        bad="def mix(a, b, c, d, e, f) -> int:\n    return a + b + c + d + e + f\n\n\ndef main() -> int:\n    return mix(1, 2, 3, 4, 5, 6)\n",
+        fix="def mix(a, b, c, d, e, f) -> int:\n    return a + b + c + d + e + f\n\n\ndef main() -> int:\n    return mix(a=1, b=2, c=3, d=4, e=5, f=6)\n",
     ),
     "PA_E060": dict(
-        cause="A function is longer than 40 lines.",
+        cause="A function exceeds the hard cap of 90 logical (non-blank, non-comment) lines (> 50 emits soft warning `PA_W060`).",
         bad=_LONG_BODY,
-        shown_bad="def f(x) -> int:\n    x = x + 1\n    # ... 41 statements in total: the function is longer than 40 lines\n    return x\n",
-        fix="def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(4):\n        x = step(x)\n    return x\n",
+        shown_bad="def f(x) -> int:\n    x = x + 1\n    # ... 91 statements in total: exceeds the 90-line hard cap\n    return x\n",
+        fix="def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(9):\n        x = step(x)\n    return x\n",
     ),
     "PA_E061": dict(
-        cause="A function's cyclomatic complexity is above 8 (too many branches and loops).",
+        cause="A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`).",
         bad=_BRANCHY,
-        shown_bad="def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 9 independent `if` branches in total\n    return x\n",
-        fix="def f(x) -> int:\n    if x < 0 or x > 8:\n        return x\n    return x + 1  # table / arithmetic instead of a branch ladder\n",
+        shown_bad="def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 19 independent `if` branches in total (complexity > 18)\n    return x\n",
+        fix="def f(x) -> int:\n    if x < 0 or x > 18:\n        return x\n    return x + 1  # table / arithmetic instead of a branch ladder\n",
     ),
     "PA_E062": dict(
-        cause="Control flow nests more than 3 levels deep.",
-        bad="def f(x) -> int:\n    if x > 0:\n        if x > 1:\n            if x > 2:\n                if x > 3:\n                    return 1\n    return 0\n",
-        fix="def f(x) -> int:\n    if x <= 3:\n        return 0  # early return flattens the nesting\n    return 1\n",
+        cause="Control flow nests more than 5 levels deep (hard cap; > 3 emits soft warning `PA_W062`). Flat `elif` chains stay at the same depth.",
+        bad="def f(x) -> int:\n    if x > 0:\n        if x > 1:\n            if x > 2:\n                if x > 3:\n                    if x > 4:\n                        if x > 5:\n                            return 1\n    return 0\n",
+        fix="def f(x) -> int:\n    if x <= 5:\n        return 0  # early return flattens the nesting\n    return 1\n",
     ),
     "PA_E070": dict(
         cause="A raw `ptr[T]` is aliased with a bare assignment, which would double-free (only reachable with `--allow-unsafe`).",
@@ -214,6 +216,28 @@ EXAMPLES: dict[str, dict] = {
         bad="import subprocess\n\n\ndef f(x: f64) -> f64:\n    return x\n",
         fix="def f(x: f64) -> f64:\n    return x  # keep .paw modules free of subprocess/ctypes\n",
     ),
+    "PA_W051": dict(
+        cause="A call passes 4–5 positional arguments (soft readability warning; > 5 becomes hard error `PA_E051`, and `--strict` promotes this warning to an error).",
+        bad="def mix(a, b, c, d) -> int:\n    return a + b + c + d\n\n\ndef main() -> int:\n    return mix(1, 2, 3, 4)\n",
+        fix="def mix(a, b, c, d) -> int:\n    return a + b + c + d\n\n\ndef main() -> int:\n    return mix(a=1, b=2, c=3, d=4)\n",
+    ),
+    "PA_W060": dict(
+        cause="A function has 51–90 logical lines (soft readability warning; > 90 becomes hard error `PA_E060`, and `--strict` promotes this warning to an error).",
+        bad=_WARN_LONG_BODY,
+        shown_bad="def f(x) -> int:\n    x = x + 1\n    # ... 51 statements in total: soft warning above 50 logical lines\n    return x\n",
+        fix="def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(5):\n        x = step(x)\n    return x\n",
+    ),
+    "PA_W061": dict(
+        cause="A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error).",
+        bad=_WARN_BRANCHY,
+        shown_bad="def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 11 independent `if` branches in total (complexity > 10)\n    return x\n",
+        fix="def f(x) -> int:\n    if x < 0 or x > 10:\n        return x\n    return x + 1\n",
+    ),
+    "PA_W062": dict(
+        cause="Control flow nests 4–5 levels deep (soft readability warning; > 5 becomes hard error `PA_E062`, and `--strict` promotes this warning to an error).",
+        bad="def f(x) -> int:\n    if x > 0:\n        if x > 1:\n            if x > 2:\n                if x > 3:\n                    return 1\n    return 0\n",
+        fix="def f(x) -> int:\n    if x <= 3:\n        return 0\n    return 1\n",
+    ),
 }
 
 
@@ -233,10 +257,10 @@ TITLES: dict[str, str] = {
     "PA_E041": "span invalidated by Vec mutation",
     "PA_E042": "Data race in a parallel loop",
     "PA_E050": "Missing mut() at the call site",
-    "PA_E051": "More than 2 positional arguments",
-    "PA_E060": "Function longer than 40 lines",
-    "PA_E061": "Cyclomatic complexity above 8",
-    "PA_E062": "Nesting deeper than 3 levels",
+    "PA_E051": "More than 5 positional arguments (hard cap)",
+    "PA_E060": "Function longer than 90 logical lines (hard cap)",
+    "PA_E061": "Cyclomatic complexity above 18 (hard cap)",
+    "PA_E062": "Nesting deeper than 5 levels (hard cap)",
     "PA_E070": "Raw pointer aliasing",
     "PA_E071": "Implicit heap copy (slice / concat / extend)",
     "PA_E072": "String temporary in an expression",
@@ -255,4 +279,8 @@ TITLES: dict[str, str] = {
     "PA_E091": "Unsafe dynamic call in .paw",
     "PA_W001": "Large by-value copy",
     "PA_W002": "Privileged capability in .paw",
+    "PA_W051": "More than 3 positional arguments (soft warning)",
+    "PA_W060": "Function longer than 50 logical lines (soft warning)",
+    "PA_W061": "Cyclomatic complexity above 10 (soft warning)",
+    "PA_W062": "Nesting deeper than 3 levels (soft warning)",
 }
