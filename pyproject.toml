@@ -45,10 +45,11 @@ classifiers = [
     "Topic :: Software Development :: Compilers",
     "Topic :: Software Development :: Code Generators",
 ]
-dependencies = ["llvmlite>=0.50", "pygls>=2.1"]
+dependencies = ["pygls>=2.1"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "llvmlite>=0.50"]
+llvmlite = ["llvmlite>=0.50"]
 web = ["fastapi", "httpx", "uvicorn"]
 release = ["build", "twine"]
 
@@ -65,13 +66,14 @@ Changelog = "https://github.com/palang-dev/pa/blob/main/CHANGELOG.md"
 pac = "pa_lang.cli:main"
 
 [tool.setuptools]
-packages = ["pa_lang", "pa_lang.pa"]
+packages = ["pa_lang", "pa_lang.pa", "pa_lang._ir"]
 
 [tool.setuptools.dynamic]
 version = { attr = "pa_lang.__version__" }
 
 [tool.setuptools.package-data]
 pa_lang = ["*.c", "skills/*/SKILL.md"]
+"pa_lang._ir" = ["LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

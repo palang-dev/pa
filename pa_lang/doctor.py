@@ -391,8 +391,9 @@ def check_binary(path: str, env=None) -> Report:
 
 
 def check_environment() -> Report:
-    """Build-machine health: C compiler, llvmlite, Python headers, and shared Python library."""
+    """Build-machine health: bundled/system LLVM+C toolchain, Python headers, and shared Python library."""
     from .build import BuildError, find_c_compiler, python_link_info
+    from .toolchain import find_bundled_toolchain, find_system_clang
 
     rep = Report()
     v = python_version()
@@ -404,17 +405,37 @@ def check_environment() -> Report:
             if fix:
                 rep.fixes.append(fix)
 
-    try:
-        kind, cc = find_c_compiler()
-        item(True, f"{kind} ({cc})")
-    except BuildError as e:
-        item(False, "C compiler", str(e))
+    tc = find_bundled_toolchain()
+    if tc is not None:
+        ver_str = tc.manifest.get("llvm_version", "trimmed")
+        target_str = tc.manifest.get("target", "native")
+        mb = tc.total_size_bytes() / (1024 * 1024)
+        extras = [
+            f"lld={'yes' if tc.has_lld else 'no'}",
+            f"sysroot={'yes' if tc.sysroot_dir else 'no'}",
+            f"precompiled_core={'yes' if tc.precompiled_core('prod') else 'no'}",
+        ]
+        item(True, f"bundled LLVM/Clang {ver_str} ({target_str}, {mb:.1f} MB, {', '.join(extras)}) at {tc.root}")
+    else:
+        try:
+            kind, cc = find_c_compiler()
+            item(True, f"{kind} ({cc})")
+        except BuildError as e:
+            item(False, "C compiler", str(e))
 
-    try:
-        import llvmlite
-        item(True, f"llvmlite {llvmlite.__version__}")
-    except ImportError:
-        item(False, "llvmlite", "pip install llvmlite")
+        llvm_ok = False
+        try:
+            import llvmlite
+            item(True, f"llvmlite {llvmlite.__version__}")
+            llvm_ok = True
+        except ImportError:
+            sys_clang = find_system_clang()
+            if sys_clang:
+                item(True, f"clang LLVM backend ({sys_clang})")
+                llvm_ok = True
+        if not llvm_ok:
+            item(False, "LLVM backend (bundled toolchain, clang, or llvmlite)",
+                 "install a platform wheel of `pa-compiler`, install `clang`, or `pip install llvmlite`")
 
     pyinfo = python_link_info()
     inc = pyinfo["include"] or ""

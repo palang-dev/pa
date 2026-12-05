@@ -1,4 +1,4 @@
-"""llvmlite IR generation for Pa.
+"""LLVM IR generation for Pa (pure-Python IR builder, no llvmlite binary required).
 
 Memory model: scalars are SSA values; FixedList / Vec / StackVec / @struct live in memory and are
 handled by address. StackVec and Vec share the {T*, len, cap} header (StackVec's pointer targets an
@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from typing import Optional
 
-from llvmlite import ir
+from . import _ir as ir
 
 from .infer import FuncInferer, ModuleInfo, const_value, analyze
 from .paw import ELEM_CODES, PawFunc

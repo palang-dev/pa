@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""Build a trimmed, host-target-only LLVM/Clang/LLD multicall toolchain for pa-compiler wheels.
+
+Produces a self-contained directory ready to be bundled into `pa_lang/_toolchain/` inside a
+platform-tagged wheel (`py3-none-<platform>.whl`) well under PyPI's 100 MB limit:
+  - Single stripped LLVM multicall binary (`bin/llvm[.exe]`) hosting both `clang` and `lld`
+  - Zero-duplication shims (`bin/clang`, `bin/ld.lld` / `ld64.lld` / `lld-link`)
+  - Pruned clang builtin headers (`lib/clang/<major>/include/`)
+  - Precompiled `lib/runtime_core_{dev,prod}.o`
+  - Optional minimal OS CRT/sysroot (`--bundle-sysroot`) for bare machines without gcc/MSVC
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+DEFAULT_LLVM_VERSION = "19.1.7"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Prune non-host / gigantic SIMD & GPU intrinsic headers from lib/clang/<ver>/include
+_PRUNE_CLANG_HEADER_PREFIXES = (
+    "altivec", "amx", "arm", "avx512", "avx10", "cet", "cldemote", "clflush", "clwb", "clzero",
+    "cmpccxadd", "crc32", "enqcmd", "f16c", "fma", "gfni", "hexagon", "hlsl", "hreset", "htm",
+    "invpcid", "keylocker", "larch", "lasx", "lsx", "lwp", "lzcnt", "mm3dnow", "movdir", "msa",
+    "mwaitx", "opencl", "pconfig", "pku", "popcnt", "ppc", "prfch", "ptwrite", "raoint", "rdpru",
+    "rdseed", "riscv", "rtm", "s390", "serialize", "sgx", "sha", "shstk", "sifive", "sm3", "sm4",
+    "tbm", "tsxldtrk", "uintr", "usermsr", "vaes", "vecintrin", "velintrin", "vpclmul", "waitpkg",
+    "wasm", "wbnoinvd", "x86gprintrin", "xop", "xsave", "xtest",
+)
+_PRUNE_CLANG_SUBDIRS = ("cuda_wrappers", "openmp_wrappers", "ppc_wrappers", "zos_wrappers", "llvm_libc_wrappers", "hlsl")
+
+# Windows C trampoline source (~12 KB static binary) that dispatches to `<dir>\llvm.exe <subcmd> ...`
+_WIN_TRAMPOLINE_C = r'''
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+
+static void append_quoted(wchar_t **p, wchar_t *end, const wchar_t *arg) {
+    int need_q = (*arg == 0);
+    for (const wchar_t *s = arg; *s; s++) {
+        if (*s == L' ' || *s == L'\t' || *s == L'"') { need_q = 1; break; }
+    }
+    if (need_q && *p < end) *(*p)++ = L'"';
+    int bs = 0;
+    for (const wchar_t *s = arg; *s; s++) {
+        if (*s == L'\\') { bs++; continue; }
+        if (*s == L'"') {
+            for (int k = 0; k < bs * 2 + 1 && *p < end; k++) *(*p)++ = L'\\';
+            bs = 0;
+            if (*p < end) *(*p)++ = L'"';
+        } else {
+            for (int k = 0; k < bs && *p < end; k++) *(*p)++ = L'\\';
+            bs = 0;
+            if (*p < end) *(*p)++ = *s;
+        }
+    }
+    for (int k = 0; k < (need_q ? bs * 2 : bs) && *p < end; k++) *(*p)++ = L'\\';
+    if (need_q && *p < end) *(*p)++ = L'"';
+}
+
+int wmain(int argc, wchar_t **argv) {
+    wchar_t self[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return 127;
+    wchar_t *slash = wcsrchr(self, L'\\');
+    if (!slash) return 127;
+    wcscpy(slash + 1, L"llvm.exe");
+
+    static wchar_t cmd[32768];
+    wchar_t *p = cmd, *end = cmd + 32760;
+    append_quoted(&p, end, self);
+    if (p < end) *p++ = L' ';
+    append_quoted(&p, end, L"" PA_SUBCMD);
+    for (int i = 1; i < argc; i++) {
+        if (p < end) *p++ = L' ';
+        append_quoted(&p, end, argv[i]);
+    }
+    *p = 0;
+
+    STARTUPINFOW si = { sizeof(si) };
+    PROCESS_INFORMATION pi = { 0 };
+    if (!CreateProcessW(self, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 127;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+}
+'''
+
+
+def host_llvm_target() -> tuple[str, str]:
+    arch = platform.machine().lower()
+    if arch in ("x86_64", "amd64", "x64"):
+        target = "X86"
+        triple = {
+            "linux": "x86_64-unknown-linux-gnu",
+            "darwin": "x86_64-apple-darwin",
+            "win32": "x86_64-w64-windows-gnu",
+        }.get(sys.platform, "x86_64-unknown-linux-gnu")
+        return target, triple
+    if arch in ("arm64", "aarch64"):
+        target = "AArch64"
+        triple = {
+            "linux": "aarch64-unknown-linux-gnu",
+            "darwin": "arm64-apple-darwin",
+            "win32": "aarch64-w64-windows-gnu",
+        }.get(sys.platform, "aarch64-unknown-linux-gnu")
+        return target, triple
+    raise SystemExit(f"Unsupported host architecture for trimmed LLVM build: {arch}")
+
+
+def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+def download_llvm_source(version: str, cache_dir: Path) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    src_dir = cache_dir / f"llvm-project-{version}.src"
+    if (src_dir / "llvm" / "CMakeLists.txt").is_file():
+        return src_dir
+    tarball = cache_dir / f"llvm-project-{version}.src.tar.xz"
+    url = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/llvm-project-{version}.src.tar.xz"
+    if not tarball.is_file():
+        print(f"Downloading {url} ...", flush=True)
+        urllib.request.urlretrieve(url, tarball)
+    print(f"Extracting {tarball.name} (llvm, clang, lld, cmake, third-party only) ...", flush=True)
+    wanted = (
+        f"llvm-project-{version}.src/llvm/",
+        f"llvm-project-{version}.src/clang/",
+        f"llvm-project-{version}.src/lld/",
+        f"llvm-project-{version}.src/cmake/",
+        f"llvm-project-{version}.src/third-party/",
+    )
+    with tarfile.open(tarball, "r:xz") as tf:
+        members = [m for m in tf.getmembers() if m.name.startswith(wanted)]
+        tf.extractall(cache_dir, members=members)
+    return src_dir
+
+
+def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) -> Path:
+    build_dir.mkdir(parents=True, exist_ok=True)
+    cmake = shutil.which("cmake")
+    if not cmake:
+        raise SystemExit("cmake not found on PATH")
+    ninja = shutil.which("ninja")
+
+    cfg = [
+        cmake,
+        "-S", str(src_dir / "llvm"),
+        "-B", str(build_dir),
+        *(["-G", "Ninja"] if ninja else []),
+        "-DCMAKE_BUILD_TYPE=MinSizeRel",
+        f"-DLLVM_TARGETS_TO_BUILD={target}",
+        "-DLLVM_ENABLE_PROJECTS=clang;lld",
+        "-DLLVM_TOOL_LLVM_DRIVER_BUILD=ON",
+        "-DBUILD_SHARED_LIBS=OFF",
+        "-DLLVM_LINK_LLVM_DYLIB=OFF",
+        "-DLLVM_BUILD_LLVM_DYLIB=OFF",
+        "-DLLVM_ENABLE_ASSERTIONS=OFF",
+        "-DLLVM_ENABLE_ZLIB=OFF",
+        "-DLLVM_ENABLE_ZSTD=OFF",
+        "-DLLVM_ENABLE_LIBXML2=OFF",
+        "-DLLVM_ENABLE_TERMINFO=OFF",
+        "-DLLVM_ENABLE_LIBEDIT=OFF",
+        "-DLLVM_ENABLE_LIBPFM=OFF",
+        "-DLLVM_ENABLE_PLUGINS=OFF",
+        "-DLLVM_ENABLE_BINDINGS=OFF",
+        "-DLLVM_ENABLE_OCAMLDOC=OFF",
+        "-DLLVM_ENABLE_BACKTRACES=OFF",
+        "-DLLVM_INCLUDE_TESTS=OFF",
+        "-DLLVM_INCLUDE_EXAMPLES=OFF",
+        "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+        "-DLLVM_INCLUDE_DOCS=OFF",
+        "-DLLVM_INCLUDE_UTILS=OFF",
+        "-DLLVM_BUILD_TOOLS=OFF",
+        "-DLLVM_BUILD_UTILS=OFF",
+        "-DCLANG_ENABLE_ARCMT=OFF",
+        "-DCLANG_ENABLE_STATIC_ANALYZER=OFF",
+        "-DCLANG_ENABLE_OBJC_REWRITER=OFF",
+        "-DCLANG_INCLUDE_TESTS=OFF",
+        "-DCLANG_INCLUDE_DOCS=OFF",
+        "-DLLD_BUILD_TOOLS=OFF",
+    ]
+    if sys.platform == "linux":
+        cfg += [
+            "-DLLVM_STATIC_LINK_CXX_STDLIB=ON",
+            "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections",
+            "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections",
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--gc-sections -s",
+        ]
+        if shutil.which("lld"):
+            cfg.append("-DLLVM_USE_LINKER=lld")
+    elif sys.platform == "darwin":
+        cfg += [
+            "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections",
+            "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections",
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-dead_strip",
+        ]
+    elif sys.platform == "win32":
+        cfg += [
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+            "-DCMAKE_C_FLAGS=/Gy",
+            "-DCMAKE_CXX_FLAGS=/Gy",
+            "-DCMAKE_EXE_LINKER_FLAGS=/OPT:REF /OPT:ICF",
+        ]
+
+    run(cfg)
+    run([cmake, "--build", str(build_dir), "--target", "llvm", "clang-resource-headers", f"-j{jobs}"])
+    exe = build_dir / "bin" / ("llvm.exe" if sys.platform == "win32" else "llvm")
+    if not exe.is_file():
+        # Multi-config generators (e.g. Visual Studio) place binaries under bin/MinSizeRel/
+        exe = build_dir / "bin" / "MinSizeRel" / ("llvm.exe" if sys.platform == "win32" else "llvm")
+    if not exe.is_file():
+        raise SystemExit(f"Expected multicall binary not found under {build_dir / 'bin'}")
+    return exe
+
+
+def strip_binary(path: Path) -> None:
+    if sys.platform == "linux" and shutil.which("strip"):
+        run(["strip", "--strip-all", str(path)])
+    elif sys.platform == "darwin" and shutil.which("strip"):
+        run(["strip", "-x", str(path)])
+    elif sys.platform == "win32" and shutil.which("llvm-strip"):
+        run(["llvm-strip", "--strip-all", str(path)])
+
+
+def install_shims(bin_dir: Path) -> None:
+    if sys.platform == "win32":
+        cl = shutil.which("cl")
+        gcc = shutil.which("gcc")
+        clang = shutil.which("clang")
+        with tempfile.TemporaryDirectory(prefix="pa_shim_") as tmp:
+            src = Path(tmp) / "shim.c"
+            src.write_text(_WIN_TRAMPOLINE_C, encoding="utf-8")
+            for subcmd, out_name in (("clang", "clang.exe"), ("ld.lld", "ld.lld.exe"), ("lld-link", "lld-link.exe")):
+                out_exe = bin_dir / out_name
+                if cl:
+                    run([cl, "/nologo", "/O2", "/MT", f'/DPA_SUBCMD="{subcmd}"', str(src), f"/Fe:{out_exe}", "/link", "/OPT:REF", "/OPT:ICF"], cwd=Path(tmp))
+                elif clang or gcc:
+                    cc = clang or gcc
+                    run([cc, "-Os", "-municode", f'-DPA_SUBCMD="{subcmd}"', str(src), "-o", str(out_exe), "-s"])
+                else:
+                    raise SystemExit("Need cl, clang, or gcc to compile 12KB Windows multicall shims")
+    else:
+        lld_name = "ld64.lld" if sys.platform == "darwin" else "ld.lld"
+        for name in ("clang", lld_name, "ld.lld"):
+            shim = bin_dir / name
+            shim.write_text(f'#!/bin/sh\nexec "$(dirname "$0")/llvm" {name} "$@"\n', encoding="utf-8")
+            shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def copy_pruned_clang_headers(build_dir: Path, out_root: Path, llvm_version: str) -> None:
+    major = llvm_version.split(".")[0]
+    candidates = [
+        build_dir / "lib" / "clang" / major / "include",
+        build_dir / "lib" / "clang" / llvm_version / "include",
+    ]
+    src_inc = next((c for c in candidates if c.is_dir()), None)
+    if src_inc is None:
+        return
+    dst_inc = out_root / "lib" / "clang" / major / "include"
+    dst_inc.mkdir(parents=True, exist_ok=True)
+    for item in src_inc.iterdir():
+        lname = item.name.lower()
+        if item.is_dir():
+            if lname in _PRUNE_CLANG_SUBDIRS:
+                continue
+            shutil.copytree(item, dst_inc / item.name, dirs_exist_ok=True)
+        elif item.is_file():
+            if any(lname.startswith(p) for p in _PRUNE_CLANG_HEADER_PREFIXES):
+                continue
+            shutil.copy2(item, dst_inc / item.name)
+
+
+def bundle_linux_sysroot(out_root: Path) -> bool:
+    """Copy minimal glibc headers and CRT objects so bare Linux containers without libc6-dev can link."""
+    if not os.path.isfile("/usr/include/stdio.h"):
+        return False
+    sr_inc = out_root / "sysroot" / "include"
+    sr_lib = out_root / "sysroot" / "lib"
+    sr_inc.mkdir(parents=True, exist_ok=True)
+    sr_lib.mkdir(parents=True, exist_ok=True)
+
+    header_files = (
+        "stdio.h", "stdlib.h", "stdint.h", "string.h", "strings.h", "math.h", "setjmp.h", "limits.h",
+        "errno.h", "ctype.h", "time.h", "unistd.h", "fcntl.h", "inttypes.h", "signal.h", "pthread.h",
+        "sched.h", "features.h", "features-time64.h", "stdc-predef.h", "endian.h", "alloca.h",
+        "wchar.h", "wctype.h", "locale.h", "float.h", "assert.h", "dlfcn.h", "dirent.h",
+    )
+    arch_inc = f"/usr/include/{platform.machine()}-linux-gnu"
+    for base in ("/usr/include", arch_inc):
+        if not os.path.isdir(base):
+            continue
+        for hf in header_files:
+            p = Path(base) / hf
+            if p.is_file():
+                shutil.copy2(p, sr_inc / hf)
+        for sub in ("bits", "gnu", "sys", "asm", "asm-generic"):
+            sp = Path(base) / sub
+            if sp.is_dir():
+                shutil.copytree(sp, sr_inc / sub, dirs_exist_ok=True)
+    linux_limits = Path("/usr/include/linux/limits.h")
+    if linux_limits.is_file():
+        (sr_inc / "linux").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(linux_limits, sr_inc / "linux" / "limits.h")
+
+    lib_search = [
+        Path(f"/usr/lib/{platform.machine()}-linux-gnu"),
+        Path("/usr/lib64"),
+        Path("/usr/lib"),
+    ]
+    # Locate GCC crtbegin/crtend/libgcc
+    gcc = shutil.which("gcc")
+    if gcc:
+        r = subprocess.run([gcc, "-print-file-name=crtbeginS.o"], capture_output=True, text=True)
+        if r.returncode == 0 and os.path.isfile(r.stdout.strip()):
+            lib_search.append(Path(r.stdout.strip()).parent)
+
+    want_libs = (
+        "crt1.o", "Scrt1.o", "crti.o", "crtn.o", "crtbegin.o", "crtend.o", "crtbeginS.o", "crtendS.o",
+        "crtbeginT.o", "libc_nonshared.a", "libgcc.a", "libgcc_eh.a",
+    )
+    for d in lib_search:
+        if not d.is_dir():
+            continue
+        for name in want_libs:
+            p = d / name
+            if p.is_file() and not (sr_lib / name).exists():
+                shutil.copy2(p, sr_lib / name)
+    return any(sr_lib.iterdir())
+
+
+def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
+    """Extract a minimal MinGW-w64 UCRT sysroot (C headers + CRT/import libs; prunes DirectX/COM)."""
+    if not mingw_dir.is_dir():
+        return False
+    sr_inc = out_root / "sysroot" / "include"
+    sr_lib = out_root / "sysroot" / "lib"
+    sr_inc.mkdir(parents=True, exist_ok=True)
+    sr_lib.mkdir(parents=True, exist_ok=True)
+
+    src_inc = mingw_dir / "x86_64-w64-mingw32" / "include"
+    if not src_inc.is_dir():
+        src_inc = mingw_dir / "include"
+    src_lib = mingw_dir / "x86_64-w64-mingw32" / "lib"
+    if not src_lib.is_dir():
+        src_lib = mingw_dir / "lib"
+
+    prune_inc_prefixes = (
+        "d2d", "d3d", "ddraw", "dinput", "dmusic", "dplay", "dsound", "dx", "gdiplus", "gl", "mf",
+        "mshtml", "msxml", "netfw", "odbc", "ole", "sapi", "shlobj", "sql", "uiautomation", "wbem",
+        "wia", "winhttp", "wininet", "winsock", "ws2", "xaml",
+    )
+    if src_inc.is_dir():
+        for item in src_inc.iterdir():
+            lname = item.name.lower()
+            if item.is_file() and not any(lname.startswith(p) for p in prune_inc_prefixes):
+                shutil.copy2(item, sr_inc / item.name)
+            elif item.is_dir() and lname in ("sys", "sec_api", "sdks", "psdk_inc", "crt"):
+                shutil.copytree(item, sr_inc / item.name, dirs_exist_ok=True)
+
+    want_libs = (
+        "crt2.o", "dllcrt2.o", "crtbegin.o", "crtend.o",
+        "libmingw32.a", "libmingwex.a", "libucrt.a", "libucrtbase.a", "libmsvcrt.a", "libmoldname.a",
+        "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a", "libm.a",
+        "libwinpthread.a", "libgcc.a", "libgcc_eh.a",
+    )
+    search_libs = [src_lib]
+    for p in mingw_dir.rglob("libclang_rt.builtins*.a"):
+        search_libs.append(p.parent)
+        shutil.copy2(p, sr_lib / p.name)
+    for d in search_libs:
+        if not d.is_dir():
+            continue
+        for name in want_libs:
+            p = d / name
+            if p.is_file() and not (sr_lib / name).exists():
+                shutil.copy2(p, sr_lib / name)
+    return any(sr_lib.iterdir())
+
+
+def precompile_runtime_core(out_root: Path, triple: str, llvm_version: str) -> bool:
+    core_c = REPO_ROOT / "pa_lang" / "runtime_core.c"
+    if not core_c.is_file():
+        return False
+    major = llvm_version.split(".")[0]
+    clang = out_root / "bin" / ("clang.exe" if sys.platform == "win32" else "clang")
+    res_dir = out_root / "lib" / "clang" / major
+    obj_ext = ".obj" if sys.platform == "win32" else ".o"
+    pic = [] if sys.platform == "win32" else ["-fPIC"]
+    base_flags = [str(clang), "-O2", *pic]
+    if triple:
+        base_flags.append(f"--target={triple}")
+    if res_dir.is_dir():
+        base_flags.append(f"-resource-dir={res_dir}")
+    sr = out_root / "sysroot"
+    if sys.platform == "win32" and sr.is_dir():
+        base_flags += [f"--sysroot={sr}", "-isystem", str(sr / "include")]
+
+    for mode in ("dev", "prod"):
+        out_obj = out_root / "lib" / f"runtime_core_{mode}{obj_ext}"
+        cmd = [*base_flags, f"-DPA_MODE_PROD={1 if mode == 'prod' else 0}", "-c", str(core_c), "-o", str(out_obj)]
+        try:
+            run(cmd)
+        except subprocess.CalledProcessError:
+            return False
+    return True
+
+
+def measure_compressed_mb(root: Path) -> tuple[float, float]:
+    raw_bytes = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=True) as tmp:
+        with zipfile.ZipFile(tmp.name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            for p in sorted(root.rglob("*")):
+                if p.is_file() and not p.is_symlink():
+                    zf.write(p, p.relative_to(root))
+        comp_bytes = os.path.getsize(tmp.name)
+    return raw_bytes / (1024 * 1024), comp_bytes / (1024 * 1024)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Build trimmed native-only LLVM multicall toolchain for pa-compiler")
+    ap.add_argument("--llvm-version", default=DEFAULT_LLVM_VERSION)
+    ap.add_argument("--work-dir", default=str(REPO_ROOT / "build" / "llvm_work"))
+    ap.add_argument("--output-dir", required=True, help="Output directory for pa_lang/_toolchain contents")
+    ap.add_argument("--jobs", type=int, default=max(1, os.cpu_count() or 2))
+    ap.add_argument("--bundle-sysroot", action="store_true", help="Bundle minimal OS CRT/headers sysroot")
+    ap.add_argument("--mingw-sysroot", help="Windows only: path to llvm-mingw / ucrt64 root for minimal sysroot")
+    ap.add_argument("--max-compressed-mb", type=float, default=88.0, help="Fail if zip-compressed toolchain exceeds this MB limit")
+    args = ap.parse_args()
+
+    target, triple = host_llvm_target()
+    work_dir = Path(args.work_dir).resolve()
+    out_root = Path(args.output_dir).resolve()
+    if out_root.exists():
+        shutil.rmtree(out_root)
+    (out_root / "bin").mkdir(parents=True, exist_ok=True)
+    (out_root / "lib").mkdir(parents=True, exist_ok=True)
+
+    src_dir = download_llvm_source(args.llvm_version, work_dir / "src")
+    llvm_bin = configure_and_build(src_dir, work_dir / "build", target, args.jobs)
+
+    dst_llvm = out_root / "bin" / llvm_bin.name
+    shutil.copy2(llvm_bin, dst_llvm)
+    strip_binary(dst_llvm)
+    install_shims(out_root / "bin")
+    copy_pruned_clang_headers(work_dir / "build", out_root, args.llvm_version)
+
+    has_sysroot = False
+    if args.bundle_sysroot:
+        if sys.platform == "linux":
+            has_sysroot = bundle_linux_sysroot(out_root)
+        elif sys.platform == "win32" and args.mingw_sysroot:
+            has_sysroot = bundle_windows_mingw_sysroot(out_root, Path(args.mingw_sysroot))
+
+    precompiled = precompile_runtime_core(out_root, triple if (sys.platform == "win32" and has_sysroot) else "", args.llvm_version)
+
+    raw_mb, comp_mb = measure_compressed_mb(out_root)
+    manifest = {
+        "llvm_version": args.llvm_version,
+        "target": target,
+        "triple": triple if (sys.platform == "win32" and has_sysroot) else "",
+        "platform": sys.platform,
+        "arch": platform.machine(),
+        "multicall": True,
+        "has_sysroot": has_sysroot,
+        "precompiled_core": precompiled,
+        "uncompressed_mb": round(raw_mb, 2),
+        "compressed_mb": round(comp_mb, 2),
+    }
+    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Trimmed LLVM toolchain ready at {out_root}: {raw_mb:.1f} MB raw / {comp_mb:.1f} MB zip-compressed")
+    if comp_mb > args.max_compressed_mb:
+        raise SystemExit(f"ERROR: compressed toolchain {comp_mb:.1f} MB exceeds limit {args.max_compressed_mb:.1f} MB!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Verify built pa-compiler wheels stay strictly under PyPI's 100 MB limit and bundle required files."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+PYPI_LIMIT_MB = 100.0
+
+
+def check_wheel(whl: Path, *, max_mb: float, require_toolchain: bool) -> None:
+    size_mb = whl.stat().st_size / (1024 * 1024)
+    print(f"wheel: {whl.name} ({size_mb:.2f} MB / limit {max_mb:.1f} MB)")
+    if size_mb > max_mb:
+        raise SystemExit(f"ERROR: {whl.name} is {size_mb:.2f} MB (exceeds {max_mb:.1f} MB limit; PyPI max is {PYPI_LIMIT_MB} MB)")
+
+    with zipfile.ZipFile(whl, "r") as zf:
+        names = set(zf.namelist())
+        if not any(n.startswith("pa_lang/_ir/") and n.endswith(".py") for n in names):
+            raise SystemExit(f"ERROR: {whl.name} is missing vendored pure-Python pa_lang/_ir/")
+        if require_toolchain:
+            if "pa_lang/_toolchain/manifest.json" not in names:
+                raise SystemExit(f"ERROR: {whl.name} is missing pa_lang/_toolchain/manifest.json")
+            big_bins = [
+                (info.filename, info.file_size / (1024 * 1024))
+                for info in zf.infolist()
+                if info.filename.startswith("pa_lang/_toolchain/bin/") and info.file_size > 5 * 1024 * 1024
+            ]
+            if len(big_bins) != 1:
+                raise SystemExit(
+                    f"ERROR: expected exactly 1 multicall binary (>5 MB) in pa_lang/_toolchain/bin/, found: {big_bins}"
+                )
+            print(f"  multicall binary: {big_bins[0][0]} ({big_bins[0][1]:.1f} MB uncompressed)")
+            if "py3-none-any" in whl.name:
+                raise SystemExit(f"ERROR: bundled toolchain wheel must be platform-tagged, got {whl.name}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Verify pa-compiler wheel size (<100MB PyPI limit) and contents")
+    ap.add_argument("wheels", nargs="+", help="Paths to .whl files")
+    ap.add_argument("--max-mb", type=float, default=95.0, help="Hard MB cap (default 95 MB for 5 MB headroom under PyPI 100 MB)")
+    ap.add_argument("--require-toolchain", action="store_true", help="Assert bundled trimmed LLVM toolchain is inside wheel")
+    args = ap.parse_args()
+
+    for w in args.wheels:
+        check_wheel(Path(w), max_mb=args.max_mb, require_toolchain=args.require_toolchain)
+    print("Wheel size & integrity check PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -11,3 +11,4 @@ vscode-pa/*.vsix
 examples/kdtree/kdtree_voronoi.png
 dist/
 build/
+pa_lang/_toolchain/

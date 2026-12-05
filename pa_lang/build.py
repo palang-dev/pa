@@ -11,11 +11,10 @@ import sysconfig
 import tempfile
 from typing import Optional
 
-from llvmlite import binding as llvm
-
 from .codegen import CodegenError, generate
 from .diagnostics import DiagnosticSink
 from .infer import analyze
+from .toolchain import BundledToolchain, compile_ir_with_clang, find_bundled_toolchain, find_system_clang
 from .validator import check_source, default_search_dirs
 
 BRIDGE_C = os.path.join(os.path.dirname(__file__), "runtime_bridge.c")
@@ -30,7 +29,7 @@ class BuildError(Exception):
 def find_c_compiler() -> tuple[str, str]:
     """Find an available C compiler driver and return (kind, path).
 
-    kind is one of 'msvc', 'clang', 'gcc', 'mingw'. Honours PA_CC if set.
+    kind is one of 'bundled-clang', 'msvc', 'clang', 'gcc', 'mingw'. Honours PA_CC if set.
     """
     override = os.environ.get("PA_CC")
     if override:
@@ -43,6 +42,10 @@ def find_c_compiler() -> tuple[str, str]:
         if "clang" in base:
             return "clang", resolved
         return ("mingw" if sys.platform == "win32" else "gcc"), resolved
+
+    tc = find_bundled_toolchain()
+    if tc is not None:
+        return "bundled-clang", tc.clang_argv[0]
 
     if sys.platform == "win32":
         # Prefer MSVC (`cl`) in Developer Prompt/CI; otherwise prefer MinGW `gcc` (ships its own CRT/math.h)
@@ -65,19 +68,20 @@ def find_c_compiler() -> tuple[str, str]:
     raise BuildError(f"no C compiler found ({hints})")
 
 
-def _machine(compiler_kind: str = ""):
-    llvm.initialize_native_target()
-    llvm.initialize_native_asmprinter()
+def _machine(llvm_mod, compiler_kind: str = ""):
+    llvm_mod.initialize_native_target()
+    llvm_mod.initialize_native_asmprinter()
     if sys.platform == "win32" and compiler_kind == "mingw":
-        target = llvm.Target.from_triple("x86_64-w64-windows-gnu")
+        target = llvm_mod.Target.from_triple("x86_64-w64-windows-gnu")
     else:
-        target = llvm.Target.from_default_triple()
+        target = llvm_mod.Target.from_default_triple()
     reloc = "default" if sys.platform == "win32" else "pic"
     return target.create_target_machine(opt=2, reloc=reloc, codemodel="default")
 
 
-def ir_to_object(ir_text: str, compiler_kind: str = "") -> bytes:
-    tm = _machine(compiler_kind)
+def _ir_to_object_llvmlite(ir_text: str, compiler_kind: str = "") -> bytes:
+    from llvmlite import binding as llvm
+    tm = _machine(llvm, compiler_kind)
     mod = llvm.parse_assembly(ir_text)
     mod.triple = tm.triple
     mod.data_layout = str(tm.target_data)
@@ -88,6 +92,47 @@ def ir_to_object(ir_text: str, compiler_kind: str = "") -> bytes:
     except Exception:  # optimizer API differences must never block a build
         pass
     return tm.emit_object(mod)
+
+
+def ir_to_object(ir_text: str, compiler_kind: str = "") -> bytes:
+    """Compile LLVM IR text to a native object file via bundled trimmed LLVM/Clang, llvmlite, or system clang."""
+    backend = os.environ.get("PA_LLVM_BACKEND", "auto").strip().lower()
+    tc = find_bundled_toolchain()
+
+    if backend == "clang" or (backend == "auto" and tc is not None):
+        if tc is not None:
+            try:
+                return compile_ir_with_clang(
+                    ir_text, tc.clang_argv, compiler_kind=compiler_kind, extra_flags=tc.ir_flags()
+                )
+            except RuntimeError as exc:
+                raise BuildError(str(exc)) from exc
+        sys_clang = find_system_clang()
+        if sys_clang:
+            try:
+                return compile_ir_with_clang(ir_text, [sys_clang], compiler_kind=compiler_kind)
+            except RuntimeError as exc:
+                raise BuildError(str(exc)) from exc
+        raise BuildError("PA_LLVM_BACKEND=clang requested, but neither bundled toolchain nor system `clang` was found")
+
+    if backend in ("auto", "llvmlite"):
+        try:
+            return _ir_to_object_llvmlite(ir_text, compiler_kind)
+        except ImportError:
+            if backend == "llvmlite":
+                raise BuildError("PA_LLVM_BACKEND=llvmlite requested, but `llvmlite` is not installed (`pip install llvmlite`)")
+
+    sys_clang = find_system_clang()
+    if sys_clang:
+        try:
+            return compile_ir_with_clang(ir_text, [sys_clang], compiler_kind=compiler_kind)
+        except RuntimeError as exc:
+            raise BuildError(str(exc)) from exc
+
+    raise BuildError(
+        "no LLVM backend available: install a prebuilt platform wheel of `pa-compiler` (bundles trimmed LLVM), "
+        "install `clang`, or install `llvmlite`"
+    )
 
 
 def python_link_info() -> dict:
@@ -153,6 +198,14 @@ def python_flags() -> tuple:
     return info["include"], info["libdir"], info["lib_name"]
 
 
+def _cc_prefix(kind: str, cc: str, *, for_link: bool = False) -> list[str]:
+    if kind == "bundled-clang":
+        tc = find_bundled_toolchain()
+        if tc is not None:
+            return [*tc.clang_argv, *(tc.link_flags() if for_link else tc.compile_flags())]
+    return [cc]
+
+
 def _compile_c(kind: str, cc: str, src: str, obj: str, includes=(), defines=()) -> None:
     if kind == "msvc":
         cmd = [cc, "/nologo", "/O2", "/MD", "/c", src, f"/Fo:{obj}"]
@@ -160,7 +213,7 @@ def _compile_c(kind: str, cc: str, src: str, obj: str, includes=(), defines=()) 
         cmd += [f"/D{d}" for d in defines]
     else:
         pic = [] if sys.platform == "win32" else ["-fPIC"]
-        cmd = [cc, "-O2", *pic, "-c", src, "-o", obj]
+        cmd = [*_cc_prefix(kind, cc, for_link=False), "-O2", *pic, "-c", src, "-o", obj]
         cmd += [f"-I{i}" for i in includes]
         cmd += [f"-D{d}" for d in defines]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -168,11 +221,15 @@ def _compile_c(kind: str, cc: str, src: str, obj: str, includes=(), defines=()) 
         raise BuildError(f"C compile failed for {os.path.basename(src)}:\n{r.stderr or r.stdout}")
 
 
-def _is_mingw_clang(cc: str) -> bool:
+def _is_mingw_clang(kind: str, cc: str) -> bool:
+    if kind == "bundled-clang":
+        tc = find_bundled_toolchain()
+        if tc is not None and "gnu" in tc.target_triple.lower():
+            return True
     if "mingw" in cc.lower():
         return True
     try:
-        r = subprocess.run([cc, "-dumpmachine"], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([*_cc_prefix(kind, cc), "-dumpmachine"], capture_output=True, text=True, timeout=5)
         return "mingw" in (r.stdout or "").lower()
     except Exception:
         return False
@@ -185,6 +242,7 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
     lib_name = pyinfo.get("lib_name", "")
     mingw_static = ["-static-libgcc", "-static-libstdc++", "-Wl,-Bstatic", "-lwinpthread", "-Wl,-Bdynamic"]
     fallback_cmd: Optional[list[str]] = None
+    cc_cmd = _cc_prefix(kind, cc, for_link=True)
 
     if sys.platform == "win32":
         need_pylib = bool(paws or shared)
@@ -194,8 +252,8 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
                 if libdir:
                     cmd.append(f"/LIBPATH:{libdir}")
                 cmd.append(lib_file or f"{lib_name}.lib")
-        elif kind == "clang":
-            use_static = _is_mingw_clang(cc)
+        elif kind in ("clang", "bundled-clang"):
+            use_static = _is_mingw_clang(kind, cc)
             py_tail: list[str] = []
             if need_pylib:
                 if lib_file:
@@ -204,7 +262,7 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
                     if libdir:
                         py_tail.append(f"-L{libdir}")
                     py_tail.append(f"-l{lib_name}")
-            base = [cc, "-O2", *(["-shared"] if shared else []), *objs, "-o", out]
+            base = [*cc_cmd, "-O2", *(["-shared"] if shared else []), *objs, "-o", out]
             if use_static:
                 cmd = [*base, *mingw_static, *py_tail]
                 fallback_cmd = [*base, "-static-libgcc", "-static-libstdc++", *py_tail]
@@ -216,7 +274,7 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
                 if libdir:
                     py_tail.append(f"-L{libdir}")
                 py_tail.append(f"-l{lib_name}")
-            base = [cc, "-O2", *(["-shared"] if shared else []), *objs, "-o", out, "-lm"]
+            base = [*cc_cmd, "-O2", *(["-shared"] if shared else []), *objs, "-o", out, "-lm"]
             cmd = [*base, *mingw_static, *py_tail]
             fallback_cmd = [*base, "-static-libgcc", "-static-libstdc++", *py_tail]
     elif sys.platform == "darwin":
@@ -233,7 +291,7 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
                 libs += [f"-l{lib_name}", *rpaths]
         elif shared:
             libs.append("-Wl,-undefined,dynamic_lookup")
-        cmd = [cc, "-O2", *(["-dynamiclib"] if shared else []), *objs, "-o", out, *libs]
+        cmd = [*cc_cmd, "-O2", *(["-dynamiclib"] if shared else []), *objs, "-o", out, *libs]
     else:
         libs = ["-lm"]
         if paws:
@@ -241,7 +299,7 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
             if not relocatable and libdir:
                 rpaths.append(f"-Wl,-rpath,{libdir}")
             libs += [f"-L{libdir}", f"-l{lib_name}", *rpaths, "-lpthread", "-ldl", "-lutil"]
-        cmd = [cc, "-O2", *(["-shared", "-fPIC"] if shared else []), *objs, "-o", out, *libs]
+        cmd = [*cc_cmd, "-O2", *(["-shared", "-fPIC"] if shared else []), *objs, "-o", out, *libs]
 
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode and fallback_cmd is not None and "winpthread" in (r.stderr or r.stdout):
@@ -346,6 +404,12 @@ def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_
 def build_core(tmp: str, mode: str, kind: str = "", cc: str = "") -> str:
     if not cc:
         kind, cc = find_c_compiler()
+    if kind == "bundled-clang":
+        tc = find_bundled_toolchain()
+        if tc is not None:
+            pre = tc.precompiled_core(mode)
+            if pre is not None:
+                return str(pre)
     obj = os.path.join(tmp, "runtime_core" + (".obj" if sys.platform == "win32" else ".o"))
     _compile_c(kind, cc, CORE_C, obj, defines=[f"PA_MODE_PROD={1 if mode == 'prod' else 0}"])
     return obj

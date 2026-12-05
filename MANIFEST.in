@@ -1,6 +1,9 @@
-include LICENSE README.md CHANGELOG.md RELEASING.md
+include LICENSE README.md CHANGELOG.md RELEASING.md setup.py
+include pa_lang/_ir/LICENSE
 recursive-include pa_lang *.c *.md
+recursive-include scripts *.py
 recursive-include tests *.py
 recursive-include skills *.md
 recursive-include examples *.pa *.paw *.py *.md
+prune pa_lang/_toolchain
 global-exclude __pycache__ *.py[cod] *.so *.o

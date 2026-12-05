@@ -1,0 +1,169 @@
+"""Tests for vendored pure-Python IR builder, bundled trimmed LLVM toolchain, and platform wheel gate."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from pa_lang.build import build_core, find_c_compiler
+from pa_lang.doctor import check_environment
+from pa_lang.toolchain import clean_ir_header_for_clang, find_bundled_toolchain
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_mock_toolchain(root: Path, *, llvm_size: int = 128) -> Path:
+    exe = ".exe" if sys.platform == "win32" else ""
+    obj = ".obj" if sys.platform == "win32" else ".o"
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "lib" / "clang" / "19" / "include").mkdir(parents=True, exist_ok=True)
+    (root / "sysroot" / "include").mkdir(parents=True, exist_ok=True)
+    (root / "sysroot" / "lib").mkdir(parents=True, exist_ok=True)
+
+    llvm_bin = root / "bin" / f"llvm{exe}"
+    llvm_bin.write_bytes(b"\x7fELF" + b"\0" * max(0, llvm_size - 4))
+    llvm_bin.chmod(0o755)
+    clang_shim = root / "bin" / f"clang{exe}"
+    clang_shim.write_text('#!/bin/sh\nexec "$(dirname "$0")/llvm" clang "$@"\n', encoding="utf-8")
+    clang_shim.chmod(0o755)
+    lld_shim = root / "bin" / f"ld.lld{exe}"
+    lld_shim.write_text('#!/bin/sh\nexec "$(dirname "$0")/llvm" ld.lld "$@"\n', encoding="utf-8")
+    lld_shim.chmod(0o755)
+
+    (root / "lib" / "clang" / "19" / "include" / "stddef.h").write_text("/* stddef */\n", encoding="utf-8")
+    (root / "lib" / f"runtime_core_dev{obj}").write_bytes(b"OBJDEV")
+    (root / "lib" / f"runtime_core_prod{obj}").write_bytes(b"OBJPROD")
+    (root / "sysroot" / "include" / "stdio.h").write_text("/* stdio */\n", encoding="utf-8")
+    (root / "sysroot" / "lib" / "crt1.o").write_bytes(b"CRT")
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "llvm_version": "19.1.7",
+                "target": "X86",
+                "triple": "",
+                "platform": sys.platform,
+                "multicall": True,
+                "has_sysroot": True,
+                "precompiled_core": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_codegen_and_emit_ir_work_without_llvmlite_installed(tmp_path):
+    """pa_lang.codegen + compile_pa(..., emit_ir=True) must have zero runtime dependency on llvmlite."""
+    pa_file = tmp_path / "hello.pa"
+    pa_file.write_text("def add(a, b) -> int:\n    return a + b\n\ndef main() -> int:\n    print(add(20, 22))\n    return 0\n")
+    probe = f"""
+import sys
+sys.modules["llvmlite"] = None
+sys.modules["llvmlite.ir"] = None
+sys.modules["llvmlite.binding"] = None
+from pa_lang.build import compile_pa
+ir = compile_pa({str(pa_file)!r}, emit_ir=True)
+assert "pa_user_main" in ir and "add" in ir
+print("OK_NO_LLVMLITE")
+"""
+    r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, cwd=str(REPO_ROOT))
+    assert r.returncode == 0 and "OK_NO_LLVMLITE" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_bundled_toolchain_discovery_flags_precompiled_core_and_doctor(tmp_path, monkeypatch):
+    tc_root = _make_mock_toolchain(tmp_path / "mock_tc")
+    monkeypatch.setenv("PA_TOOLCHAIN_DIR", str(tc_root))
+    monkeypatch.delenv("PA_CC", raising=False)
+    monkeypatch.delenv("PA_DISABLE_BUNDLED_TOOLCHAIN", raising=False)
+
+    tc = find_bundled_toolchain()
+    assert tc is not None
+    assert tc.has_lld is True
+    assert tc.resource_dir == tc_root / "lib" / "clang" / "19"
+    assert tc.sysroot_dir == tc_root / "sysroot"
+
+    kind, cc = find_c_compiler()
+    assert kind == "bundled-clang" and Path(cc).parent == tc_root / "bin"
+
+    # Precompiled runtime_core_prod.o is reused directly without invoking C compile
+    core_obj = build_core(str(tmp_path), "prod", kind, cc)
+    assert Path(core_obj) == tc.precompiled_core("prod")
+
+    # Link flags include -B <bin> and -fuse-ld=lld and -resource-dir
+    lflags = tc.link_flags()
+    assert "-fuse-ld=lld" in lflags
+    assert any(f.startswith("-resource-dir=") for f in lflags)
+    assert "-B" in lflags
+
+    # Forced bundled sysroot wires --sysroot and -isystem
+    monkeypatch.setenv("PA_USE_BUNDLED_SYSROOT", "1")
+    sflags = tc.link_flags()
+    assert any(f.startswith("--sysroot=") for f in sflags)
+    assert "-isystem" in sflags
+
+    # Doctor reports bundled LLVM/Clang cleanly
+    rep = check_environment()
+    assert any("bundled LLVM/Clang 19.1.7" in line for line in rep.lines), rep.text()
+
+
+def test_clean_ir_header_for_clang():
+    sample = (
+        '; ModuleID = "m"\n'
+        'target triple = "unknown-unknown-unknown"\n'
+        'target datalayout = ""\n'
+        'define i64 @"main"() {\n  ret i64 0\n}\n'
+    )
+    cleaned = clean_ir_header_for_clang(sample)
+    assert "unknown-unknown-unknown" not in cleaned
+    assert 'target datalayout = ""' not in cleaned
+    assert 'define i64 @"main"()' in cleaned
+
+
+def test_platform_wheel_bundles_toolchain_and_size_gate(tmp_path):
+    """setup.py builds a py3-none-<platform> wheel containing pa_lang/_toolchain/ and check_wheel_size validates it."""
+    # Create a >5MB dummy multicall binary (zeros compress tiny) so check_wheel_size validates single-binary rule
+    tc_root = _make_mock_toolchain(tmp_path / "tc_for_wheel", llvm_size=6 * 1024 * 1024)
+    out_dir = tmp_path / "dist"
+    env = dict(
+        os.environ,
+        PA_BUNDLE_TOOLCHAIN_DIR=str(tc_root),
+        PA_WHEEL_PLAT_NAME="manylinux_2_28_x86_64",
+    )
+    r = subprocess.run(
+        [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out_dir), str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    wheels = list(out_dir.glob("*.whl"))
+    assert len(wheels) == 1
+    whl = wheels[0]
+    assert whl.name.endswith("-py3-none-manylinux_2_28_x86_64.whl"), whl.name
+
+    with zipfile.ZipFile(whl, "r") as zf:
+        names = set(zf.namelist())
+        assert "pa_lang/_toolchain/manifest.json" in names
+        assert "pa_lang/_ir/builder.py" in names
+        assert "pa_lang/_ir/LICENSE" in names
+
+    # Size & integrity gate passes under 95 MB
+    chk = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_wheel_size.py"), str(whl), "--max-mb", "95", "--require-toolchain"],
+        capture_output=True,
+        text=True,
+    )
+    assert chk.returncode == 0, (chk.stdout, chk.stderr)
+
+    # Size gate rejects when limit is violated
+    chk_fail = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_wheel_size.py"), str(whl), "--max-mb", "0.01", "--require-toolchain"],
+        capture_output=True,
+        text=True,
+    )
+    assert chk_fail.returncode != 0
