@@ -1,6 +1,6 @@
 # Language Core
 
-> Pa language core: design principles, the two-zone .pa/.paw model, the clean Python subset and the static type system.
+> Pa Programming Language (palang) core: design principles, the two-zone .pa/.paw model, the clean Python subset, and the static type system.
 
 - Canonical HTML: https://palang.dev/architecture-language.html
 - Raw Markdown: https://palang.dev/spec/architecture-language.md

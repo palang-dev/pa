@@ -1,6 +1,6 @@
 # Compiler, Diagnostics & Tooling
 
-> Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.
+> Pa Programming Language (palang) compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP, and VS Code extension.
 
 - Canonical HTML: https://palang.dev/architecture-compiler.html
 - Raw Markdown: https://palang.dev/spec/architecture-compiler.md

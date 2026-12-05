@@ -122,3 +122,66 @@ def test_sitemap_and_llms_list_every_page():
         if p.name != "index.html":
             assert f"https://palang.dev/{p.name}" in llms, p.name
     assert "https://palang.dev/diagnostics.json" in llms
+    robots = _read("robots.txt")
+    assert "User-agent: *" in robots and "Allow: /" in robots
+    assert "Sitemap: https://palang.dev/sitemap.xml" in robots
+
+
+def test_brand_disambiguation_canonical_and_social_meta():
+    required_og = (
+        "og:type", "og:locale", "og:site_name", "og:title", "og:description",
+        "og:url", "og:image", "og:image:width", "og:image:height", "og:image:alt",
+    )
+    required_tw = ("twitter:card", "twitter:title", "twitter:description", "twitter:image", "twitter:image:alt")
+    for p in sorted(SITE.glob("*.html")):
+        txt = p.read_text(encoding="utf-8")
+        expected_url = "https://palang.dev/" + ("" if p.name == "index.html" else p.name)
+        title_m = re.search(r"<title>(.*?)</title>", txt, re.S)
+        desc_m = re.search(r'<meta\s+name="description"\s+content="([^"]*)"', txt, re.S)
+        canon_m = re.search(r'<link\s+rel="canonical"\s+href="([^"]*)"', txt)
+        main_m = re.search(r"<main[^>]*>(.*?)</main>", txt, re.S)
+        assert title_m and "Pa Programming Language" in title_m.group(1) and "palang" in title_m.group(1), p.name
+        assert desc_m and "Pa Programming Language" in desc_m.group(1) and "palang" in desc_m.group(1), p.name
+        assert canon_m and canon_m.group(1) == expected_url, p.name
+        assert main_m and "Pa Programming Language" in main_m.group(1) and "palang" in main_m.group(1), p.name
+        for prop in required_og:
+            assert re.search(rf'<meta\s+property="{re.escape(prop)}"\s+content="[^"]+"', txt), (p.name, prop)
+        assert f'<meta property="og:url" content="{expected_url}"' in txt, p.name
+        for name in required_tw:
+            assert re.search(rf'<meta\s+name="{re.escape(name)}"\s+content="[^"]+"', txt), (p.name, name)
+
+
+def test_no_split_extensionless_urls():
+    split_re = re.compile(r"https://palang\.dev/(?:quickstart|libpa|architecture(?:-[a-z]+)?|diagnostics)(?:[^.\w-]|$)")
+    targets = [
+        *SITE.glob("*.html"),
+        SITE / "sitemap.xml",
+        SITE / "llms.txt",
+        SITE / "llms-full.txt",
+        ROOT / "README.md",
+        ROOT / "QUICKSTART.md",
+        ROOT / "pyproject.toml",
+    ]
+    bad = [str(p.relative_to(ROOT)) for p in targets if split_re.search(p.read_text(encoding="utf-8"))]
+    assert not bad, f"extensionless palang.dev URLs found in: {bad}"
+
+
+def test_homepage_has_software_source_code_json_ld():
+    txt = _read("index.html")
+    ld_m = re.search(r'<script type="application/ld\+json">(.*?)</script>', txt, re.S)
+    assert ld_m
+    graph = json.loads(ld_m.group(1))["@graph"]
+    src = next((n for n in graph if n.get("@type") == "SoftwareSourceCode"), None)
+    assert src is not None, "index.html missing SoftwareSourceCode JSON-LD"
+    assert "Pa Programming Language" in src["name"] and "palang" in src["name"]
+    assert src["codeRepository"] == "https://github.com/palang-dev/pa"
+    assert src["license"] and src["programmingLanguage"]
+
+
+def test_llms_txt_has_syntax_invariants_and_all_diagnostic_codes():
+    llms = _read("llms.txt")
+    assert "Pa Programming Language" in llms and "palang" in llms
+    assert "## Language & Syntax Invariants" in llms
+    assert "## Diagnostic Codes Quick Reference" in llms
+    for code in sorted(CATALOG):
+        assert f"`{code}`" in llms and f"https://palang.dev/diagnostics.html#{code}" in llms, code

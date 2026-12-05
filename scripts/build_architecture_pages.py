@@ -691,17 +691,18 @@ def _render_clean_markdown(doc: PageDoc, *, include_header: bool = True) -> str:
 def _json_ld(doc: PageDoc, is_hub: bool) -> str:
     url = f"{BASE}/{doc.html_file}"
     crumbs = [
-        {"@type": "ListItem", "position": 1, "name": "Pa Language", "item": f"{BASE}/"},
+        {"@type": "ListItem", "position": 1, "name": "Pa Programming Language (palang)", "item": f"{BASE}/"},
         {"@type": "ListItem", "position": 2, "name": "Architecture Specification", "item": f"{BASE}/architecture.html"},
     ]
     if not is_hub:
         crumbs.append({"@type": "ListItem", "position": 3, "name": doc.title, "item": url})
+    headline = f"{doc.title} — Pa Programming Language (palang)" if is_hub else f"{doc.title} — Pa Programming Language (palang) Architecture"
     ld = {
         "@context": "https://schema.org",
         "@graph": [
             {
                 "@type": "TechArticle",
-                "headline": f"{doc.title} — Pa Language" if is_hub else f"{doc.title} — Pa Architecture",
+                "headline": headline,
                 "description": doc.description,
                 "url": url,
                 "image": f"{BASE}/og-image.png",
@@ -714,11 +715,11 @@ def _json_ld(doc: PageDoc, is_hub: bool) -> str:
 
 
 def _render_head(doc: PageDoc, is_hub: bool) -> str:
-    page_title = f"{doc.title} — Pa Language" if is_hub else f"{doc.title} — Pa Architecture"
+    page_title = f"{doc.title} — Pa Programming Language (palang)" if is_hub else f"{doc.title} — Pa Programming Language (palang) Architecture"
     url = f"{BASE}/{doc.html_file}"
     alt_links = f'  <link rel="alternate" type="text/markdown" href="{doc.md_file}" title="{_attr(doc.title)} (Markdown)" />'
     if is_hub:
-        alt_links += '\n  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Complete Pa Architecture Specification (Plain Markdown)" />'
+        alt_links += '\n  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Complete Pa Programming Language (palang) Architecture Specification (Plain Markdown)" />'
     return f"""<!DOCTYPE html>
 <html lang="en" class="dark scroll-smooth">
 <head>
@@ -732,17 +733,20 @@ def _render_head(doc: PageDoc, is_hub: bool) -> str:
   <link rel="canonical" href="{url}" />
 {alt_links}
   <meta property="og:type" content="article" />
-  <meta property="og:site_name" content="Pa Language" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
   <meta property="og:title" content="{_attr(page_title)}" />
   <meta property="og:description" content="{_attr(doc.description)}" />
   <meta property="og:url" content="{url}" />
   <meta property="og:image" content="{BASE}/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="{_attr(page_title)}" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="{_attr(page_title)}" />
   <meta name="twitter:description" content="{_attr(doc.description)}" />
   <meta name="twitter:image" content="{BASE}/og-image.png" />
+  <meta name="twitter:image:alt" content="{_attr(page_title)}" />
   <script type="application/ld+json">
     {_json_ld(doc, is_hub)}
   </script>
@@ -760,7 +764,7 @@ def _render_head(doc: PageDoc, is_hub: bool) -> str:
     <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
-          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
+          <img src="pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v{VERSION} · MIT</span>
       </div>
@@ -962,7 +966,7 @@ def _render_hub_page(hub: PageDoc, pages: list[PageDoc]) -> str:
 
       <header class="doc-hero">
         <div class="doc-hero-top">
-          <div class="doc-eyebrow"><span class="doc-dot"></span><span>Engineering Specification · v{VERSION} · 5 chapters</span></div>
+          <div class="doc-eyebrow"><span class="doc-dot"></span><span>Pa Programming Language (palang) · Engineering Specification · v{VERSION} · 5 chapters</span></div>
           <div class="doc-hero-actions">
             <a href="{hub.md_file}" class="doc-action-chip">View Markdown</a>
             <a href="llms-full.txt" class="doc-action-chip accent">llms-full.txt</a>
@@ -1084,7 +1088,7 @@ def build_all() -> dict[Path, str]:
 
     # Aggregated zero-noise llms-full.txt for single-fetch AI ingestion
     full_parts = [
-        f"# Pa Language — Complete Architecture Specification (v{VERSION})",
+        f"# Pa Programming Language (palang) — Complete Architecture Specification (v{VERSION})",
         "",
         f"> Canonical index: {BASE}/architecture.html · AI index: {BASE}/llms.txt · Diagnostics JSON: {BASE}/diagnostics.json",
         "",

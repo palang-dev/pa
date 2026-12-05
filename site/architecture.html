@@ -3,34 +3,37 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pa Architecture &amp; Specification — Pa Language</title>
+  <title>Pa Architecture &amp; Specification — Pa Programming Language (palang)</title>
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta name="description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
+  <meta name="description" content="Pa Programming Language (palang) architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <link rel="canonical" href="https://palang.dev/architecture.html" />
   <link rel="alternate" type="text/markdown" href="spec/architecture.md" title="Pa Architecture &amp; Specification (Markdown)" />
-  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Complete Pa Architecture Specification (Plain Markdown)" />
+  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Complete Pa Programming Language (palang) Architecture Specification (Plain Markdown)" />
   <meta property="og:type" content="article" />
-  <meta property="og:site_name" content="Pa Language" />
-  <meta property="og:title" content="Pa Architecture &amp; Specification — Pa Language" />
-  <meta property="og:description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
+  <meta property="og:title" content="Pa Architecture &amp; Specification — Pa Programming Language (palang)" />
+  <meta property="og:description" content="Pa Programming Language (palang) architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <meta property="og:url" content="https://palang.dev/architecture.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Pa Architecture &amp; Specification — Pa Programming Language (palang)" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Pa Architecture &amp; Specification — Pa Language" />
-  <meta name="twitter:description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
+  <meta name="twitter:title" content="Pa Architecture &amp; Specification — Pa Programming Language (palang)" />
+  <meta name="twitter:description" content="Pa Programming Language (palang) architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <meta name="twitter:image:alt" content="Pa Architecture &amp; Specification — Pa Programming Language (palang)" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@graph": [
         {
           "@type": "TechArticle",
-          "headline": "Pa Architecture & Specification — Pa Language",
-          "description": "Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics.",
+          "headline": "Pa Architecture & Specification — Pa Programming Language (palang)",
+          "description": "Pa Programming Language (palang) architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics.",
           "url": "https://palang.dev/architecture.html",
           "image": "https://palang.dev/og-image.png",
           "author": {
@@ -45,7 +48,7 @@
             {
               "@type": "ListItem",
               "position": 1,
-              "name": "Pa Language",
+              "name": "Pa Programming Language (palang)",
               "item": "https://palang.dev/"
             },
             {
@@ -73,7 +76,7 @@
     <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
-          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
+          <img src="pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v0.1.2 · MIT</span>
       </div>
@@ -138,7 +141,7 @@
 
       <header class="doc-hero">
         <div class="doc-hero-top">
-          <div class="doc-eyebrow"><span class="doc-dot"></span><span>Engineering Specification · v0.1.2 · 5 chapters</span></div>
+          <div class="doc-eyebrow"><span class="doc-dot"></span><span>Pa Programming Language (palang) · Engineering Specification · v0.1.2 · 5 chapters</span></div>
           <div class="doc-hero-actions">
             <a href="spec/architecture.md" class="doc-action-chip">View Markdown</a>
             <a href="llms-full.txt" class="doc-action-chip accent">llms-full.txt</a>
@@ -148,7 +151,7 @@
       </header>
 
       <article class="doc-prose">
-            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> Inspired by Python, 100% Python-syntax compatible — written by AI, auditable by humans. Pa (<code class="ic">.pa</code>) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.</p></aside>
+            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> The <strong class="text-ink-primary font-semibold">Pa Programming Language (palang)</strong> is inspired by Python and 100% Python-syntax compatible — written by AI, auditable by humans. Pa (<code class="ic">.pa</code>) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.</p></aside>
             <h3 id="system-overview" class="doc-h3 scroll-mt-20"><span>System architecture at a glance</span><a href="#system-overview" class="doc-anchor" aria-label="Link to System architecture at a glance">#</a></h3>
 <figure class="doc-diagram" aria-label="Pa two-zone architecture diagram">
   <svg viewBox="0 0 820 278" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
@@ -221,7 +224,7 @@
 
         <h3 id="chapters" class="doc-h3 scroll-mt-20"><span>Specification chapters</span><a href="#chapters" class="doc-anchor" aria-label="Link to Specification chapters">#</a></h3>
         <div class="doc-chapter-grid">
-          <div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-language.html" class="doc-chapter-title">01 · Language Core &rarr;</a><a href="spec/architecture-language.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa language core: design principles, the two-zone .pa/.paw model, the clean Python subset and the static type system.</p><div class="doc-pill-row"><a href="architecture-language.html#principles" class="doc-pill"><span>01</span> Design principles</a><a href="architecture-language.html#zones" class="doc-pill"><span>02</span> Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-pill"><span>03</span> The clean Python subset</a><a href="architecture-language.html#types" class="doc-pill"><span>04</span> Type system</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-memory.html" class="doc-chapter-title">02 · Memory, Runtime &amp; Parallelism &rarr;</a><a href="spec/architecture-memory.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.</p><div class="doc-pill-row"><a href="architecture-memory.html#memory" class="doc-pill"><span>05</span> Memory model</a><a href="architecture-memory.html#runtime" class="doc-pill"><span>06</span> Runtime semantics, modes &amp; parallelism</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-paw.html" class="doc-chapter-title">03 · The .paw Boundary &rarr;</a><a href="spec/architecture-paw.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p><div class="doc-pill-row"><a href="architecture-paw.html#paw" class="doc-pill"><span>07</span> The .paw boundary</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-compiler.html" class="doc-chapter-title">04 · Compiler, Diagnostics &amp; Tooling &rarr;</a><a href="spec/architecture-compiler.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.</p><div class="doc-pill-row"><a href="architecture-compiler.html#compiler" class="doc-pill"><span>08</span> Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-pill"><span>09</span> Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-pill"><span>10</span> Tooling, CLI &amp; editor support</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-project.html" class="doc-chapter-title">05 · Skills, Repo &amp; Roadmap &rarr;</a><a href="spec/architecture-project.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa AI skills, repository layout and verification, design choices, roadmap and non-goals.</p><div class="doc-pill-row"><a href="architecture-project.html#skills" class="doc-pill"><span>11</span> AI skills</a><a href="architecture-project.html#layout" class="doc-pill"><span>12</span> Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-pill"><span>13</span> Design choices &amp; roadmap</a></div></div><div class="doc-chapter-card doc-chapter-diag"><div class="doc-chapter-head"><a href="diagnostics.html" class="doc-chapter-title">Diagnostics Reference · PA_E*** / PA_W*** &rarr;</a><a href="diagnostics.json" class="doc-md-badge">.json</a></div><p class="doc-chapter-desc">Every compiler error and warning with its own anchor (<code class="ic">#PA_E050</code>), cause, fix strategy and verified bad/fix example.</p><div class="doc-pill-row"><a href="diagnostics.html#PA_E050" class="doc-pill">PA_E050 mut()</a><a href="diagnostics.html#PA_E042" class="doc-pill">PA_E042 @parallel</a><a href="diagnostics.html#PA_E041" class="doc-pill">PA_E041 span</a><a href="diagnostics.html#PA_E091" class="doc-pill">PA_E091 security</a></div></div>
+          <div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-language.html" class="doc-chapter-title">01 · Language Core &rarr;</a><a href="spec/architecture-language.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa Programming Language (palang) core: design principles, the two-zone .pa/.paw model, the clean Python subset, and the static type system.</p><div class="doc-pill-row"><a href="architecture-language.html#principles" class="doc-pill"><span>01</span> Design principles</a><a href="architecture-language.html#zones" class="doc-pill"><span>02</span> Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-pill"><span>03</span> The clean Python subset</a><a href="architecture-language.html#types" class="doc-pill"><span>04</span> Type system</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-memory.html" class="doc-chapter-title">02 · Memory, Runtime &amp; Parallelism &rarr;</a><a href="spec/architecture-memory.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa Programming Language (palang) memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling, and race-free @parallel loops.</p><div class="doc-pill-row"><a href="architecture-memory.html#memory" class="doc-pill"><span>05</span> Memory model</a><a href="architecture-memory.html#runtime" class="doc-pill"><span>06</span> Runtime semantics, modes &amp; parallelism</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-paw.html" class="doc-chapter-title">03 · The .paw Boundary &rarr;</a><a href="spec/architecture-paw.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint.</p><div class="doc-pill-row"><a href="architecture-paw.html#paw" class="doc-pill"><span>07</span> The .paw boundary</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-compiler.html" class="doc-chapter-title">04 · Compiler, Diagnostics &amp; Tooling &rarr;</a><a href="spec/architecture-compiler.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa Programming Language (palang) compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP, and VS Code extension.</p><div class="doc-pill-row"><a href="architecture-compiler.html#compiler" class="doc-pill"><span>08</span> Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-pill"><span>09</span> Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-pill"><span>10</span> Tooling, CLI &amp; editor support</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-project.html" class="doc-chapter-title">05 · Skills, Repo &amp; Roadmap &rarr;</a><a href="spec/architecture-project.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa Programming Language (palang) AI skills, repository layout and verification, design choices, roadmap, and non-goals.</p><div class="doc-pill-row"><a href="architecture-project.html#skills" class="doc-pill"><span>11</span> AI skills</a><a href="architecture-project.html#layout" class="doc-pill"><span>12</span> Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-pill"><span>13</span> Design choices &amp; roadmap</a></div></div><div class="doc-chapter-card doc-chapter-diag"><div class="doc-chapter-head"><a href="diagnostics.html" class="doc-chapter-title">Diagnostics Reference · PA_E*** / PA_W*** &rarr;</a><a href="diagnostics.json" class="doc-md-badge">.json</a></div><p class="doc-chapter-desc">Every compiler error and warning with its own anchor (<code class="ic">#PA_E050</code>), cause, fix strategy and verified bad/fix example.</p><div class="doc-pill-row"><a href="diagnostics.html#PA_E050" class="doc-pill">PA_E050 mut()</a><a href="diagnostics.html#PA_E042" class="doc-pill">PA_E042 @parallel</a><a href="diagnostics.html#PA_E041" class="doc-pill">PA_E041 span</a><a href="diagnostics.html#PA_E091" class="doc-pill">PA_E091 security</a></div></div>
         </div>
 
         <div id="ai-endpoints" class="doc-ai-strip scroll-mt-20">

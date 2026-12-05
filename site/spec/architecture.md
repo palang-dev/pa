@@ -1,12 +1,12 @@
 # Pa Architecture & Specification
 
-> Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics.
+> Pa Programming Language (palang) architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics.
 
 - Canonical HTML: https://palang.dev/architecture.html
 - Raw Markdown: https://palang.dev/spec/architecture.md
 - Version: 0.1.2
 
-> **TL;DR:** Inspired by Python, 100% Python-syntax compatible — written by AI, auditable by humans. Pa (`.pa`) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable `.paw` modules.
+> **TL;DR:** The **Pa Programming Language (palang)** is inspired by Python and 100% Python-syntax compatible — written by AI, auditable by humans. Pa (`.pa`) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable `.paw` modules.
 
 ### System architecture at a glance
 

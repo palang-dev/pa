@@ -1,8 +1,8 @@
-# Pa Language — Complete Architecture Specification (v0.1.2)
+# Pa Programming Language (palang) — Complete Architecture Specification (v0.1.2)
 
 > Canonical index: https://palang.dev/architecture.html · AI index: https://palang.dev/llms.txt · Diagnostics JSON: https://palang.dev/diagnostics.json
 
-> **TL;DR:** Inspired by Python, 100% Python-syntax compatible — written by AI, auditable by humans. Pa (`.pa`) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable `.paw` modules.
+> **TL;DR:** The **Pa Programming Language (palang)** is inspired by Python and 100% Python-syntax compatible — written by AI, auditable by humans. Pa (`.pa`) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable `.paw` modules.
 
 ### System architecture at a glance
 

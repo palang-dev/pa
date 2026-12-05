@@ -1,6 +1,6 @@
 # Memory, Runtime & Parallelism
 
-> Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.
+> Pa Programming Language (palang) memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling, and race-free @parallel loops.
 
 - Canonical HTML: https://palang.dev/architecture-memory.html
 - Raw Markdown: https://palang.dev/spec/architecture-memory.md

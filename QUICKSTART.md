@@ -3,7 +3,7 @@
 Go from zero to native LLVM execution (`pac run`), in-place Python acceleration (`from pa_lang import pa`, `libpa`, and `--shared`), and zero-copy `.paw` bridges in five minutes.
 
 > **Platform:** Linux x86-64, macOS (arm64 / x86-64), or Windows x64; CPython 3.10–3.14. Platform wheels bundle a trimmed host-only LLVM toolchain (`clang` + `lld`) for zero-setup compilation (source installs fall back to system `clang`/`gcc`/`cl` + optional `llvmlite`).
-> Full specification: <https://palang.dev/architecture>.
+> Full specification: <https://palang.dev/architecture.html>.
 
 ---
 
@@ -238,4 +238,4 @@ The generated CPython wrapper enforces `PyBUF_WRITABLE` on mutated `span[T]` par
 - **Explore prebuilt packages:** [`libpa`](https://github.com/palang-dev/libpa) (`pip install levenshtein-pa`, plus customizable `loop-template/`).
 - **AI coding skills:** Install via `pac skill --install <target>` — [pa-coder](skills/pa-coder/SKILL.md) (new `.pa` projects), [pa-py](skills/pa-py/SKILL.md) (4-tier Python-first acceleration), [py-to-pa](skills/py-to-pa/SKILL.md) (whole-module Python port), and [cpp-to-pa](skills/cpp-to-pa/SKILL.md) (C++ migration).
 - **VS Code extension:** Install from [vscode-pa/](vscode-pa/) for `pac lsp` diagnostics, hover memory audit cards, and inlay hints.
-- **Full specification:** <https://palang.dev/architecture>.
+- **Full specification:** <https://palang.dev/architecture.html>.

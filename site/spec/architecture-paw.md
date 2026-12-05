@@ -1,6 +1,6 @@
 # The .paw Boundary
 
-> How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.
+> How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint.
 
 - Canonical HTML: https://palang.dev/architecture-paw.html
 - Raw Markdown: https://palang.dev/spec/architecture-paw.md

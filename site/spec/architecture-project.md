@@ -1,6 +1,6 @@
 # Skills, Repo & Roadmap
 
-> Pa AI skills, repository layout and verification, design choices, roadmap and non-goals.
+> Pa Programming Language (palang) AI skills, repository layout and verification, design choices, roadmap, and non-goals.
 
 - Canonical HTML: https://palang.dev/architecture-project.html
 - Raw Markdown: https://palang.dev/spec/architecture-project.md

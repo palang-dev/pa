@@ -3,41 +3,83 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pa Language — The AI-Native Systems Language (Python Syntax, LLVM Speed)</title>
+  <title>Pa Programming Language (palang) — AI-Native Systems Language with Python Syntax &amp; LLVM Speed</title>
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Language — The AI-Native Systems Language. Written by AI, auditable by humans, compiled via LLVM to native C++ speed with zero-copy Python interop, deterministic JSON diagnostics, and flat RAII memory."
+    content="Pa Programming Language (palang) — an AI-native compiled systems programming language with Python syntax, LLVM native C++ speed, zero-copy Python interop, deterministic JSON diagnostics, and flat RAII memory."
   />
   <link rel="canonical" href="https://palang.dev/" />
+  <link rel="alternate" type="text/plain" href="llms.txt" title="Pa Programming Language (palang) AI Agent Index (llms.txt)" />
+  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Pa Programming Language (palang) Complete Architecture Spec" />
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Pa Language" />
-  <meta property="og:title" content="Pa Language — The AI-Native Systems Language" />
-  <meta property="og:description" content="Written by AI, auditable by humans, compiled straight to native C++ speed with zero-copy Python interop." />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
+  <meta property="og:title" content="Pa Programming Language (palang) — The AI-Native Systems Language" />
+  <meta property="og:description" content="Pa Programming Language (palang): 100% Python syntax compiled via LLVM to native C++ speed with zero-copy Python interop, flat RAII memory, and deterministic JSON diagnostics." />
   <meta property="og:url" content="https://palang.dev/" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Pa Language — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
+  <meta property="og:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Pa Language — The AI-Native Systems Language" />
-  <meta name="twitter:description" content="Written by AI, auditable by humans, compiled straight to native C++ speed with zero-copy Python interop." />
+  <meta name="twitter:title" content="Pa Programming Language (palang) — The AI-Native Systems Language" />
+  <meta name="twitter:description" content="Pa Programming Language (palang): Python syntax compiled via LLVM to native C++ speed with zero-copy Python interop and JSON diagnostics." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <meta name="twitter:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@graph": [
         {
           "@type": "WebSite",
-          "name": "Pa Language",
-          "alternateName": ["Pa", "pa-lang"],
+          "@id": "https://palang.dev/#website",
+          "name": "Pa Programming Language (palang)",
+          "alternateName": ["Pa", "Pa Language", "Pa Programming Language", "palang", "pa-lang"],
           "url": "https://palang.dev/"
         },
         {
+          "@type": "SoftwareSourceCode",
+          "@id": "https://palang.dev/#source",
+          "name": "Pa Programming Language (palang)",
+          "alternateName": ["Pa", "Pa Language", "palang", "pa-compiler", "pac"],
+          "description": "Open-source compiler and runtime for the Pa Programming Language (palang): 100% Python-syntax systems language compiled via LLVM to native C++ speed with contiguous RAII memory, compile-time race-free @parallel loops, zero-copy .paw Python interop, and JSON AI diagnostics.",
+          "url": "https://palang.dev/",
+          "codeRepository": "https://github.com/palang-dev/pa",
+          "codeSampleType": "full (compile ready) solution",
+          "programmingLanguage": ["Pa", "Python", "C", "LLVM IR"],
+          "runtimePlatform": "Linux, macOS, Windows (CPython 3.10–3.14)",
+          "version": "0.1.2",
+          "license": "https://opensource.org/licenses/MIT",
+          "author": {
+            "@type": "Organization",
+            "name": "Pa Authors",
+            "url": "https://palang.dev/"
+          },
+          "keywords": [
+            "Pa Programming Language",
+            "palang",
+            "AI-native systems language",
+            "Python syntax LLVM compiler",
+            "zero-copy Python extension",
+            "RAII memory",
+            "deterministic JSON diagnostics"
+          ],
+          "targetProduct": {
+            "@id": "https://palang.dev/#software"
+          },
+          "sameAs": [
+            "https://github.com/palang-dev/pa",
+            "https://pypi.org/project/pa-compiler/"
+          ]
+        },
+        {
           "@type": "SoftwareApplication",
-          "name": "Pa Language (pac)",
+          "@id": "https://palang.dev/#software",
+          "name": "Pa Programming Language Compiler (palang / pac)",
+          "alternateName": ["Pa Language", "palang", "pa-compiler", "pac"],
           "applicationCategory": "DeveloperApplication",
           "applicationSubCategory": "Compiler",
           "operatingSystem": "Linux, macOS, Windows",
@@ -49,7 +91,7 @@
             "https://github.com/palang-dev/pa",
             "https://pypi.org/project/pa-compiler/"
           ],
-          "description": "A statically compiled AI-native systems programming language with Python syntax, contiguous C++ RAII memory layout, LLVM native codegen, zero-copy .paw Python interop, and JSON AI diagnostics.",
+          "description": "A statically compiled AI-native systems programming language (Pa Programming Language / palang) with Python syntax, contiguous C++ RAII memory layout, LLVM native codegen, zero-copy .paw Python interop, and JSON AI diagnostics.",
           "offers": {
             "@type": "Offer",
             "price": "0",
@@ -162,7 +204,7 @@
         >
           <img
             src="pa-icon-128.png"
-            alt="Pa logo"
+            alt="Pa Programming Language (palang) logo"
             width="28"
             height="28"
             decoding="async"
@@ -252,18 +294,18 @@
           <div class="lg:col-span-5 flex flex-col items-start">
             <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-5">
               <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
-              <span>Open Source · MIT License · Linux · macOS · Windows</span>
+              <span>Pa Programming Language (palang) · MIT · Linux · macOS · Windows</span>
             </div>
 
             <h1 class="text-4xl sm:text-[42px] font-semibold tracking-tight leading-[1.08] text-ink-primary">
-              Pa Language —<br />
+              Pa Programming Language —<br />
               <span class="text-ink-secondary">The AI-Native Systems Language.</span>
             </h1>
 
             <p class="mt-5 text-[15px] leading-relaxed text-ink-secondary max-w-md">
-              AI-native compiler for ultra-fast, zero-copy Python acceleration
-              and effortless standalone execution. Deterministic JSON diagnostics
-              eliminate agent retry loops.
+              <strong class="text-ink-primary font-medium">palang</strong> compiles Python syntax via LLVM to native C++ speed
+              for zero-copy Python acceleration and effortless standalone execution.
+              Deterministic JSON diagnostics eliminate agent retry loops.
             </p>
 
             <!-- Interactive Terminal Install Box -->
@@ -907,6 +949,12 @@
           class="hover:text-ink-primary transition-colors"
         >
           Architecture
+        </a>
+        <a
+          href="llms.txt"
+          class="hover:text-ink-primary transition-colors"
+        >
+          llms.txt
         </a>
         <a
           href="https://github.com/palang-dev/pa/tree/main/skills"

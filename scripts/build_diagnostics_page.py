@@ -139,8 +139,8 @@ def _section(r: dict) -> str:
 
 def _head(recs: list[dict]) -> str:
     head, _ = _chrome()
-    title = "Diagnostics Reference: PA_E*** / PA_W*** Compiler Errors — Pa Language"
-    desc = (f"All {len(recs)} Pa compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a "
+    title = "Diagnostics Reference (PA_E*** / PA_W***) — Pa Programming Language (palang)"
+    desc = (f"All {len(recs)} Pa Programming Language (palang) compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a "
             "minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race.")
     head = re.sub(r"<title>.*?</title>", f"<title>{_e(title)}</title>", head, flags=re.S)
     head = re.sub(r'(<meta\s+name="description"\s+content=")[^"]*(")', lambda m: m.group(1) + _attr(desc) + m.group(2), head, flags=re.S)
@@ -151,7 +151,7 @@ def _head(recs: list[dict]) -> str:
         f'<link rel="canonical" href="{URL}" />\n  <link rel="alternate" type="application/json" href="diagnostics.json" title="Diagnostics Reference (JSON)" />',
         1,
     )
-    for prop in ("og:title", "twitter:title"):
+    for prop in ("og:title", "twitter:title", "og:image:alt", "twitter:image:alt"):
         head = re.sub(rf'(<meta (?:property|name)="{prop}" content=")[^"]*(")', lambda m: m.group(1) + _attr(title) + m.group(2), head)
     for prop in ("og:description", "twitter:description"):
         head = re.sub(rf'(<meta (?:property|name)="{prop}" content=")[^"]*(")', lambda m: m.group(1) + _attr(desc) + m.group(2), head, flags=re.S)
@@ -161,11 +161,11 @@ def _head(recs: list[dict]) -> str:
          "image": f"{BASE}/og-image.png",
          "author": {"@type": "Organization", "name": "Pa Authors", "url": f"{BASE}/"}},
         {"@type": "BreadcrumbList", "itemListElement": [
-            {"@type": "ListItem", "position": 1, "name": "Pa Language", "item": f"{BASE}/"},
+            {"@type": "ListItem", "position": 1, "name": "Pa Programming Language (palang)", "item": f"{BASE}/"},
             {"@type": "ListItem", "position": 2, "name": "Architecture Specification", "item": f"{BASE}/architecture.html"},
             {"@type": "ListItem", "position": 3, "name": "Diagnostics Reference", "item": URL}]},
         {"@type": "FAQPage", "mainEntity": [
-            {"@type": "Question", "url": r["url"], "name": f"What does Pa compiler {r['code']} ({r['title']}) mean and how do I fix it?",
+            {"@type": "Question", "url": r["url"], "name": f"What does Pa Programming Language (palang) compiler {r['code']} ({r['title']}) mean and how do I fix it?",
              "acceptedAnswer": {"@type": "Answer", "text": f"{r['cause']} Fix: {r['fix_strategy']}"}} for r in recs]},
     ]}
     block = '<script type="application/ld+json">\n    ' + json.dumps(ld, indent=2, ensure_ascii=False).replace("\n", "\n    ").replace("</", "<\\/") + "\n  </script>"
@@ -214,7 +214,7 @@ def build() -> tuple[str, str]:
           </nav>
           <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Diagnostics Reference</h1>
           <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">
-            Every error (<code class="ic">PA_E***</code>) and warning (<code class="ic">PA_W***</code>) the Pa compiler can emit — {n_err} errors, {n_warn} warnings — with why it fires, how to fix it, and a minimal example that triggers it.
+            Every error (<code class="ic">PA_E***</code>) and warning (<code class="ic">PA_W***</code>) emitted by the <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> compiler (<code class="ic">pac</code>) — {n_err} errors, {n_warn} warnings — with why it fires, how to fix it, and a minimal example that triggers it.
             Each code has a stable anchor such as <a href="#PA_E050" class="text-accent hover:underline"><code class="ic">#PA_E050</code></a>; the same data is available as
             <a href="diagnostics.json" class="text-accent hover:underline">diagnostics.json</a> for AI agents.
           </p>

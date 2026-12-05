@@ -3,33 +3,36 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>The .paw Boundary — Pa Architecture</title>
+  <title>The .paw Boundary — Pa Programming Language (palang) Architecture</title>
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta name="description" content="How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint." />
+  <meta name="description" content="How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint." />
   <link rel="canonical" href="https://palang.dev/architecture-paw.html" />
   <link rel="alternate" type="text/markdown" href="spec/architecture-paw.md" title="The .paw Boundary (Markdown)" />
   <meta property="og:type" content="article" />
-  <meta property="og:site_name" content="Pa Language" />
-  <meta property="og:title" content="The .paw Boundary — Pa Architecture" />
-  <meta property="og:description" content="How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint." />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
+  <meta property="og:title" content="The .paw Boundary — Pa Programming Language (palang) Architecture" />
+  <meta property="og:description" content="How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint." />
   <meta property="og:url" content="https://palang.dev/architecture-paw.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The .paw Boundary — Pa Programming Language (palang) Architecture" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="The .paw Boundary — Pa Architecture" />
-  <meta name="twitter:description" content="How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint." />
+  <meta name="twitter:title" content="The .paw Boundary — Pa Programming Language (palang) Architecture" />
+  <meta name="twitter:description" content="How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <meta name="twitter:image:alt" content="The .paw Boundary — Pa Programming Language (palang) Architecture" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@graph": [
         {
           "@type": "TechArticle",
-          "headline": "The .paw Boundary — Pa Architecture",
-          "description": "How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.",
+          "headline": "The .paw Boundary — Pa Programming Language (palang) Architecture",
+          "description": "How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint.",
           "url": "https://palang.dev/architecture-paw.html",
           "image": "https://palang.dev/og-image.png",
           "author": {
@@ -44,7 +47,7 @@
             {
               "@type": "ListItem",
               "position": 1,
-              "name": "Pa Language",
+              "name": "Pa Programming Language (palang)",
               "item": "https://palang.dev/"
             },
             {
@@ -78,7 +81,7 @@
     <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
-          <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
+          <img src="pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v0.1.2 · MIT</span>
       </div>
@@ -152,7 +155,7 @@
           </div>
         </div>
         <h1 class="doc-h1">The .paw Boundary</h1>
-        <p class="doc-lead">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p>
+        <p class="doc-lead">How the Pa Programming Language (palang) crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit, and runtime footprint.</p>
       </header>
 
       <article class="doc-prose">
