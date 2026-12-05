@@ -28,15 +28,19 @@ from pathlib import Path
 DEFAULT_LLVM_VERSION = "19.1.7"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Prune non-host / gigantic SIMD & GPU intrinsic headers from lib/clang/<ver>/include
-_PRUNE_CLANG_HEADER_PREFIXES = (
-    "altivec", "amx", "arm", "avx512", "avx10", "cet", "cldemote", "clflush", "clwb", "clzero",
-    "cmpccxadd", "crc32", "enqcmd", "f16c", "fma", "gfni", "hexagon", "hlsl", "hreset", "htm",
-    "invpcid", "keylocker", "larch", "lasx", "lsx", "lwp", "lzcnt", "mm3dnow", "movdir", "msa",
-    "mwaitx", "opencl", "pconfig", "pku", "popcnt", "ppc", "prfch", "ptwrite", "raoint", "rdpru",
-    "rdseed", "riscv", "rtm", "s390", "serialize", "sgx", "sha", "shstk", "sifive", "sm3", "sm4",
-    "tbm", "tsxldtrk", "uintr", "usermsr", "vaes", "vecintrin", "velintrin", "vpclmul", "waitpkg",
-    "wasm", "wbnoinvd", "x86gprintrin", "xop", "xsave", "xtest",
+# Prune non-host / GPU / exotic-arch intrinsic headers from lib/clang/<ver>/include.
+# Keep host-arch intrinsics intact (e.g. Windows <windows.h> -> <winnt.h> -> <immintrin.h> -> <x86gprintrin.h>).
+_PRUNE_CLANG_COMMON_PREFIXES = (
+    "altivec", "hexagon", "hlsl", "larch", "lasx", "lsx", "msa", "opencl",
+    "ppc", "riscv", "s390", "sifive", "vecintrin", "velintrin", "wasm",
+)
+_PRUNE_CLANG_X86_ONLY_PREFIXES = (
+    "amx", "avx", "bmi", "cet", "cldemote", "clflush", "clwb", "clzero", "cmpccxadd",
+    "enqcmd", "f16c", "fma", "gfni", "hreset", "htm", "immintrin", "invpcid", "keylocker",
+    "lwp", "lzcnt", "mm3dnow", "movdir", "mwaitx", "pconfig", "pku", "pmmintrin", "popcnt",
+    "prfch", "ptwrite", "raoint", "rdpru", "rdseed", "rtm", "serialize", "sgx", "sha",
+    "shstk", "sm3", "sm4", "sse", "tbm", "tsxldtrk", "uintr", "usermsr", "vaes", "vpclmul",
+    "waitpkg", "wbnoinvd", "x86", "xmmintrin", "xop", "xsave", "xtest",
 )
 _PRUNE_CLANG_SUBDIRS = ("cuda_wrappers", "openmp_wrappers", "ppc_wrappers", "zos_wrappers", "llvm_libc_wrappers", "hlsl")
 
@@ -313,7 +317,7 @@ def install_shims(bin_dir: Path) -> None:
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def copy_pruned_clang_headers(build_dir: Path, out_root: Path, llvm_version: str) -> None:
+def copy_pruned_clang_headers(build_dir: Path, out_root: Path, llvm_version: str, target: str = "") -> None:
     major = llvm_version.split(".")[0]
     candidates = [
         build_dir / "lib" / "clang" / major / "include",
@@ -322,6 +326,11 @@ def copy_pruned_clang_headers(build_dir: Path, out_root: Path, llvm_version: str
     src_inc = next((c for c in candidates if c.is_dir()), None)
     if src_inc is None:
         return
+    prune_prefixes = list(_PRUNE_CLANG_COMMON_PREFIXES)
+    if target == "X86":
+        prune_prefixes.append("arm")
+    elif target == "AArch64":
+        prune_prefixes.extend(_PRUNE_CLANG_X86_ONLY_PREFIXES)
     dst_inc = out_root / "lib" / "clang" / major / "include"
     dst_inc.mkdir(parents=True, exist_ok=True)
     for item in src_inc.iterdir():
@@ -331,7 +340,7 @@ def copy_pruned_clang_headers(build_dir: Path, out_root: Path, llvm_version: str
                 continue
             shutil.copytree(item, dst_inc / item.name, dirs_exist_ok=True)
         elif item.is_file():
-            if any(lname.startswith(p) for p in _PRUNE_CLANG_HEADER_PREFIXES):
+            if any(lname.startswith(p) for p in prune_prefixes):
                 continue
             shutil.copy2(item, dst_inc / item.name)
 
@@ -501,12 +510,13 @@ def precompile_runtime_core(out_root: Path, triple: str, llvm_version: str) -> b
 
 def measure_compressed_mb(root: Path) -> tuple[float, float]:
     raw_bytes = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink())
-    with tempfile.NamedTemporaryFile(suffix=".zip", delete=True) as tmp:
-        with zipfile.ZipFile(tmp.name, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    with tempfile.TemporaryDirectory(prefix="pa_tc_zip_") as tmpdir:
+        zip_path = Path(tmpdir) / "toolchain.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             for p in sorted(root.rglob("*")):
                 if p.is_file() and not p.is_symlink():
                     zf.write(p, p.relative_to(root))
-        comp_bytes = os.path.getsize(tmp.name)
+        comp_bytes = zip_path.stat().st_size
     return raw_bytes / (1024 * 1024), comp_bytes / (1024 * 1024)
 
 
@@ -536,7 +546,7 @@ def main() -> int:
     shutil.copy2(llvm_bin, dst_llvm)
     strip_binary(dst_llvm)
     install_shims(out_root / "bin")
-    copy_pruned_clang_headers(work_dir / "build", out_root, args.llvm_version)
+    copy_pruned_clang_headers(work_dir / "build", out_root, args.llvm_version, target)
 
     has_sysroot = False
     if args.bundle_sysroot:
