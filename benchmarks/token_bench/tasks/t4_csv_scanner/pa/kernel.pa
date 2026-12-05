@@ -1,0 +1,118 @@
+@struct
+class CsvState:
+    rows: int
+    fields: int
+    quoted: int
+    max_len: int
+    payload: int
+    cur_len: int
+    mode: int
+    row_has_data: int
+    err: int
+
+
+def finish_field(st) -> void:
+    st.fields += 1
+    st.payload += st.cur_len
+    if st.cur_len > st.max_len:
+        st.max_len = st.cur_len
+    st.cur_len = 0
+    st.mode = 0
+
+
+def finish_row(st) -> void:
+    finish_field(mut(st))
+    st.rows += 1
+    st.row_has_data = 0
+
+
+def step_start(st, b) -> void:
+    if b == 34:
+        st.mode = 2
+        st.quoted += 1
+        st.row_has_data = 1
+        return
+    if b == 44:
+        st.fields += 1
+        st.row_has_data = 1
+        return
+    if b == 10:
+        if st.row_has_data != 0:
+            finish_row(mut(st))
+        return
+    st.mode = 1
+    st.cur_len = 1
+    st.row_has_data = 1
+
+
+def step_unquoted(st, b) -> void:
+    if b == 44:
+        finish_field(mut(st))
+        return
+    if b == 10:
+        finish_row(mut(st))
+        return
+    st.cur_len += 1
+
+
+def step_after_quote(st, b) -> void:
+    if b == 34:
+        st.cur_len += 1
+        st.mode = 2
+        return
+    if b == 44:
+        finish_field(mut(st))
+        return
+    if b == 10:
+        finish_row(mut(st))
+        return
+    st.err = 1
+
+
+def step_byte(st, b) -> void:
+    if st.mode == 0:
+        step_start(mut(st), b)
+        return
+    if st.mode == 1:
+        step_unquoted(mut(st), b)
+        return
+    if st.mode == 2:
+        if b == 34:
+            st.mode = 3
+        else:
+            st.cur_len += 1
+        return
+    step_after_quote(mut(st), b)
+
+
+def finalize_stats(st, out_stats) -> int:
+    if st.mode == 2:
+        return -1
+    if st.row_has_data != 0:
+        finish_row(mut(st))
+    out_stats[0] = st.rows
+    out_stats[1] = st.fields
+    out_stats[2] = st.quoted
+    out_stats[3] = st.max_len
+    out_stats[4] = st.payload
+    return 0
+
+
+@export
+def scan_csv(data: span[u8], out_stats: span[int]) -> int:
+    if len(out_stats) != 5:
+        return -1
+    st = CsvState(rows=0, fields=0, quoted=0, max_len=0, payload=0, cur_len=0, mode=0, row_has_data=0, err=0)
+    n = len(data)
+    i = 0
+    while i < n:
+        b = int(data[i])
+        if b == 13 and st.mode != 2:
+            if i + 1 < n and int(data[i + 1]) == 10:
+                i += 1
+            b = 10
+        step_byte(mut(st), b)
+        if st.err != 0:
+            return -1
+        i += 1
+    return finalize_stats(mut(st), mut(out_stats))

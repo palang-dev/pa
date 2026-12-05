@@ -1,0 +1,858 @@
+{
+  "env": {
+    "platform": "Linux x86_64",
+    "python": "3.12.16",
+    "pac": "pac 0.1.2",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cython": "3.3.2"
+  },
+  "tasks": [
+    {
+      "task": "t1_levenshtein_batch",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 435,
+            "cl100k": 439,
+            "bytes": 1357,
+            "sloc": 49
+          },
+          "source_only": {
+            "o200k": 435,
+            "cl100k": 439,
+            "bytes": 1357,
+            "sloc": 49
+          },
+          "code_only": {
+            "o200k": 435,
+            "cl100k": 439,
+            "bytes": 1355,
+            "sloc": 49
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 494,
+            "cl100k": 497,
+            "bytes": 1510,
+            "sloc": 56
+          },
+          "source_only": {
+            "o200k": 494,
+            "cl100k": 497,
+            "bytes": 1510,
+            "sloc": 56
+          },
+          "code_only": {
+            "o200k": 494,
+            "cl100k": 497,
+            "bytes": 1506,
+            "sloc": 56
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 834,
+            "cl100k": 836,
+            "bytes": 2655,
+            "sloc": 89
+          },
+          "source_only": {
+            "o200k": 767,
+            "cl100k": 769,
+            "bytes": 2406,
+            "sloc": 78
+          },
+          "code_only": {
+            "o200k": 767,
+            "cl100k": 769,
+            "bytes": 2402,
+            "sloc": 78
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 960,
+            "cl100k": 960,
+            "bytes": 3001,
+            "sloc": 106
+          },
+          "source_only": {
+            "o200k": 891,
+            "cl100k": 891,
+            "bytes": 2798,
+            "sloc": 97
+          },
+          "code_only": {
+            "o200k": 883,
+            "cl100k": 883,
+            "bytes": 2770,
+            "sloc": 96
+          },
+          "algo_only": {
+            "o200k": 532,
+            "cl100k": 531,
+            "bytes": 1582,
+            "sloc": 62
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 172.6341,
+        "pa": 3.5951,
+        "cython": 1.567,
+        "rust_pyo3": 2.285
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 0.677,
+          "so_bytes": 32792
+        },
+        "cython": {
+          "build_s": 8.098,
+          "so_bytes": 1243520
+        },
+        "rust_pyo3": {
+          "build_s": 0.097,
+          "so_bytes": 553688
+        }
+      }
+    },
+    {
+      "task": "t2_utm_convert",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 1010,
+            "cl100k": 1005,
+            "bytes": 2329,
+            "sloc": 66
+          },
+          "source_only": {
+            "o200k": 1010,
+            "cl100k": 1005,
+            "bytes": 2329,
+            "sloc": 66
+          },
+          "code_only": {
+            "o200k": 1010,
+            "cl100k": 1005,
+            "bytes": 2322,
+            "sloc": 66
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 1193,
+            "cl100k": 1183,
+            "bytes": 2735,
+            "sloc": 86
+          },
+          "source_only": {
+            "o200k": 1193,
+            "cl100k": 1183,
+            "bytes": 2735,
+            "sloc": 86
+          },
+          "code_only": {
+            "o200k": 1193,
+            "cl100k": 1183,
+            "bytes": 2721,
+            "sloc": 86
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 1363,
+            "cl100k": 1357,
+            "bytes": 3523,
+            "sloc": 94
+          },
+          "source_only": {
+            "o200k": 1291,
+            "cl100k": 1285,
+            "bytes": 3253,
+            "sloc": 82
+          },
+          "code_only": {
+            "o200k": 1291,
+            "cl100k": 1285,
+            "bytes": 3246,
+            "sloc": 82
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 1828,
+            "cl100k": 1819,
+            "bytes": 4943,
+            "sloc": 140
+          },
+          "source_only": {
+            "o200k": 1762,
+            "cl100k": 1753,
+            "bytes": 4746,
+            "sloc": 131
+          },
+          "code_only": {
+            "o200k": 1754,
+            "cl100k": 1745,
+            "bytes": 4716,
+            "sloc": 130
+          },
+          "algo_only": {
+            "o200k": 1181,
+            "cl100k": 1177,
+            "bytes": 2887,
+            "sloc": 90
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 210.6403,
+        "pa": 9.7409,
+        "cython": 11.6161,
+        "rust_pyo3": 9.8161
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 0.681,
+          "so_bytes": 32984
+        },
+        "cython": {
+          "build_s": 8.33,
+          "so_bytes": 1246648
+        },
+        "rust_pyo3": {
+          "build_s": 0.032,
+          "so_bytes": 562592
+        }
+      }
+    },
+    {
+      "task": "t3_crc32_sha256",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 1021,
+            "cl100k": 1015,
+            "bytes": 2710,
+            "sloc": 84
+          },
+          "source_only": {
+            "o200k": 1021,
+            "cl100k": 1015,
+            "bytes": 2710,
+            "sloc": 84
+          },
+          "code_only": {
+            "o200k": 1021,
+            "cl100k": 1015,
+            "bytes": 2697,
+            "sloc": 84
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 1471,
+            "cl100k": 1467,
+            "bytes": 3823,
+            "sloc": 137
+          },
+          "source_only": {
+            "o200k": 1471,
+            "cl100k": 1467,
+            "bytes": 3823,
+            "sloc": 137
+          },
+          "code_only": {
+            "o200k": 1471,
+            "cl100k": 1467,
+            "bytes": 3801,
+            "sloc": 137
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 1648,
+            "cl100k": 1636,
+            "bytes": 4582,
+            "sloc": 139
+          },
+          "source_only": {
+            "o200k": 1576,
+            "cl100k": 1564,
+            "bytes": 4312,
+            "sloc": 127
+          },
+          "code_only": {
+            "o200k": 1576,
+            "cl100k": 1564,
+            "bytes": 4299,
+            "sloc": 127
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 1524,
+            "cl100k": 1512,
+            "bytes": 4357,
+            "sloc": 142
+          },
+          "source_only": {
+            "o200k": 1457,
+            "cl100k": 1445,
+            "bytes": 4159,
+            "sloc": 133
+          },
+          "code_only": {
+            "o200k": 1449,
+            "cl100k": 1437,
+            "bytes": 4127,
+            "sloc": 132
+          },
+          "algo_only": {
+            "o200k": 1226,
+            "cl100k": 1214,
+            "bytes": 3389,
+            "sloc": 113
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 552.791,
+        "pa": 1.5816,
+        "cython": 1.8153,
+        "rust_pyo3": 1.106
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 1.113,
+          "so_bytes": 57840
+        },
+        "cython": {
+          "build_s": 8.339,
+          "so_bytes": 1230792
+        },
+        "rust_pyo3": {
+          "build_s": 0.033,
+          "so_bytes": 554520
+        }
+      }
+    },
+    {
+      "task": "t4_csv_scanner",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 762,
+            "cl100k": 762,
+            "bytes": 2883,
+            "sloc": 103
+          },
+          "source_only": {
+            "o200k": 762,
+            "cl100k": 762,
+            "bytes": 2883,
+            "sloc": 103
+          },
+          "code_only": {
+            "o200k": 762,
+            "cl100k": 762,
+            "bytes": 2883,
+            "sloc": 103
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 769,
+            "cl100k": 769,
+            "bytes": 2434,
+            "sloc": 102
+          },
+          "source_only": {
+            "o200k": 769,
+            "cl100k": 769,
+            "bytes": 2434,
+            "sloc": 102
+          },
+          "code_only": {
+            "o200k": 769,
+            "cl100k": 769,
+            "bytes": 2418,
+            "sloc": 102
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 836,
+            "cl100k": 836,
+            "bytes": 3431,
+            "sloc": 109
+          },
+          "source_only": {
+            "o200k": 769,
+            "cl100k": 769,
+            "bytes": 3182,
+            "sloc": 98
+          },
+          "code_only": {
+            "o200k": 769,
+            "cl100k": 769,
+            "bytes": 3180,
+            "sloc": 98
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 1006,
+            "cl100k": 1006,
+            "bytes": 4075,
+            "sloc": 139
+          },
+          "source_only": {
+            "o200k": 940,
+            "cl100k": 940,
+            "bytes": 3878,
+            "sloc": 130
+          },
+          "code_only": {
+            "o200k": 932,
+            "cl100k": 932,
+            "bytes": 3851,
+            "sloc": 129
+          },
+          "algo_only": {
+            "o200k": 715,
+            "cl100k": 715,
+            "bytes": 3127,
+            "sloc": 110
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 138.6183,
+        "pa": 4.4693,
+        "cython": 1.1772,
+        "rust_pyo3": 1.1703
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 0.652,
+          "so_bytes": 32864
+        },
+        "cython": {
+          "build_s": 8.053,
+          "so_bytes": 1222720
+        },
+        "rust_pyo3": {
+          "build_s": 0.033,
+          "so_bytes": 550184
+        }
+      }
+    },
+    {
+      "task": "t5_sliding_window",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 396,
+            "cl100k": 396,
+            "bytes": 1222,
+            "sloc": 39
+          },
+          "source_only": {
+            "o200k": 396,
+            "cl100k": 396,
+            "bytes": 1222,
+            "sloc": 39
+          },
+          "code_only": {
+            "o200k": 396,
+            "cl100k": 396,
+            "bytes": 1222,
+            "sloc": 39
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 619,
+            "cl100k": 612,
+            "bytes": 1856,
+            "sloc": 60
+          },
+          "source_only": {
+            "o200k": 619,
+            "cl100k": 612,
+            "bytes": 1856,
+            "sloc": 60
+          },
+          "code_only": {
+            "o200k": 619,
+            "cl100k": 612,
+            "bytes": 1848,
+            "sloc": 60
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 651,
+            "cl100k": 650,
+            "bytes": 2240,
+            "sloc": 64
+          },
+          "source_only": {
+            "o200k": 584,
+            "cl100k": 583,
+            "bytes": 1991,
+            "sloc": 53
+          },
+          "code_only": {
+            "o200k": 584,
+            "cl100k": 583,
+            "bytes": 1989,
+            "sloc": 53
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 1043,
+            "cl100k": 1047,
+            "bytes": 3300,
+            "sloc": 100
+          },
+          "source_only": {
+            "o200k": 977,
+            "cl100k": 981,
+            "bytes": 3100,
+            "sloc": 91
+          },
+          "code_only": {
+            "o200k": 969,
+            "cl100k": 973,
+            "bytes": 3073,
+            "sloc": 90
+          },
+          "algo_only": {
+            "o200k": 490,
+            "cl100k": 490,
+            "bytes": 1493,
+            "sloc": 53
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 885.9135,
+        "pa": 11.1745,
+        "cython": 9.8836,
+        "rust_pyo3": 11.5472
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 0.689,
+          "so_bytes": 32872
+        },
+        "cython": {
+          "build_s": 8.126,
+          "so_bytes": 1229208
+        },
+        "rust_pyo3": {
+          "build_s": 0.032,
+          "so_bytes": 554936
+        }
+      }
+    },
+    {
+      "task": "t6_raytracer",
+      "tokens": {
+        "python": {
+          "deliverable": {
+            "o200k": 2231,
+            "cl100k": 2221,
+            "bytes": 5733,
+            "sloc": 146
+          },
+          "source_only": {
+            "o200k": 2231,
+            "cl100k": 2221,
+            "bytes": 5733,
+            "sloc": 146
+          },
+          "code_only": {
+            "o200k": 2228,
+            "cl100k": 2221,
+            "bytes": 5696,
+            "sloc": 146
+          },
+          "files": [
+            "py/kernel.py"
+          ]
+        },
+        "pa": {
+          "deliverable": {
+            "o200k": 2741,
+            "cl100k": 2730,
+            "bytes": 6823,
+            "sloc": 168
+          },
+          "source_only": {
+            "o200k": 2741,
+            "cl100k": 2730,
+            "bytes": 6823,
+            "sloc": 168
+          },
+          "code_only": {
+            "o200k": 2737,
+            "cl100k": 2729,
+            "bytes": 6777,
+            "sloc": 168
+          },
+          "files": [
+            "pa/kernel.pa"
+          ]
+        },
+        "cython": {
+          "deliverable": {
+            "o200k": 2821,
+            "cl100k": 2817,
+            "bytes": 7556,
+            "sloc": 189
+          },
+          "source_only": {
+            "o200k": 2749,
+            "cl100k": 2745,
+            "bytes": 7286,
+            "sloc": 177
+          },
+          "code_only": {
+            "o200k": 2746,
+            "cl100k": 2745,
+            "bytes": 7247,
+            "sloc": 177
+          },
+          "files": [
+            "cython/kernel.pyx",
+            "cython/setup.py"
+          ]
+        },
+        "rust_pyo3": {
+          "deliverable": {
+            "o200k": 2852,
+            "cl100k": 2845,
+            "bytes": 8227,
+            "sloc": 246
+          },
+          "source_only": {
+            "o200k": 2786,
+            "cl100k": 2780,
+            "bytes": 8032,
+            "sloc": 237
+          },
+          "code_only": {
+            "o200k": 2778,
+            "cl100k": 2772,
+            "bytes": 7995,
+            "sloc": 236
+          },
+          "algo_only": {
+            "o200k": 2541,
+            "cl100k": 2535,
+            "bytes": 7216,
+            "sloc": 211
+          },
+          "files": [
+            "rust_pyo3/src/lib.rs",
+            "rust_pyo3/Cargo.toml"
+          ]
+        }
+      },
+      "runtime_ms": {
+        "python": 1689.7508,
+        "pa": 10.8414,
+        "cython": 8.2211,
+        "rust_pyo3": 10.5002
+      },
+      "build": {
+        "python": {
+          "build_s": 0.0,
+          "so_bytes": 0
+        },
+        "pa": {
+          "build_s": 0.865,
+          "so_bytes": 37520
+        },
+        "cython": {
+          "build_s": 9.401,
+          "so_bytes": 1276952
+        },
+        "rust_pyo3": {
+          "build_s": 0.032,
+          "so_bytes": 556160
+        }
+      }
+    }
+  ],
+  "totals": {
+    "python": {
+      "deliverable_o200k": 5855,
+      "deliverable_cl100k": 5838,
+      "source_only_o200k": 5855,
+      "code_only_o200k": 5852,
+      "sloc": 487,
+      "avg_so_kb": 0.0,
+      "geo_mean_speedup": 1.0
+    },
+    "pa": {
+      "deliverable_o200k": 7287,
+      "deliverable_cl100k": 7258,
+      "source_only_o200k": 7287,
+      "code_only_o200k": 7283,
+      "sloc": 609,
+      "avg_so_kb": 36.93,
+      "geo_mean_speedup": 71.98
+    },
+    "cython": {
+      "deliverable_o200k": 8153,
+      "deliverable_cl100k": 8132,
+      "source_only_o200k": 7736,
+      "code_only_o200k": 7733,
+      "sloc": 684,
+      "avg_so_kb": 1212.54,
+      "geo_mean_speedup": 104.73
+    },
+    "rust_pyo3": {
+      "deliverable_o200k": 9213,
+      "deliverable_cl100k": 9189,
+      "source_only_o200k": 8813,
+      "code_only_o200k": 8765,
+      "sloc": 873,
+      "avg_so_kb": 542.33,
+      "geo_mean_speedup": 102.87
+    },
+    "rust_algo": {
+      "deliverable_o200k": 6685,
+      "deliverable_cl100k": 6662,
+      "source_only_o200k": 6685,
+      "code_only_o200k": 6685,
+      "sloc": 639,
+      "avg_so_kb": 0.0,
+      "geo_mean_speedup": 0.0
+    }
+  },
+  "skills": {
+    "skills/pa-py/SKILL.md": {
+      "o200k": 1129,
+      "cl100k": 1137,
+      "bytes": 4301,
+      "sloc": 43
+    },
+    "skills/py-to-pa/SKILL.md": {
+      "o200k": 3247,
+      "cl100k": 3241,
+      "bytes": 11756,
+      "sloc": 66
+    },
+    "site/llms.txt": {
+      "o200k": 3962,
+      "cl100k": 3934,
+      "bytes": 14707,
+      "sloc": 89
+    },
+    "skills/pa-coder/SKILL.md": {
+      "o200k": 4872,
+      "cl100k": 4865,
+      "bytes": 17426,
+      "sloc": 86
+    }
+  }
+}
