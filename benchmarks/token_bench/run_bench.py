@@ -362,6 +362,7 @@ def render_markdown(report: dict) -> str:
 def collect_skills_info() -> dict[str, dict]:
     repo_root = ROOT.parent.parent
     skill_paths = [
+        "skills/core_cheatsheet.md",
         "skills/pa-py/SKILL.md",
         "skills/py-to-pa/SKILL.md",
         "site/llms.txt",

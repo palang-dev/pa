@@ -830,29 +830,35 @@
     }
   },
   "skills": {
+    "skills/core_cheatsheet.md": {
+      "o200k": 450,
+      "cl100k": 448,
+      "bytes": 1422,
+      "sloc": 12
+    },
     "skills/pa-py/SKILL.md": {
-      "o200k": 1129,
-      "cl100k": 1137,
-      "bytes": 4301,
-      "sloc": 43
+      "o200k": 1197,
+      "cl100k": 1204,
+      "bytes": 4564,
+      "sloc": 44
     },
     "skills/py-to-pa/SKILL.md": {
-      "o200k": 3247,
-      "cl100k": 3241,
-      "bytes": 11756,
-      "sloc": 66
+      "o200k": 568,
+      "cl100k": 567,
+      "bytes": 2176,
+      "sloc": 20
     },
     "site/llms.txt": {
-      "o200k": 3962,
-      "cl100k": 3934,
-      "bytes": 14707,
-      "sloc": 89
+      "o200k": 4867,
+      "cl100k": 4827,
+      "bytes": 17809,
+      "sloc": 97
     },
     "skills/pa-coder/SKILL.md": {
-      "o200k": 4872,
-      "cl100k": 4865,
-      "bytes": 17426,
-      "sloc": 86
+      "o200k": 810,
+      "cl100k": 801,
+      "bytes": 2849,
+      "sloc": 18
     }
   }
 }

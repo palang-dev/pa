@@ -53,10 +53,11 @@ Static Pa skill/spec prefixes (`SKILL.md` / `llms.txt`) remain byte-identical ac
 
 | Skill / Spec File | Bytes | Tokens (`o200k`) | Steady-State Cached Read Cost (`0.1×` weight) | Equivalent Output Tokens (`5×` weight) |
 | --- | ---: | ---: | ---: | ---: |
-| `skills/pa-py/SKILL.md` | 4,301 | 1,129 | 112.9 weighted | 22.6 output tok |
-| `skills/py-to-pa/SKILL.md` | 11,756 | 3,247 | 324.7 weighted | 64.9 output tok |
-| `site/llms.txt` | 14,707 | 3,962 | 396.2 weighted | 79.2 output tok |
-| `skills/pa-coder/SKILL.md` | 17,426 | 4,872 | 487.2 weighted | 97.4 output tok |
+| `skills/core_cheatsheet.md` | 1,422 | 450 | 45.0 weighted | 9.0 output tok |
+| `skills/pa-py/SKILL.md` | 4,564 | 1,197 | 119.7 weighted | 23.9 output tok |
+| `skills/py-to-pa/SKILL.md` | 2,176 | 568 | 56.8 weighted | 11.4 output tok |
+| `site/llms.txt` | 17,809 | 4,867 | 486.7 weighted | 97.3 output tok |
+| `skills/pa-coder/SKILL.md` | 2,849 | 810 | 81.0 weighted | 16.2 output tok |
 
 ### 5.2 Single-Shot Effective Billing Tokens (6 Tasks, Zero Retries Assumed)
 
@@ -64,13 +65,13 @@ Using standard API pricing weights (`Cached Input = 0.1×`, `Cache Write = 1.25�
 
 | Scenario (6 Tasks) | Output Tokens (`5.0×`) | Skill Cache Write (1×) | Skill Cache Read (100% Hit) | Total Weighted Tokens | vs Rust+PyO3 | Steady-State Per-Task Avg |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Pa + `pa-py` Skill (100% Cache)** | 36,435 | 1,411 | 564 | **38,411** | -16.6% | 6,185 |
-| **Pa + `py-to-pa` Skill (100% Cache)** | 36,435 | 4,059 | 1,624 | **42,117** | -8.6% | 6,397 |
-| **Pa + full `llms.txt` (100% Cache)** | 36,435 | 4,952 | 1,981 | **43,368** | -5.9% | 6,469 |
+| **Pa + `pa-py` Skill (100% Cache)** | 36,435 | 1,496 | 598 | **38,530** | -16.4% | 6,192 |
+| **Pa + `py-to-pa` Skill (100% Cache)** | 36,435 | 710 | 284 | **37,429** | -18.7% | 6,129 |
+| **Pa + full `llms.txt` (100% Cache)** | 36,435 | 6,084 | 2,434 | **44,952** | -2.4% | 6,559 |
 | Cython (0-shot, `.pyx + setup.py`) | 40,765 | 0 | 0 | **40,765** | -11.5% | 6,794 |
 | Rust + PyO3 (0-shot, `lib.rs + Cargo.toml`) | 46,065 | 0 | 0 | **46,065** | 0.0% | 7,678 |
 
-- **Break-even vs Rust+PyO3 (even with ZERO Rust compile retries)**: steady-state Pa saves **1,209** weighted tokens/task (full `llms.txt` cached), paying off the one-time cache write in **~4.1 tasks** (or **< 1 task** with `pa-py` Skill).
-- **Break-even vs Cython (with ZERO Cython compile retries)**: steady-state Pa saves **325** weighted tokens/task with full `llms.txt` cached (~**15.2 tasks** break-even; with `pa-py` Skill: **609** saved/task, ~**2.3 tasks**).
+- **Break-even vs Rust+PyO3 (even with ZERO Rust compile retries)**: steady-state Pa saves **1,118** weighted tokens/task (full `llms.txt` cached), paying off the one-time cache write in **~5.4 tasks** (or **< 1 task** with `pa-py` Skill).
+- **Break-even vs Cython (with ZERO Cython compile retries)**: steady-state Pa saves **235** weighted tokens/task with full `llms.txt` cached (~**25.9 tasks** break-even; with `pa-py` Skill: **602** saved/task, ~**2.5 tasks**).
 - **Phase 2 Amplification**: Any real compile/borrow-checker/nogil retry round adds uncached error logs + an entire extra `5.0×` Output turn, which further widens Pa's net cost advantage.
 
