@@ -3,26 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Architecture Specification — Pa Language</title>
+  <title>Pa Architecture &amp; Specification — Pa Language</title>
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta
-    name="description"
-    content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference."
-  />
+  <meta name="description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <link rel="canonical" href="https://palang.dev/architecture.html" />
+  <link rel="alternate" type="text/markdown" href="spec/architecture.md" title="Pa Architecture &amp; Specification (Markdown)" />
+  <link rel="alternate" type="text/plain" href="llms-full.txt" title="Complete Pa Architecture Specification (Plain Markdown)" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Pa Language" />
-  <meta property="og:title" content="Architecture Specification — Pa Language" />
-  <meta property="og:description" content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference." />
+  <meta property="og:title" content="Pa Architecture &amp; Specification — Pa Language" />
+  <meta property="og:description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <meta property="og:url" content="https://palang.dev/architecture.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Architecture Specification — Pa Language" />
-  <meta name="twitter:description" content="Pa architecture and engineering specification, split into focused pages: language core, memory &amp; runtime, the .paw boundary, compiler &amp; tooling, and the diagnostics reference." />
+  <meta name="twitter:title" content="Pa Architecture &amp; Specification — Pa Language" />
+  <meta name="twitter:description" content="Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics." />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <script type="application/ld+json">
     {
@@ -30,8 +29,8 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "headline": "Architecture Specification — Pa Language",
-          "description": "Pa architecture and engineering specification, split into focused pages: language core, memory & runtime, the .paw boundary, compiler & tooling, and the diagnostics reference.",
+          "headline": "Pa Architecture & Specification — Pa Language",
+          "description": "Pa architecture and engineering specification: two-zone .pa/.paw model, contiguous RAII memory, @parallel loops, LLVM compiler pipeline, and AI diagnostics.",
           "url": "https://palang.dev/architecture.html",
           "image": "https://palang.dev/og-image.png",
           "author": {
@@ -60,83 +59,23 @@
       ]
     }
   </script>
-
-  <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
-
-  <!-- Precompiled Tailwind CSS -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="extra.css" />
-
-  <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
-
-  <style>
-    :root { color-scheme: dark; }
-    body {
-      background-color: #09090B;
-      color: #FAFAFA;
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-    }
-    .hairline { border-color: rgba(255, 255, 255, 0.08); }
-    .tok-kw { color: #C4B5FD; }
-    .tok-id { color: #FAFAFA; }
-    .tok-op { color: #A1A1AA; }
-    .tok-cm { color: #52525B; }
-    pre::-webkit-scrollbar { height: 6px; }
-    pre::-webkit-scrollbar-track { background: #111113; }
-    pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }
-    code.ic {
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.78rem;
-      color: #FAFAFA;
-      background: #111113;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 0.08rem 0.35rem;
-      border-radius: 0.25rem;
-    }
-    .spec-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
-    .spec-table th {
-      text-align: left;
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #A1A1AA;
-      background: #09090B;
-      padding: 0.65rem 0.85rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .spec-table td {
-      padding: 0.65rem 0.85rem;
-      color: #A1A1AA;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      vertical-align: top;
-      line-height: 1.55;
-    }
-    .spec-table tr:last-child td { border-bottom: 0; }
-    .spec-table td:first-child { color: #FAFAFA; }
-  </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
 
   <!-- NAVBAR -->
   <header class="sticky top-0 z-50 bg-canvas border-b hairline">
-    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+    <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
           <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
-        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
-          v0.1.2 · MIT
-        </span>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v0.1.2 · MIT</span>
       </div>
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
@@ -145,34 +84,14 @@
         <a href="architecture.html" class="text-ink-primary">Architecture</a>
         <a href="diagnostics.html" class="hover:text-ink-primary transition-colors">Diagnostics</a>
         <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
-        <a
-          href="https://github.com/palang-dev/pa"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
-        >
-          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-          <span>GitHub</span>
+        <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors">
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
         </a>
       </nav>
 
-      <button
-        id="mobile-menu-btn"
-        type="button"
-        aria-label="Toggle navigation"
-        aria-expanded="false"
-        aria-controls="mobile-menu"
-        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
-      >
-        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="7" x2="20" y2="7" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <line x1="4" y1="17" x2="20" y2="17" />
-        </svg>
-        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="6" y1="6" x2="18" y2="18" />
-          <line x1="18" y1="6" x2="6" y2="18" />
-        </svg>
+      <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="mobile-menu" class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors">
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="17" x2="20" y2="17" /></svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
       </button>
     </div>
 
@@ -180,103 +99,156 @@
       <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
       <a href="architecture.html" class="block py-2 text-ink-primary">Architecture</a>
-        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
+      <a href="diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">Diagnostics</a>
       <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
-      <a
-        href="https://github.com/palang-dev/pa"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
-      >
-        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-        <span>GitHub</span>
+      <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors">
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
       </a>
     </nav>
   </header>
-
   <!-- DOCS LAYOUT -->
-  <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
-    <main class="min-w-0 space-y-12">
-      <div class="pb-8 border-b hairline">
-        <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-4">
-          <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
-          <span>Engineering Specification · v0.1.2 · 5 focused pages</span>
-        </div>
-        <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">Pa Architecture &amp; Specification</h1>
-        <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">
-          <strong class="text-ink-primary font-medium">Inspired by Python, 100% Python-syntax compatible. Written by AI, auditable by humans.</strong>
-          Pa (<code class="ic">.pa</code>) compiles clean, zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code — while reaching the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.
-          The specification is split into short, independently linkable pages so humans and AI agents can fetch exactly the part they need.
-        </p>
+  <div class="docs-shell">
+    <aside class="docs-left" aria-label="Architecture navigation">
+      <div class="doc-sidebar-label">Architecture Spec</div>
+      <nav class="doc-tree"><a href="architecture.html" class="doc-tree-page active">Overview &amp; Diagram</a>
+<div class="doc-tree-group"><a href="architecture-language.html" class="doc-tree-page">Language Core</a><div class="doc-tree-secs"><a href="architecture-language.html#principles" class="doc-tree-sec"><span>01</span>Design principles</a><a href="architecture-language.html#zones" class="doc-tree-sec"><span>02</span>Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-tree-sec"><span>03</span>The clean Python subset</a><a href="architecture-language.html#types" class="doc-tree-sec"><span>04</span>Type system</a></div></div>
+<div class="doc-tree-group"><a href="architecture-memory.html" class="doc-tree-page">Memory &amp; Parallelism</a><div class="doc-tree-secs"><a href="architecture-memory.html#memory" class="doc-tree-sec"><span>05</span>Memory model</a><a href="architecture-memory.html#runtime" class="doc-tree-sec"><span>06</span>Runtime semantics, modes &amp; parallelism</a></div></div>
+<div class="doc-tree-group"><a href="architecture-paw.html" class="doc-tree-page">The .paw Boundary</a><div class="doc-tree-secs"><a href="architecture-paw.html#paw" class="doc-tree-sec"><span>07</span>The .paw boundary</a></div></div>
+<div class="doc-tree-group"><a href="architecture-compiler.html" class="doc-tree-page">Compiler &amp; Tooling</a><div class="doc-tree-secs"><a href="architecture-compiler.html#compiler" class="doc-tree-sec"><span>08</span>Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-tree-sec"><span>09</span>Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-tree-sec"><span>10</span>Tooling, CLI &amp; editor support</a></div></div>
+<div class="doc-tree-group"><a href="architecture-project.html" class="doc-tree-page">Skills &amp; Roadmap</a><div class="doc-tree-secs"><a href="architecture-project.html#skills" class="doc-tree-sec"><span>11</span>AI skills</a><a href="architecture-project.html#layout" class="doc-tree-sec"><span>12</span>Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-tree-sec"><span>13</span>Design choices &amp; roadmap</a></div></div>
+<div class="doc-tree-sep"><a href="diagnostics.html" class="doc-tree-page">Diagnostics (PA_E / PA_W)</a><a href="llms-full.txt" class="doc-tree-page doc-tree-ai">llms-full.txt (AI Markdown)</a></div></nav>
+      <div class="doc-meta-box">
+        <div><span>Version</span><span>0.1.2 (alpha)</span></div>
+        <div><span>Platform</span><span>Linux · macOS · Win</span></div>
+        <div><span>CPython</span><span>3.10–3.14</span></div>
       </div>
+    </aside>
 
-      <section class="space-y-4">
-        <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Spec pages</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <a href="architecture-language.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-accent mb-1">Language Core</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Pa language core: design principles, the two-zone .pa/.paw model, the clean Python subset and the static type system.</p>
-            </a>
-            <a href="architecture-memory.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-accent mb-1">Memory, Runtime &amp; Parallelism</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.</p>
-            </a>
-            <a href="architecture-paw.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-accent mb-1">The .paw Boundary</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p>
-            </a>
-            <a href="architecture-compiler.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-accent mb-1">Compiler, Diagnostics &amp; Tooling</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.</p>
-            </a>
-            <a href="architecture-project.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-accent mb-1">Skills, Repo &amp; Roadmap</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Pa AI skills, repository layout and verification, design choices, roadmap and non-goals.</p>
-            </a>
-            <a href="diagnostics.html" class="block bg-surface border hairline rounded-md p-5 hover:border-accent/40 transition-colors">
-              <div class="font-mono text-xs text-[#5EEAD4] mb-1">Diagnostics Reference · PA_E*** / PA_W***</div>
-              <p class="text-xs leading-relaxed text-ink-secondary">Every compiler error and warning with its own anchor (<code class="ic">#PA_E050</code>), cause, fix strategy and a minimal bad/fix example.</p>
-            </a>
+    <main class="docs-main">
+      <details class="docs-mobile-nav">
+        <summary>Browse Architecture chapters</summary>
+        <nav class="doc-tree"><a href="architecture.html" class="doc-tree-page active">Overview &amp; Diagram</a>
+<div class="doc-tree-group"><a href="architecture-language.html" class="doc-tree-page">Language Core</a><div class="doc-tree-secs"><a href="architecture-language.html#principles" class="doc-tree-sec"><span>01</span>Design principles</a><a href="architecture-language.html#zones" class="doc-tree-sec"><span>02</span>Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-tree-sec"><span>03</span>The clean Python subset</a><a href="architecture-language.html#types" class="doc-tree-sec"><span>04</span>Type system</a></div></div>
+<div class="doc-tree-group"><a href="architecture-memory.html" class="doc-tree-page">Memory &amp; Parallelism</a><div class="doc-tree-secs"><a href="architecture-memory.html#memory" class="doc-tree-sec"><span>05</span>Memory model</a><a href="architecture-memory.html#runtime" class="doc-tree-sec"><span>06</span>Runtime semantics, modes &amp; parallelism</a></div></div>
+<div class="doc-tree-group"><a href="architecture-paw.html" class="doc-tree-page">The .paw Boundary</a><div class="doc-tree-secs"><a href="architecture-paw.html#paw" class="doc-tree-sec"><span>07</span>The .paw boundary</a></div></div>
+<div class="doc-tree-group"><a href="architecture-compiler.html" class="doc-tree-page">Compiler &amp; Tooling</a><div class="doc-tree-secs"><a href="architecture-compiler.html#compiler" class="doc-tree-sec"><span>08</span>Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-tree-sec"><span>09</span>Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-tree-sec"><span>10</span>Tooling, CLI &amp; editor support</a></div></div>
+<div class="doc-tree-group"><a href="architecture-project.html" class="doc-tree-page">Skills &amp; Roadmap</a><div class="doc-tree-secs"><a href="architecture-project.html#skills" class="doc-tree-sec"><span>11</span>AI skills</a><a href="architecture-project.html#layout" class="doc-tree-sec"><span>12</span>Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-tree-sec"><span>13</span>Design choices &amp; roadmap</a></div></div>
+<div class="doc-tree-sep"><a href="diagnostics.html" class="doc-tree-page">Diagnostics (PA_E / PA_W)</a><a href="llms-full.txt" class="doc-tree-page doc-tree-ai">llms-full.txt (AI Markdown)</a></div></nav>
+      </details>
+
+      <header class="doc-hero">
+        <div class="doc-hero-top">
+          <div class="doc-eyebrow"><span class="doc-dot"></span><span>Engineering Specification · v0.1.2 · 5 chapters</span></div>
+          <div class="doc-hero-actions">
+            <a href="spec/architecture.md" class="doc-action-chip">View Markdown</a>
+            <a href="llms-full.txt" class="doc-action-chip accent">llms-full.txt</a>
+          </div>
         </div>
-      </section>
+        <h1 class="doc-h1">Pa Architecture &amp; Specification</h1>
+      </header>
 
-      <section class="space-y-4">
-        <h2 class="text-xl font-semibold tracking-tight text-ink-primary">Section index</h2>
-        <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-          <table class="spec-table">
-            <thead><tr><th>Section</th><th>Page</th></tr></thead>
-            <tbody>
-                <tr><td class="font-mono"><a href="architecture-language.html#principles" class="text-accent hover:underline">01 · Design Principles</a></td><td>Language Core</td></tr>
-                <tr><td class="font-mono"><a href="architecture-language.html#zones" class="text-accent hover:underline">02 · Two-Zone Model</a></td><td>Language Core</td></tr>
-                <tr><td class="font-mono"><a href="architecture-language.html#subset" class="text-accent hover:underline">03 · Clean Python Subset</a></td><td>Language Core</td></tr>
-                <tr><td class="font-mono"><a href="architecture-language.html#types" class="text-accent hover:underline">04 · Type System</a></td><td>Language Core</td></tr>
-                <tr><td class="font-mono"><a href="architecture-memory.html#memory" class="text-accent hover:underline">05 · Memory Model</a></td><td>Memory, Runtime &amp; Parallelism</td></tr>
-                <tr><td class="font-mono"><a href="architecture-memory.html#runtime" class="text-accent hover:underline">06 · Runtime &amp; Faults</a></td><td>Memory, Runtime &amp; Parallelism</td></tr>
-                <tr><td class="font-mono"><a href="architecture-paw.html#paw" class="text-accent hover:underline">07 · The .paw Boundary</a></td><td>The .paw Boundary</td></tr>
-                <tr><td class="font-mono"><a href="architecture-compiler.html#compiler" class="text-accent hover:underline">08 · Compiler Pipeline</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
-                <tr><td class="font-mono"><a href="architecture-compiler.html#diagnostics" class="text-accent hover:underline">09 · AI Diagnostics</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
-                <tr><td class="font-mono"><a href="architecture-compiler.html#tooling" class="text-accent hover:underline">10 · Tooling &amp; LSP</a></td><td>Compiler, Diagnostics &amp; Tooling</td></tr>
-                <tr><td class="font-mono"><a href="architecture-project.html#skills" class="text-accent hover:underline">11 · AI Skills</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
-                <tr><td class="font-mono"><a href="architecture-project.html#layout" class="text-accent hover:underline">12 · Repo &amp; Testing</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
-                <tr><td class="font-mono"><a href="architecture-project.html#roadmap" class="text-accent hover:underline">13 · Design Choices &amp; Roadmap</a></td><td>Skills, Repo &amp; Roadmap</td></tr>
-            </tbody>
-          </table>
+      <article class="doc-prose">
+            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> Inspired by Python, 100% Python-syntax compatible — written by AI, auditable by humans. Pa (<code class="ic">.pa</code>) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable <code class="ic">.paw</code> modules.</p></aside>
+            <h3 id="system-overview" class="doc-h3 scroll-mt-20"><span>System architecture at a glance</span><a href="#system-overview" class="doc-anchor" aria-label="Link to System architecture at a glance">#</a></h3>
+<figure class="doc-diagram" aria-label="Pa two-zone architecture diagram">
+  <svg viewBox="0 0 820 278" width="100%" role="img" xmlns="http://www.w3.org/2000/svg">
+    <title>Pa Two-Zone Architecture: Native .pa LLVM Zone, .paw Customs Boundary, and Python Ecosystem</title>
+    <defs>
+      <marker id="arr-lav" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,1 L9,5 L0,9 z" fill="#C4B5FD"/>
+      </marker>
+      <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,1 L9,5 L0,9 z" fill="#5EEAD4"/>
+      </marker>
+      <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,1 L9,5 L0,9 z" fill="#71717A"/>
+      </marker>
+    </defs>
+    <!-- Native Zone -->
+    <rect x="12" y="14" width="268" height="200" rx="8" fill="#111113" stroke="rgba(196,181,253,0.45)" stroke-width="1.2"/>
+    <rect x="24" y="26" width="98" height="20" rx="4" fill="rgba(196,181,253,0.14)" stroke="rgba(196,181,253,0.35)"/>
+    <text x="34" y="40" fill="#C4B5FD" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="600">NATIVE ZONE</text>
+    <text x="132" y="40" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10.5">*.pa → LLVM -O2</text>
+    <text x="24" y="72" fill="#FAFAFA" font-family="Inter,sans-serif" font-size="13.5" font-weight="600">Host Compute &amp; Control Flow</text>
+    <text x="24" y="96" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Zero-annotation Python syntax</text>
+    <text x="24" y="116" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Contiguous Stack / RAII Vec[T]</text>
+    <text x="24" y="136" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Race-free @parallel thread pool</text>
+    <text x="24" y="156" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Zero GC · 2–3 MB pure RSS</text>
+    <rect x="24" y="174" width="244" height="26" rx="4" fill="#09090B" stroke="rgba(255,255,255,0.08)"/>
+    <text x="34" y="191" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10.5">mut() · span() · zeroize() · @struct</text>
+
+    <!-- Arrows Native <-> Customs -->
+    <line x1="280" y1="86" x2="322" y2="86" stroke="#C4B5FD" stroke-width="1.5" marker-end="url(#arr-lav)"/>
+    <line x1="322" y1="142" x2="280" y2="142" stroke="#5EEAD4" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+    <!-- Customs Boundary -->
+    <rect x="326" y="14" width="212" height="200" rx="8" fill="#111113" stroke="rgba(94,234,212,0.45)" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <rect x="338" y="26" width="128" height="20" rx="4" fill="rgba(94,234,212,0.12)" stroke="rgba(94,234,212,0.35)"/>
+    <text x="348" y="40" fill="#5EEAD4" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="600">BOUNDARY CUSTOMS</text>
+    <text x="338" y="72" fill="#FAFAFA" font-family="Inter,sans-serif" font-size="13.5" font-weight="600">Typed .paw Bridge</text>
+    <text x="338" y="96" fill="#C4B5FD" font-family="JetBrains Mono,monospace" font-size="10.5">IN  → zero-copy memoryview</text>
+    <text x="338" y="114" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10">      NaN/Inf &amp; bounds check</text>
+    <text x="338" y="142" fill="#5EEAD4" font-family="JetBrains Mono,monospace" font-size="10.5">OUT ← RAII Vec[T] memcpy</text>
+    <text x="338" y="160" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10">      strict unbox &amp; format check</text>
+    <rect x="338" y="174" width="188" height="26" rx="4" fill="#09090B" stroke="rgba(255,255,255,0.08)"/>
+    <text x="348" y="191" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10">PA_E091 audit · JSON fault</text>
+
+    <!-- Arrows Customs <-> Python -->
+    <line x1="538" y1="86" x2="580" y2="86" stroke="#C4B5FD" stroke-width="1.5" marker-end="url(#arr-lav)"/>
+    <line x1="580" y1="142" x2="538" y2="142" stroke="#5EEAD4" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+    <!-- Crossing Zone -->
+    <rect x="584" y="14" width="224" height="200" rx="8" fill="#111113" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+    <rect x="596" y="26" width="114" height="20" rx="4" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)"/>
+    <text x="606" y="40" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="600">CROSSING ZONE</text>
+    <text x="718" y="40" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10.5">*.paw</text>
+    <text x="596" y="72" fill="#FAFAFA" font-family="Inter,sans-serif" font-size="13.5" font-weight="600">Python Ecosystem</text>
+    <text x="596" y="96" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• NumPy · Pandas · SciPy</text>
+    <text x="596" y="116" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Pillow · requests · SQL</text>
+    <text x="596" y="136" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Stateless In -&gt; Out fns</text>
+    <text x="596" y="156" fill="#D4D4D8" font-family="JetBrains Mono,monospace" font-size="11">• Batch outside loops (E002)</text>
+    <rect x="596" y="174" width="200" height="26" rx="4" fill="#09090B" stroke="rgba(255,255,255,0.08)"/>
+    <text x="606" y="191" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="10">Embedded CPython (on demand)</text>
+
+    <!-- Bottom Optional Thin Shell -->
+    <rect x="12" y="232" width="796" height="34" rx="6" fill="#09090B" stroke="rgba(255,255,255,0.1)"/>
+    <text x="26" y="253" fill="#A1A1AA" font-family="JetBrains Mono,monospace" font-size="11"><tspan fill="#FAFAFA" font-weight="600">Optional Python host (*.py)</tspan>  FastAPI / Flask / Streamlit  →  import compiled <tspan fill="#C4B5FD">@export</tspan> .so / .pyd (<tspan fill="#5EEAD4">--shared --abi3</tspan>, setjmp-guarded)</text>
+  </svg>
+  <figcaption>Pa separates hot native compute (<code>.pa</code>) from Python libraries (<code>.paw</code>) with a typed, zero-copy-in / RAII-copy-out customs boundary.</figcaption>
+</figure>
+            <h3 id="mental-model" class="doc-h3 scroll-mt-20"><span>Mental model in four rules</span><a href="#mental-model" class="doc-anchor" aria-label="Link to Mental model in four rules">#</a></h3>
+            <div class="doc-cards doc-cards-2"><div class="doc-card"><div class="doc-card-title">Native host (<code class="ic">.pa</code>)</div><p class="doc-card-body">Owns <code class="ic">main()</code>, control flow, structs, and hot compute. Compiles to native LLVM <code class="ic">-O2</code> binaries (2–3 MB RSS) or <code class="ic">--shared</code> Python extensions with zero GC.</p></div><div class="doc-card"><div class="doc-card-title">Typed crossing (<code class="ic">.paw</code>)</div><p class="doc-card-body">Stateless Python adapters for NumPy, Pandas, PIL, or HTTP. Static <code class="ic">In -&gt; Out</code> headers enforce zero-copy views in, RAII copies out, and static security audits (<a href="diagnostics.html#PA_E091" class="diag-link diag-err">PA_E091</a>).</p></div><div class="doc-card"><div class="doc-card-title">Predictable memory</div><p class="doc-card-body">Assignment deep-copies; function calls borrow read-only by default; mutation requires explicit <code class="ic">mut(x)</code> at the call site (<a href="diagnostics.html#PA_E050" class="diag-link diag-err">PA_E050</a>). No aliasing (<a href="diagnostics.html#PA_E089" class="diag-link diag-err">PA_E089</a>), no dangling spans (<a href="diagnostics.html#PA_E041" class="diag-link diag-err">PA_E041</a>).</p></div><div class="doc-card"><div class="doc-card-title">AI-native repair loop</div><p class="doc-card-body"><code class="ic">pac check --ai-diagnostic</code> emits self-contained JSON repair tickets with causal chains and deterministic patches for every <code class="ic">PA_E***</code> / <code class="ic">PA_W***</code> rule.</p></div></div>
+
+        <h3 id="chapters" class="doc-h3 scroll-mt-20"><span>Specification chapters</span><a href="#chapters" class="doc-anchor" aria-label="Link to Specification chapters">#</a></h3>
+        <div class="doc-chapter-grid">
+          <div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-language.html" class="doc-chapter-title">01 · Language Core &rarr;</a><a href="spec/architecture-language.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa language core: design principles, the two-zone .pa/.paw model, the clean Python subset and the static type system.</p><div class="doc-pill-row"><a href="architecture-language.html#principles" class="doc-pill"><span>01</span> Design principles</a><a href="architecture-language.html#zones" class="doc-pill"><span>02</span> Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-pill"><span>03</span> The clean Python subset</a><a href="architecture-language.html#types" class="doc-pill"><span>04</span> Type system</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-memory.html" class="doc-chapter-title">02 · Memory, Runtime &amp; Parallelism &rarr;</a><a href="spec/architecture-memory.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa memory model (stack, RAII heap, CSR), dev/prod runtime semantics, fault handling and race-free @parallel loops.</p><div class="doc-pill-row"><a href="architecture-memory.html#memory" class="doc-pill"><span>05</span> Memory model</a><a href="architecture-memory.html#runtime" class="doc-pill"><span>06</span> Runtime semantics, modes &amp; parallelism</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-paw.html" class="doc-chapter-title">03 · The .paw Boundary &rarr;</a><a href="spec/architecture-paw.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p><div class="doc-pill-row"><a href="architecture-paw.html#paw" class="doc-pill"><span>07</span> The .paw boundary</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-compiler.html" class="doc-chapter-title">04 · Compiler, Diagnostics &amp; Tooling &rarr;</a><a href="spec/architecture-compiler.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.</p><div class="doc-pill-row"><a href="architecture-compiler.html#compiler" class="doc-pill"><span>08</span> Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-pill"><span>09</span> Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-pill"><span>10</span> Tooling, CLI &amp; editor support</a></div></div><div class="doc-chapter-card"><div class="doc-chapter-head"><a href="architecture-project.html" class="doc-chapter-title">05 · Skills, Repo &amp; Roadmap &rarr;</a><a href="spec/architecture-project.md" class="doc-md-badge">.md</a></div><p class="doc-chapter-desc">Pa AI skills, repository layout and verification, design choices, roadmap and non-goals.</p><div class="doc-pill-row"><a href="architecture-project.html#skills" class="doc-pill"><span>11</span> AI skills</a><a href="architecture-project.html#layout" class="doc-pill"><span>12</span> Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-pill"><span>13</span> Design choices &amp; roadmap</a></div></div><div class="doc-chapter-card doc-chapter-diag"><div class="doc-chapter-head"><a href="diagnostics.html" class="doc-chapter-title">Diagnostics Reference · PA_E*** / PA_W*** &rarr;</a><a href="diagnostics.json" class="doc-md-badge">.json</a></div><p class="doc-chapter-desc">Every compiler error and warning with its own anchor (<code class="ic">#PA_E050</code>), cause, fix strategy and verified bad/fix example.</p><div class="doc-pill-row"><a href="diagnostics.html#PA_E050" class="doc-pill">PA_E050 mut()</a><a href="diagnostics.html#PA_E042" class="doc-pill">PA_E042 @parallel</a><a href="diagnostics.html#PA_E041" class="doc-pill">PA_E041 span</a><a href="diagnostics.html#PA_E091" class="doc-pill">PA_E091 security</a></div></div>
         </div>
-        <p class="text-xs leading-relaxed text-ink-secondary">
-          AI agents: a plain-text index of every page is available at <a href="llms.txt" class="text-accent hover:underline">/llms.txt</a>, and a machine-readable catalogue of all diagnostic codes at <a href="diagnostics.json" class="text-accent hover:underline">/diagnostics.json</a>.
-        </p>
-      </section>
 
-      <div class="pt-2 flex flex-wrap items-center gap-3">
-        <a href="architecture-language.html" class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"><span>Start with Language Core</span></a>
-        <a href="quickstart.html" class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"><span>Quickstart</span></a>
-        <a href="index.html" class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"><span>&larr; Back to Overview</span></a>
+        <div id="ai-endpoints" class="doc-ai-strip scroll-mt-20">
+          <div class="doc-ai-strip-title">Machine-readable &amp; AI endpoints</div>
+          <p>Agents can fetch zero-noise Markdown directly instead of parsing HTML:</p>
+          <div class="doc-pill-row">
+            <a href="llms.txt" class="doc-pill">/llms.txt (index)</a>
+            <a href="llms-full.txt" class="doc-pill">/llms-full.txt (full spec)</a>
+            <a href="spec/architecture-language.md" class="doc-pill">/spec/*.md (per chapter)</a>
+            <a href="diagnostics.json" class="doc-pill">/diagnostics.json (errors)</a>
+          </div>
+        </div>
+      </article>
+
+      <div class="doc-pager">
+        <a href="quickstart.html" class="doc-pager-link"><span>Previous</span><strong>&larr; Quickstart</strong></a>
+        <a href="architecture-language.html" class="doc-pager-link next"><span>Start reading</span><strong>01 · Language Core &rarr;</strong></a>
       </div>
     </main>
+
+      <aside class="docs-right" aria-label="On this page">
+        <div class="doc-sidebar-label">On this page</div>
+        <nav class="doc-toc"><a href="#system-overview" class="toc-link doc-toc-h2">System architecture</a><a href="#mental-model" class="toc-link doc-toc-h2">Mental model</a><a href="#chapters" class="toc-link doc-toc-h2">Specification chapters</a><a href="#ai-endpoints" class="toc-link doc-toc-h2">AI &amp; Markdown endpoints</a></nav>
+      </aside>
   </div>
 
   <script>
-    // Old single-page anchors (architecture.html#paw, #memory, ...) -> new sub-pages
     (function () {
       var map = {
       "principles": "architecture-language.html",
@@ -292,7 +264,7 @@
       "skills": "architecture-project.html",
       "layout": "architecture-project.html",
       "roadmap": "architecture-project.html"
-      };
+};
       var id = location.hash.replace('#', '');
       if (id && map[id]) location.replace(map[id] + '#' + id);
     })();
@@ -308,6 +280,7 @@
       <div class="flex items-center gap-6 font-mono">
         <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="llms-full.txt" class="hover:text-ink-primary transition-colors">llms-full.txt</a>
         <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">GitHub</a>
         <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">Changelog</a>
       </div>
@@ -316,31 +289,27 @@
 
   <script>
     lucide.createIcons();
-
-    const tocLinks = document.querySelectorAll('.toc-link');
-    const sections = Array.from(tocLinks)
-      .map((a) => document.querySelector(a.getAttribute('href')))
-      .filter(Boolean);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const id = '#' + entry.target.id;
-          tocLinks.forEach((link) => {
-            const active = link.getAttribute('href') === id;
-            link.classList.toggle('text-ink-primary', active);
-            link.classList.toggle('border-accent', active);
-            link.classList.toggle('text-ink-secondary', !active);
-            link.classList.toggle('border-transparent', !active);
-          });
+    const tocLinks = Array.from(document.querySelectorAll('.toc-link'));
+    const targets = tocLinks.map((a) => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+    if (targets.length) {
+      const setActive = (id) => {
+        tocLinks.forEach((l) => l.classList.toggle('is-active', l.getAttribute('href') === id));
+      };
+      const obs = new IntersectionObserver((entries) => {
+        entries.forEach((e) => { if (e.isIntersecting) setActive('#' + e.target.id); });
+      }, { rootMargin: '-12% 0px -72% 0px' });
+      targets.forEach((t) => obs.observe(t));
+      setActive('#' + targets[0].id);
+    }
+    document.querySelectorAll('.copy-trigger').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(btn.getAttribute('data-copy') || '').then(() => {
+          const prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = prev; }, 1400);
         });
-      },
-      { rootMargin: '-15% 0px -70% 0px' }
-    );
-    sections.forEach((s) => observer.observe(s));
-
-    // Mobile navbar menu toggle
+      });
+    });
     const mobileBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
     const iconOpen = document.getElementById('menu-icon-open');

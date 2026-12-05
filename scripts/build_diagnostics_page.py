@@ -145,6 +145,12 @@ def _head(recs: list[dict]) -> str:
     head = re.sub(r"<title>.*?</title>", f"<title>{_e(title)}</title>", head, flags=re.S)
     head = re.sub(r'(<meta\s+name="description"\s+content=")[^"]*(")', lambda m: m.group(1) + _attr(desc) + m.group(2), head, flags=re.S)
     head = re.sub(r'(<link rel="canonical" href=")[^"]*(")', lambda m: m.group(1) + URL + m.group(2), head)
+    head = re.sub(r'\n?\s*<link rel="alternate"[^>]*/>', "", head)
+    head = head.replace(
+        f'<link rel="canonical" href="{URL}" />',
+        f'<link rel="canonical" href="{URL}" />\n  <link rel="alternate" type="application/json" href="diagnostics.json" title="Diagnostics Reference (JSON)" />',
+        1,
+    )
     for prop in ("og:title", "twitter:title"):
         head = re.sub(rf'(<meta (?:property|name)="{prop}" content=")[^"]*(")', lambda m: m.group(1) + _attr(title) + m.group(2), head)
     for prop in ("og:description", "twitter:description"):

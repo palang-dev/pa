@@ -1,0 +1,81 @@
+# Compiler, Diagnostics & Tooling
+
+> Pa compiler pipeline and modules, AI JSON diagnostics, the pac CLI, LSP and VS Code extension.
+
+- Canonical HTML: https://palang.dev/architecture-compiler.html
+- Raw Markdown: https://palang.dev/spec/architecture-compiler.md
+- Version: 0.1.2
+
+## 08 · Compiler pipeline & modules
+
+> **TL;DR:** Pa parses source with Python's `ast.parse`, validates subset/race/safety rules, infers flat memory types to a fixed point, emits opaque-pointer LLVM IR in pure Python, and compiles & links via a bundled host-only LLVM (`clang` + `lld`) toolchain.
+
+### Compilation stages
+
+```text
+.pa + .paw headers -> ast.parse -> validator.py -> infer.py (fixed-point) -> codegen.py (LLVM IR) -> bundled LLVM -O2 (.o) -> link (+ runtime C) -> native bin / shared lib
+```
+
+### Compiler & runtime modules
+
+| Module | Responsibility |
+| :--- | :--- |
+| `pa_lang/types.py` | Contiguous memory type system (`i32`/`i64`/`u8`/`u32`/`u64`/`f32`/`f64`/`bool`, structs, vecs, spans), intrinsics (`parallel`, `zeroize`, `ct_eq`) & math registry. |
+| `pa_lang/validator.py` | Subset rules, `.paw` import isolation, loop batching, `@parallel` data-race checks (`PA_E042`), `mut()` checks, definite assignment, readability limits. |
+| `pa_lang/infer.py` | Fixed-point bidirectional type inference, stack-bound escape analysis, `Vec` promotion, span-invalidation (`PA_E041`), alias & temp-string checks, LSP hints. |
+| `pa_lang/paw.py` | `.paw` signature header parser, static security audit (`PA_E091`, `PA_W002`), and dev-mode deep static lint (`PA_E083`, `PA_E084`). |
+| `pa_lang/diagnostics.py` | Structured JSON repair tickets and `PA_E030` `@struct` surgery engine. |
+| `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup, `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
+| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers with buffer & overflow checks. |
+| `pa_lang/pa/` | Python fast lane (`from pa_lang import pa`): non-capturing `lambda` `map`/`filter`/`reduce`, contiguous buffer validator, private `0700` `.so`/`.pyd` cache. |
+| `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + RAII unwind, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge with prod snapshot redaction. |
+| `doctor.py` / `skills_cmd.py` / `lsp_server.py` | Pure-Python ELF / Mach-O / PE inspector (`pac doctor`/`bundle`), `pac skill` installer, and `pygls` LSP server. |
+
+## 09 · Diagnostics for AI agents
+
+> **TL;DR:** `pac check --ai-diagnostic` outputs a JSON array of self-contained repair tickets (`code`, `category`, `skill_rule_ref`, `location`, `inferred_context`, `causal_chain`, `source_context`, and `repair_plan.suggested_patches`) so coding agents fix errors in one shot.
+
+**pac check --ai-diagnostic main.pa (ticket excerpt)**
+
+```json
+{
+  "code": "PA_E050",
+  "category": "borrow",
+  "location": { "file": "main.pa", "line": 7, "col": 19 },
+  "causal_chain": ["scale_in_place() mutates parameter 'xs' on line 3"],
+  "repair_plan": { "suggested_patches": ["wrap argument in mut(data)"] }
+}
+```
+
+### Diagnostic code families
+
+Every code below links directly to its full cause, fix strategy, and verified bad/fix example in the [Diagnostics Reference](https://palang.dev/diagnostics.html) (also available as [diagnostics.json](https://palang.dev/diagnostics.json)):
+
+| Family | Codes |
+| :--- | :--- |
+| Syntax / subset | `PA_E000` · `PA_E003` · `PA_E031` |
+| Isolation / `.paw` security | `PA_E001` · `PA_E002` · `PA_E080` · `PA_E082` · `PA_E083` · `PA_E084` · `PA_E090` · `PA_E091` · `PA_W002` |
+| Annotations | `PA_E005` · `PA_E081` · `PA_E085` |
+| Layout / inference | `PA_E011` · `PA_E030` (`@struct` surgery) · `PA_E071` · `PA_E086` · `PA_E088` |
+| Memory & concurrency safety | `PA_E004` · `PA_E006` · `PA_E040` · `PA_E041` · `PA_E042` (`@parallel` race) · `PA_E070` · `PA_E072` · `PA_E073` · `PA_E087` · `PA_E089` |
+| Borrow / style / perf | `PA_E050` · `PA_E051` · `PA_E060` · `PA_E061` · `PA_E062` · `PA_W001` |
+
+## 10 · Tooling, CLI & editor support
+
+> **TL;DR:** One `pip install pa-compiler` installs the `pac` CLI, bundled host-only LLVM toolchain, AI coding skills, and `pygls` LSP server.
+
+### CLI command reference
+
+| Command | Purpose |
+| :--- | :--- |
+| `pac check [--ai-diagnostic] [--mode dev|prod] [--allow-unsafe] PATH…` | Front-end & security checks on `.pa` and `.paw` files; exits 1 on errors. |
+| `pac run [--mode dev|prod] [--bounds-check] [--allow-unsafe] FILE [-- ARGS…]` | Compile to a temp dir, execute natively with zero leftover artifacts, and clean up. |
+| `pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]` | Compile to a native executable, hardened direct-import shared library (`.so`/`.pyd`, optional `cp311-abi3`), or LLVM IR. |
+| `pac doctor [BINARY]` | Diagnose host toolchain or ELF / Mach-O / PE loader dependencies & Python home of a built binary. |
+| `pac bundle BINARY [--dest D] [--with-stdlib]` | Copy `libpython` (and optionally trimmed stdlib) next to a relocatable binary. |
+| `pac skill [NAME] [--list] [--install TARGET] [--global] [-o FILE]` | Print or idempotently install bundled AI `SKILL.md` files (`pa-coder`, `pa-py`, `py-to-pa`, `cpp-to-pa`). |
+| `pac lsp` | Language server over stdio with `simple`/`detailed` inlay hints, hover memory audit cards, and auto-reload. |
+
+### VS Code extension
+
+The **VS Code extension (`vscode-pa/`)** registers `pa` and `paw` languages with TextMate grammars inheriting `source.python`, highlights Pa intrinsics, decorators, and narrow types, and connects directly to `pac lsp` for live hover memory-layout audit cards.

@@ -7,11 +7,9 @@
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta
-    name="description"
-    content="All 36 Pa compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race."
-  />
+  <meta name="description" content="All 36 Pa compiler errors and warnings (PA_E000–PA_E091, PA_W001–PA_W002) with cause, fix and a minimal bad/fixed example each. Searchable by code, e.g. PA_E050 missing mut(), PA_E042 parallel data race." />
   <link rel="canonical" href="https://palang.dev/diagnostics.html" />
+  <link rel="alternate" type="application/json" href="diagnostics.json" title="Diagnostics Reference (JSON)" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Pa Language" />
   <meta property="og:title" content="Diagnostics Reference: PA_E*** / PA_W*** Compiler Errors — Pa Language" />
@@ -395,83 +393,23 @@
       ]
     }
   </script>
-
-  <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
-
-  <!-- Precompiled Tailwind CSS -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="extra.css" />
-
-  <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
-
-  <style>
-    :root { color-scheme: dark; }
-    body {
-      background-color: #09090B;
-      color: #FAFAFA;
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-    }
-    .hairline { border-color: rgba(255, 255, 255, 0.08); }
-    .tok-kw { color: #C4B5FD; }
-    .tok-id { color: #FAFAFA; }
-    .tok-op { color: #A1A1AA; }
-    .tok-cm { color: #52525B; }
-    pre::-webkit-scrollbar { height: 6px; }
-    pre::-webkit-scrollbar-track { background: #111113; }
-    pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }
-    code.ic {
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.78rem;
-      color: #FAFAFA;
-      background: #111113;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 0.08rem 0.35rem;
-      border-radius: 0.25rem;
-    }
-    .spec-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
-    .spec-table th {
-      text-align: left;
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #A1A1AA;
-      background: #09090B;
-      padding: 0.65rem 0.85rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .spec-table td {
-      padding: 0.65rem 0.85rem;
-      color: #A1A1AA;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      vertical-align: top;
-      line-height: 1.55;
-    }
-    .spec-table tr:last-child td { border-bottom: 0; }
-    .spec-table td:first-child { color: #FAFAFA; }
-  </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
 
   <!-- NAVBAR -->
   <header class="sticky top-0 z-50 bg-canvas border-b hairline">
-    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+    <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
           <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
-        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
-          v0.1.2 · MIT
-        </span>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v0.1.2 · MIT</span>
       </div>
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
@@ -480,34 +418,14 @@
         <a href="architecture.html" class="hover:text-ink-primary transition-colors">Architecture</a>
         <a href="diagnostics.html" class="text-ink-primary">Diagnostics</a>
         <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
-        <a
-          href="https://github.com/palang-dev/pa"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
-        >
-          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-          <span>GitHub</span>
+        <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors">
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
         </a>
       </nav>
 
-      <button
-        id="mobile-menu-btn"
-        type="button"
-        aria-label="Toggle navigation"
-        aria-expanded="false"
-        aria-controls="mobile-menu"
-        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
-      >
-        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="7" x2="20" y2="7" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <line x1="4" y1="17" x2="20" y2="17" />
-        </svg>
-        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="6" y1="6" x2="18" y2="18" />
-          <line x1="18" y1="6" x2="6" y2="18" />
-        </svg>
+      <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="mobile-menu" class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors">
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="17" x2="20" y2="17" /></svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
       </button>
     </div>
 
@@ -515,20 +433,13 @@
       <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
       <a href="architecture.html" class="block py-2 hover:text-ink-primary transition-colors">Architecture</a>
-        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
+      <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
       <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
-      <a
-        href="https://github.com/palang-dev/pa"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
-      >
-        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-        <span>GitHub</span>
+      <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors">
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
       </a>
     </nav>
   </header>
-
   <!-- DOCS LAYOUT -->
   <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
@@ -2200,6 +2111,7 @@ def f(x: f64) -&gt; f64:
       <div class="flex items-center gap-6 font-mono">
         <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="llms-full.txt" class="hover:text-ink-primary transition-colors">llms-full.txt</a>
         <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">GitHub</a>
         <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">Changelog</a>
       </div>
@@ -2208,31 +2120,27 @@ def f(x: f64) -&gt; f64:
 
   <script>
     lucide.createIcons();
-
-    const tocLinks = document.querySelectorAll('.toc-link');
-    const sections = Array.from(tocLinks)
-      .map((a) => document.querySelector(a.getAttribute('href')))
-      .filter(Boolean);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const id = '#' + entry.target.id;
-          tocLinks.forEach((link) => {
-            const active = link.getAttribute('href') === id;
-            link.classList.toggle('text-ink-primary', active);
-            link.classList.toggle('border-accent', active);
-            link.classList.toggle('text-ink-secondary', !active);
-            link.classList.toggle('border-transparent', !active);
-          });
+    const tocLinks = Array.from(document.querySelectorAll('.toc-link'));
+    const targets = tocLinks.map((a) => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+    if (targets.length) {
+      const setActive = (id) => {
+        tocLinks.forEach((l) => l.classList.toggle('is-active', l.getAttribute('href') === id));
+      };
+      const obs = new IntersectionObserver((entries) => {
+        entries.forEach((e) => { if (e.isIntersecting) setActive('#' + e.target.id); });
+      }, { rootMargin: '-12% 0px -72% 0px' });
+      targets.forEach((t) => obs.observe(t));
+      setActive('#' + targets[0].id);
+    }
+    document.querySelectorAll('.copy-trigger').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(btn.getAttribute('data-copy') || '').then(() => {
+          const prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = prev; }, 1400);
         });
-      },
-      { rootMargin: '-15% 0px -70% 0px' }
-    );
-    sections.forEach((s) => observer.observe(s));
-
-    // Mobile navbar menu toggle
+      });
+    });
     const mobileBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
     const iconOpen = document.getElementById('menu-icon-open');

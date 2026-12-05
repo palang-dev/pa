@@ -7,11 +7,9 @@
   <link rel="icon" type="image/png" href="pa-icon-128.png" />
   <link rel="apple-touch-icon" href="pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
-  <meta
-    name="description"
-    content="How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint."
-  />
+  <meta name="description" content="How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint." />
   <link rel="canonical" href="https://palang.dev/architecture-paw.html" />
+  <link rel="alternate" type="text/markdown" href="spec/architecture-paw.md" title="The .paw Boundary (Markdown)" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Pa Language" />
   <meta property="og:title" content="The .paw Boundary — Pa Architecture" />
@@ -66,83 +64,23 @@
       ]
     }
   </script>
-
-  <!-- Fonts: Inter + JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
-
-  <!-- Precompiled Tailwind CSS -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="extra.css" />
-
-  <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
-
-  <style>
-    :root { color-scheme: dark; }
-    body {
-      background-color: #09090B;
-      color: #FAFAFA;
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
-    }
-    .hairline { border-color: rgba(255, 255, 255, 0.08); }
-    .tok-kw { color: #C4B5FD; }
-    .tok-id { color: #FAFAFA; }
-    .tok-op { color: #A1A1AA; }
-    .tok-cm { color: #52525B; }
-    pre::-webkit-scrollbar { height: 6px; }
-    pre::-webkit-scrollbar-track { background: #111113; }
-    pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 3px; }
-    code.ic {
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.78rem;
-      color: #FAFAFA;
-      background: #111113;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 0.08rem 0.35rem;
-      border-radius: 0.25rem;
-    }
-    .spec-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
-    .spec-table th {
-      text-align: left;
-      font-family: 'JetBrains Mono', ui-monospace, monospace;
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #A1A1AA;
-      background: #09090B;
-      padding: 0.65rem 0.85rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .spec-table td {
-      padding: 0.65rem 0.85rem;
-      color: #A1A1AA;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      vertical-align: top;
-      line-height: 1.55;
-    }
-    .spec-table tr:last-child td { border-bottom: 0; }
-    .spec-table td:first-child { color: #FAFAFA; }
-  </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
 
   <!-- NAVBAR -->
   <header class="sticky top-0 z-50 bg-canvas border-b hairline">
-    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+    <div class="docs-nav-inner">
       <div class="flex items-center gap-3">
         <a href="index.html" class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2">
           <img src="pa-icon-128.png" alt="Pa logo" width="28" height="28" decoding="async" class="w-7 h-7 rounded border hairline object-cover" />
         </a>
-        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
-          v0.1.2 · MIT
-        </span>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">v0.1.2 · MIT</span>
       </div>
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
@@ -151,34 +89,14 @@
         <a href="architecture.html" class="text-ink-primary">Architecture</a>
         <a href="diagnostics.html" class="hover:text-ink-primary transition-colors">Diagnostics</a>
         <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">Benchmarks</a>
-        <a
-          href="https://github.com/palang-dev/pa"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
-        >
-          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-          <span>GitHub</span>
+        <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors">
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
         </a>
       </nav>
 
-      <button
-        id="mobile-menu-btn"
-        type="button"
-        aria-label="Toggle navigation"
-        aria-expanded="false"
-        aria-controls="mobile-menu"
-        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
-      >
-        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="4" y1="7" x2="20" y2="7" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <line x1="4" y1="17" x2="20" y2="17" />
-        </svg>
-        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <line x1="6" y1="6" x2="18" y2="18" />
-          <line x1="18" y1="6" x2="6" y2="18" />
-        </svg>
+      <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="mobile-menu" class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors">
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="17" x2="20" y2="17" /></svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
       </button>
     </div>
 
@@ -186,178 +104,102 @@
       <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
       <a href="architecture.html" class="block py-2 text-ink-primary">Architecture</a>
-        <a href="diagnostics.html" class="block py-2 text-ink-primary">Diagnostics</a>
+      <a href="diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">Diagnostics</a>
       <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
-      <a
-        href="https://github.com/palang-dev/pa"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
-      >
-        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
-        <span>GitHub</span>
+      <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors">
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i><span>GitHub</span>
       </a>
     </nav>
   </header>
-
   <!-- DOCS LAYOUT -->
-  <div class="max-w-6xl mx-auto px-6 py-12 lg:py-16">
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+  <div class="docs-shell">
+    <aside class="docs-left" aria-label="Architecture navigation">
+      <div class="doc-sidebar-label">Architecture Spec</div>
+      <nav class="doc-tree"><a href="architecture.html" class="doc-tree-page">Overview &amp; Diagram</a>
+<div class="doc-tree-group"><a href="architecture-language.html" class="doc-tree-page">Language Core</a><div class="doc-tree-secs"><a href="architecture-language.html#principles" class="doc-tree-sec"><span>01</span>Design principles</a><a href="architecture-language.html#zones" class="doc-tree-sec"><span>02</span>Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-tree-sec"><span>03</span>The clean Python subset</a><a href="architecture-language.html#types" class="doc-tree-sec"><span>04</span>Type system</a></div></div>
+<div class="doc-tree-group"><a href="architecture-memory.html" class="doc-tree-page">Memory &amp; Parallelism</a><div class="doc-tree-secs"><a href="architecture-memory.html#memory" class="doc-tree-sec"><span>05</span>Memory model</a><a href="architecture-memory.html#runtime" class="doc-tree-sec"><span>06</span>Runtime semantics, modes &amp; parallelism</a></div></div>
+<div class="doc-tree-group"><a href="architecture-paw.html" class="doc-tree-page active">The .paw Boundary</a><div class="doc-tree-secs"><a href="#paw" class="doc-tree-sec"><span>07</span>The .paw boundary</a></div></div>
+<div class="doc-tree-group"><a href="architecture-compiler.html" class="doc-tree-page">Compiler &amp; Tooling</a><div class="doc-tree-secs"><a href="architecture-compiler.html#compiler" class="doc-tree-sec"><span>08</span>Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-tree-sec"><span>09</span>Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-tree-sec"><span>10</span>Tooling, CLI &amp; editor support</a></div></div>
+<div class="doc-tree-group"><a href="architecture-project.html" class="doc-tree-page">Skills &amp; Roadmap</a><div class="doc-tree-secs"><a href="architecture-project.html#skills" class="doc-tree-sec"><span>11</span>AI skills</a><a href="architecture-project.html#layout" class="doc-tree-sec"><span>12</span>Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-tree-sec"><span>13</span>Design choices &amp; roadmap</a></div></div>
+<div class="doc-tree-sep"><a href="diagnostics.html" class="doc-tree-page">Diagnostics (PA_E / PA_W)</a><a href="llms-full.txt" class="doc-tree-page doc-tree-ai">llms-full.txt (AI Markdown)</a></div></nav>
+      <div class="doc-meta-box">
+        <div><span>Version</span><span>0.1.2 (alpha)</span></div>
+        <div><span>Platform</span><span>Linux · macOS · Win</span></div>
+        <div><span>CPython</span><span>3.10–3.14</span></div>
+      </div>
+    </aside>
 
-      <aside class="lg:col-span-3 lg:sticky lg:top-20">
-        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-3">On this page</p>
-        <nav aria-label="On this page" class="border-l hairline space-y-0.5 text-xs">
-          <a href="#paw" class="toc-link block pl-3.5 py-1 text-ink-secondary hover:text-ink-primary border-l border-transparent -ml-px transition-colors">07 · The .paw Boundary</a>
-        </nav>
-        <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mt-7 mb-2">Spec pages</p>
-          <nav aria-label="Architecture pages" class="space-y-0.5 text-xs">
-            <a href="architecture.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Overview</a>
-            <a href="architecture-language.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Language Core</a>
-            <a href="architecture-memory.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Memory, Runtime &amp; Parallelism</a>
-            <a href="architecture-paw.html" class="block py-1 text-ink-primary transition-colors">The .paw Boundary</a>
-            <a href="architecture-compiler.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Compiler, Diagnostics &amp; Tooling</a>
-            <a href="architecture-project.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Skills, Repo &amp; Roadmap</a>
-            <a href="diagnostics.html" class="block py-1 text-ink-secondary hover:text-ink-primary transition-colors">Diagnostics (PA_E / PA_W)</a>
+    <main class="docs-main">
+      <details class="docs-mobile-nav">
+        <summary>Browse Architecture chapters</summary>
+        <nav class="doc-tree"><a href="architecture.html" class="doc-tree-page">Overview &amp; Diagram</a>
+<div class="doc-tree-group"><a href="architecture-language.html" class="doc-tree-page">Language Core</a><div class="doc-tree-secs"><a href="architecture-language.html#principles" class="doc-tree-sec"><span>01</span>Design principles</a><a href="architecture-language.html#zones" class="doc-tree-sec"><span>02</span>Source files &amp; the two-zone architecture</a><a href="architecture-language.html#subset" class="doc-tree-sec"><span>03</span>The clean Python subset</a><a href="architecture-language.html#types" class="doc-tree-sec"><span>04</span>Type system</a></div></div>
+<div class="doc-tree-group"><a href="architecture-memory.html" class="doc-tree-page">Memory &amp; Parallelism</a><div class="doc-tree-secs"><a href="architecture-memory.html#memory" class="doc-tree-sec"><span>05</span>Memory model</a><a href="architecture-memory.html#runtime" class="doc-tree-sec"><span>06</span>Runtime semantics, modes &amp; parallelism</a></div></div>
+<div class="doc-tree-group"><a href="architecture-paw.html" class="doc-tree-page active">The .paw Boundary</a><div class="doc-tree-secs"><a href="#paw" class="doc-tree-sec"><span>07</span>The .paw boundary</a></div></div>
+<div class="doc-tree-group"><a href="architecture-compiler.html" class="doc-tree-page">Compiler &amp; Tooling</a><div class="doc-tree-secs"><a href="architecture-compiler.html#compiler" class="doc-tree-sec"><span>08</span>Compiler pipeline &amp; modules</a><a href="architecture-compiler.html#diagnostics" class="doc-tree-sec"><span>09</span>Diagnostics for AI agents</a><a href="architecture-compiler.html#tooling" class="doc-tree-sec"><span>10</span>Tooling, CLI &amp; editor support</a></div></div>
+<div class="doc-tree-group"><a href="architecture-project.html" class="doc-tree-page">Skills &amp; Roadmap</a><div class="doc-tree-secs"><a href="architecture-project.html#skills" class="doc-tree-sec"><span>11</span>AI skills</a><a href="architecture-project.html#layout" class="doc-tree-sec"><span>12</span>Repository layout &amp; verification</a><a href="architecture-project.html#roadmap" class="doc-tree-sec"><span>13</span>Design choices &amp; roadmap</a></div></div>
+<div class="doc-tree-sep"><a href="diagnostics.html" class="doc-tree-page">Diagnostics (PA_E / PA_W)</a><a href="llms-full.txt" class="doc-tree-page doc-tree-ai">llms-full.txt (AI Markdown)</a></div></nav>
+      </details>
+
+      <header class="doc-hero">
+        <div class="doc-hero-top">
+          <nav aria-label="Breadcrumb" class="doc-crumb">
+            <a href="architecture.html">Architecture</a><span>/</span><span>The .paw Boundary</span>
           </nav>
-        <div class="mt-7 pt-5 border-t hairline space-y-2 font-mono text-[11px] text-ink-muted">
-          <div class="flex items-center justify-between"><span>Version</span><span class="text-ink-secondary">0.1.2 (alpha)</span></div>
-          <div class="flex items-center justify-between"><span>Platform</span><span class="text-ink-secondary">Linux · macOS · Win</span></div>
-          <div class="flex items-center justify-between"><span>CPython</span><span class="text-ink-secondary tabular-nums">3.10–3.14</span></div>
+          <div class="doc-hero-actions">
+            <a href="spec/architecture-paw.md" class="doc-action-chip">View Markdown</a>
+            <a href="llms-full.txt" class="doc-action-chip accent">llms-full.txt</a>
+          </div>
         </div>
+        <h1 class="doc-h1">The .paw Boundary</h1>
+        <p class="doc-lead">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p>
+      </header>
+
+      <article class="doc-prose">
+          <section id="paw" class="doc-section scroll-mt-20">
+            <h2 class="doc-h2"><span class="doc-sec-num">07</span><span>The <code class="ic">.paw</code> boundary</span><a href="#paw" class="doc-anchor" aria-label="Link to The .paw boundary">#</a></h2>
+            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> <code class="ic">.paw</code> modules let native <code class="ic">.pa</code> code call any Python library (NumPy, Pandas, PIL, requests) through a static C-like header: buffers enter Python as zero-copy read-only <code class="ic">memoryview</code>s and return as RAII-owned <code class="ic">Vec[T]</code> copies, guarded by bidirectional customs and static security audits.</p></aside>
+            <div class="doc-code"><div class="doc-code-bar"><span>data_fetcher.paw (Crossing zone · CPython)</span><button type="button" class="copy-trigger doc-copy-btn" data-copy="import numpy as np
+
+def fetch_series(n: i32, seed: i32) -&gt; Vec[f64]:
+    rng = np.random.default_rng(seed)
+    return np.cumsum(rng.normal(0.0, 1.0, int(n)))    # fast-path C-buffer -&gt; RAII Vec
+
+def percentile(arr: span[f64], q: f64) -&gt; f64:
+    view = np.frombuffer(arr, dtype=np.float64)       # zero-copy read-only view
+    return float(np.percentile(view, q))">Copy</button></div><pre><code><span class="tok-kw">import</span> numpy <span class="tok-kw">as</span> np
+
+<span class="tok-kw">def</span> fetch_series(n: <span class="tok-ty">i32</span>, seed: <span class="tok-ty">i32</span>) -&gt; <span class="tok-ty">Vec</span>[<span class="tok-ty">f64</span>]:
+    rng = np.random.default_rng(seed)
+    <span class="tok-kw">return</span> np.cumsum(rng.normal(<span class="tok-num">0.0</span>, <span class="tok-num">1.0</span>, <span class="tok-ty">int</span>(n)))    <span class="tok-cm"># fast-path C-buffer -&gt; RAII Vec</span>
+
+<span class="tok-kw">def</span> percentile(arr: <span class="tok-ty">span</span>[<span class="tok-ty">f64</span>], q: <span class="tok-ty">f64</span>) -&gt; <span class="tok-ty">f64</span>:
+    view = np.frombuffer(arr, dtype=np.float64)       <span class="tok-cm"># zero-copy read-only view</span>
+    <span class="tok-kw">return</span> <span class="tok-ty">float</span>(np.percentile(view, q))</code></pre></div>
+            <h3 id="paw-dataflow" class="doc-h3 scroll-mt-20"><span>At-a-glance data flow</span><a href="#paw-dataflow" class="doc-anchor" aria-label="Link to At-a-glance data flow">#</a></h3>
+            <div class="doc-table-wrap"><table class="spec-table"><thead><tr><th>Direction</th><th>Pa Type</th><th>Python Side</th><th>Copy &amp; Ownership</th><th>Boundary Customs</th></tr></thead><tbody><tr><td>In (<code class="ic">.pa</code> &rarr; <code class="ic">.paw</code>)</td><td><code class="ic">int</code>, <code class="ic">uint</code>, <code class="ic">float</code>, <code class="ic">bool</code>, <code class="ic">int32</code>, <code class="ic">uint8</code>, <code class="ic">uint32</code>, <code class="ic">float32</code></td><td><code class="ic">int</code> / <code class="ic">float</code> / <code class="ic">bool</code></td><td>Boxed value copy</td><td>Rejects <code class="ic">NaN</code>/<code class="ic">Inf</code> (unless <code class="ic">@allow_nan</code>); narrow int <code class="ic">OverflowError</code> guard</td></tr><tr><td>In (<code class="ic">.pa</code> &rarr; <code class="ic">.paw</code>)</td><td><code class="ic">str_view</code> / <code class="ic">String</code></td><td><code class="ic">str</code></td><td>Strict UTF-8 decode copy</td><td><code class="ic">len &gt;= 0</code>, non-NULL pointer, strict UTF-8</td></tr><tr><td>In (<code class="ic">.pa</code> &rarr; <code class="ic">.paw</code>)</td><td><code class="ic">span[T]</code>, <code class="ic">Vec[T]</code>, <code class="ic">list[T, N]</code></td><td>read-only <code class="ic">memoryview</code></td><td><strong class="text-ink-primary font-semibold">Zero-copy</strong> (borrows Pa memory)</td><td><code class="ic">len &gt;= 0</code>, non-NULL; <strong class="text-ink-primary font-semibold">dev</strong>: element-wise <code class="ic">NaN</code>/<code class="ic">Inf</code> scan on floats</td></tr><tr><td>Out (<code class="ic">.paw</code> &rarr; <code class="ic">.pa</code>)</td><td><code class="ic">void</code></td><td><code class="ic">None</code></td><td>—</td><td>Must return <code class="ic">None</code> (any other object faults)</td></tr><tr><td>Out (<code class="ic">.paw</code> &rarr; <code class="ic">.pa</code>)</td><td><code class="ic">int</code>, <code class="ic">uint</code>, <code class="ic">float</code>, <code class="ic">bool</code>, <code class="ic">int32</code>, <code class="ic">uint8</code>, <code class="ic">uint32</code>, <code class="ic">float32</code></td><td><code class="ic">int</code> / <code class="ic">float</code> / <code class="ic">bool</code> / <code class="ic">np.bool_</code></td><td>Unboxed value copy</td><td>Rejects <code class="ic">None</code>, type drift (<code class="ic">bool</code> &ne; <code class="ic">int</code> &ne; <code class="ic">float</code>), width overflow, <code class="ic">NaN</code>/<code class="ic">Inf</code></td></tr><tr><td>Out (<code class="ic">.paw</code> &rarr; <code class="ic">.pa</code>)</td><td><code class="ic">Vec[T]</code> (text via <code class="ic">Vec[uint8]</code>)</td><td><code class="ic">ndarray</code> / <code class="ic">array</code> / <code class="ic">bytes</code> / <code class="ic">list</code></td><td><strong class="text-ink-primary font-semibold">RAII-owned copy</strong> (<code class="ic">malloc</code> + <code class="ic">memcpy</code>)</td><td>Buffer format &amp; <code class="ic">itemsize</code> check (or sequence element checks); <strong class="text-ink-primary font-semibold">dev</strong>: float <code class="ic">NaN</code>/<code class="ic">Inf</code> scan</td></tr></tbody></table></div>
+            <h3 id="paw-marshaling" class="doc-h3 scroll-mt-20"><span>Inbound &amp; outbound marshaling (<code class="ic">runtime_bridge.c</code>)</span><a href="#paw-marshaling" class="doc-anchor" aria-label="Link to Inbound &amp; outbound marshaling (runtime_bridge.c)">#</a></h3>
+            <p class="doc-p">When <code class="ic">infer.py</code> sees <code class="ic">import x</code> and <code class="ic">x.paw</code> exists, it parses only the public function signatures as a static header. At codegen time, each call emits a marshaling stub into <code class="ic">pa_call_paw()</code> in <code class="ic">runtime_bridge.c</code>:</p>
+            <div class="doc-cards doc-cards-2"><div class="doc-card"><div class="doc-card-title">Inbound (<code class="ic">PA_TO_PY_IN</code> · <code class="ic">.pa</code> &rarr; <code class="ic">.paw</code>)</div><p class="doc-card-body">Pre-flight customs (<code class="ic">check_out</code>) verify finite floats (unless <code class="ic">@allow_nan</code>), non-negative lengths, and non-NULL pointers (plus element-wise <code class="ic">NaN</code>/<code class="ic">Inf</code> scan in <code class="ic">--mode dev</code>). Contiguous containers wrap via <code class="ic">PyMemoryView_FromMemory(..., PyBUF_READ)</code> + <code class="ic">.cast()</code> (<code class="ic">i/q/B/I/Q/f/d/?</code>) so <code class="ic">np.frombuffer(arr, ...)</code> reads Pa memory with zero copy. Strings decode as strict UTF-8; scalars box directly.</p></div><div class="doc-card"><div class="doc-card-title">Outbound (<code class="ic">PY_TO_PA_OUT</code> · <code class="ic">.paw</code> &rarr; <code class="ic">.pa</code>)</div><p class="doc-card-body">Strict unboxing catches Python exceptions, rejects <code class="ic">None</code> for non-<code class="ic">void</code>, blocks <code class="ic">bool</code>/<code class="ic">int</code>/<code class="ic">float</code> drift, enforces width bounds, and blocks <code class="ic">NaN</code>/<code class="ic">Inf</code>. C-contiguous buffers (<code class="ic">ndarray</code>, <code class="ic">array.array</code>, <code class="ic">bytes</code>, <code class="ic">memoryview</code>) validate format &amp; <code class="ic">itemsize</code> via <code class="ic">PyObject_GetBuffer</code> and copy once (<code class="ic">malloc</code> + <code class="ic">memcpy</code>) into an RAII-owned <code class="ic">Vec[T]</code>. Plain <code class="ic">list</code>/<code class="ic">tuple</code> falls back to <code class="ic">PySequence_Fast</code> with per-element validation.</p></div></div>
+            <h3 id="paw-security" class="doc-h3 scroll-mt-20"><span>Fault isolation, security audit &amp; embedding</span><a href="#paw-security" class="doc-anchor" aria-label="Link to Fault isolation, security audit &amp; embedding">#</a></h3>
+            <ul class="doc-list"><li><strong class="text-ink-primary font-semibold">Fault reporting &amp; isolation:</strong> Any violation or Python exception writes <code class="ic">pa_boundary_fault.json</code>. In <code class="ic">dev</code> mode it includes a replayable <code class="ic">in_payload_snapshot</code> (up to 1024 buffer elements); in <code class="ic">prod</code> mode raw values are redacted by default (<code class="ic">snapshot_redacted: true</code>; set <code class="ic">PA_FAULT_SNAPSHOT=1</code> for 16-element truncated snapshots). Executables exit with code <strong class="text-ink-primary font-semibold">70</strong>; <code class="ic">--shared</code> libraries release the GIL, unwind local RAII allocations, and <code class="ic">longjmp</code> cleanly back to the host.</li><li><strong class="text-ink-primary font-semibold">Static security audit (<a href="diagnostics.html#PA_E091" class="diag-link diag-err">PA_E091</a> / <a href="diagnostics.html#PA_W002" class="diag-link diag-warn">PA_W002</a>):</strong> <code class="ic">paw.py</code> blocks <code class="ic">eval</code>/<code class="ic">exec</code>/<code class="ic">compile</code>/<code class="ic">__import__</code>, <code class="ic">os.system</code>/<code class="ic">os.popen</code>, <code class="ic">subprocess(..., shell=True)</code>, <code class="ic">pickle</code>/<code class="ic">marshal</code>/<code class="ic">shelve</code>, and unsafe <code class="ic">yaml.load</code> unless <code class="ic">--allow-unsafe</code> is passed, and warns on <code class="ic">subprocess</code>/<code class="ic">ctypes</code> imports.</li><li><strong class="text-ink-primary font-semibold">Embedded &amp; relocatable:</strong> Imported <code class="ic">.paw</code> sources are embedded directly into the binary (runtime <code class="ic">__file__</code> is <code class="ic">&lt;embedded&gt;/&lt;name&gt;.paw</code>; override with <code class="ic">PA_PATH</code>). Pure-native binaries with no <code class="ic">.paw</code> link no Python at all.</li></ul>
+            <h3 id="paw-footprint" class="doc-h3 scroll-mt-20"><span>Runtime footprint &amp; isolation (Peak RSS)</span><a href="#paw-footprint" class="doc-anchor" aria-label="Link to Runtime footprint &amp; isolation (Peak RSS)">#</a></h3>
+            <p class="doc-p">Pure-native <code class="ic">.pa</code> binaries link zero <code class="ic">libpython</code> and run in a <strong class="text-ink-primary font-semibold">2–3 MB</strong> resident footprint. Importing a <code class="ic">.paw</code> bridge that loads PIL (~25 MB) or NumPy (~38 MB) raises RSS to <strong class="text-ink-primary font-semibold">20–38 MB</strong> — that baseline comes from the on-demand embedded CPython runtime and third-party C extensions, not from Pa's native runtime.</p>
+            <div class="doc-table-wrap"><table class="spec-table"><thead><tr><th>Example (Linux x86-64)</th><th>Pure-Native Pa RSS</th><th>Pa + <code class="ic">.paw</code> RSS</th><th>Reference Equivalent RSS</th></tr></thead><tbody><tr><td><code class="ic">pipeline_demo</code> (NumPy)</td><td>n/a (uses NumPy RNG)</td><td><strong class="text-ink-primary font-semibold">38.57 MB</strong></td><td>41.79 MB (CPython)</td></tr><tr><td><code class="ic">hashlib_pa</code> (stdlib verify)</td><td><strong class="text-ink-primary font-semibold">2.67 MB</strong></td><td><strong class="text-ink-primary font-semibold">19.86 MB</strong></td><td>~21.1 MB (CPython)</td></tr><tr><td><code class="ic">raytracer</code> (PIL PNG save)</td><td><strong class="text-ink-primary font-semibold">2.10 MB</strong></td><td><strong class="text-ink-primary font-semibold">27.28 MB</strong></td><td>4.25 MB (<code class="ic">g++ -O2</code>, no PIL)</td></tr></tbody></table></div>
+            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">Engineering best practice:</strong> For ultra-lightweight CLIs, edge workers, or high-concurrency micro-processes (2–3 MB RSS), stay pure-native with zero <code class="ic">.paw</code> imports. When you need NumPy/PIL/ecosystem libraries, keep large intermediate arrays in Pa's flat <code class="ic">Vec[T]</code> and cross <code class="ic">.paw</code> only at the final I/O or export step.</p></aside>
+          </section>
+      </article>
+
+      <div class="doc-pager">
+        <a href="architecture-memory.html" class="doc-pager-link"><span>Previous</span><strong>&larr; Memory, Runtime &amp; Parallelism</strong></a>
+        <a href="architecture-compiler.html" class="doc-pager-link next"><span>Next</span><strong>Compiler, Diagnostics &amp; Tooling &rarr;</strong></a>
+      </div>
+    </main>
+
+      <aside class="docs-right" aria-label="On this page">
+        <div class="doc-sidebar-label">On this page</div>
+        <nav class="doc-toc"><a href="#paw" class="toc-link doc-toc-h2">07 · The .paw boundary</a><a href="#paw-dataflow" class="toc-link doc-toc-h3">At-a-glance data flow</a><a href="#paw-marshaling" class="toc-link doc-toc-h3">Inbound &amp; outbound marshaling (runtime_bridge.c)</a><a href="#paw-security" class="toc-link doc-toc-h3">Fault isolation, security audit &amp; embedding</a><a href="#paw-footprint" class="toc-link doc-toc-h3">Runtime footprint &amp; isolation (Peak RSS)</a></nav>
       </aside>
-
-      <main class="lg:col-span-9 min-w-0 space-y-14">
-        <div class="pb-8 border-b hairline">
-          <nav aria-label="Breadcrumb" class="font-mono text-[11px] text-ink-muted mb-4">
-            <a href="architecture.html" class="hover:text-ink-primary">Architecture</a> / <span class="text-ink-secondary">The .paw Boundary</span>
-          </nav>
-          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-tight text-ink-primary">The .paw Boundary</h1>
-          <p class="mt-3 text-[15px] leading-relaxed text-ink-secondary max-w-2xl">How Pa crosses into Python: typed .paw signatures, zero-copy buffer views, boundary customs, security audit and runtime footprint.</p>
-        </div>
-
-<!-- 07. THE .PAW BOUNDARY -->
-        <section id="paw" class="scroll-mt-20 space-y-4">
-          <div class="flex items-baseline gap-3">
-            <span class="font-mono text-xs text-accent tabular-nums">07</span>
-            <h2 class="text-xl font-semibold tracking-tight text-ink-primary">The <code class="font-mono text-accent">.paw</code> boundary</h2>
-          </div>
-
-          <!-- At-a-glance Data Flow Table -->
-          <div class="bg-surface border hairline rounded-md overflow-hidden overflow-x-auto">
-            <table class="spec-table">
-              <thead>
-                <tr><th>Direction</th><th>Pa Type</th><th>Python Side</th><th>Copy &amp; Ownership</th><th>Boundary Customs</th></tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">int, uint, float, bool<br /><span class="text-ink-muted">int32, uint8, uint32, float32</span></td>
-                  <td class="font-mono">int / float / bool</td>
-                  <td>Boxed value copy</td>
-                  <td>Rejects <code class="ic">NaN</code>/<code class="ic">Inf</code> (unless <code class="ic">@allow_nan</code>); narrow int <code class="ic">OverflowError</code> guard</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">str_view / String</td>
-                  <td class="font-mono">str</td>
-                  <td>Strict UTF-8 decode copy</td>
-                  <td><code class="ic">len &ge; 0</code>, non-NULL pointer, strict UTF-8</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-accent">In (.pa &rarr; .paw)</td>
-                  <td class="font-mono">span[T], Vec[T], list[T, N]</td>
-                  <td class="font-mono">read-only memoryview</td>
-                  <td><strong class="text-ink-primary">Zero-copy</strong> (borrows Pa memory)</td>
-                  <td><code class="ic">len &ge; 0</code>, non-NULL; <strong class="text-ink-primary">dev</strong>: element-wise <code class="ic">NaN</code>/<code class="ic">Inf</code> scan on floats</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">void</td>
-                  <td class="font-mono">None</td>
-                  <td>&mdash;</td>
-                  <td>Must return <code class="ic">None</code> (any other object faults)</td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">int, uint, float, bool<br /><span class="text-ink-muted">int32, uint8, uint32, float32</span></td>
-                  <td class="font-mono">int / float / bool / np.bool_</td>
-                  <td>Unboxed value copy</td>
-                  <td>Rejects <code class="ic">None</code>, type drift (<code class="ic">bool</code> &ne; <code class="ic">int</code> &ne; <code class="ic">float</code>), width overflow, <code class="ic">NaN</code>/<code class="ic">Inf</code></td>
-                </tr>
-                <tr>
-                  <td class="font-mono text-[#5EEAD4]">Out (.paw &rarr; .pa)</td>
-                  <td class="font-mono">Vec[T]<br /><span class="text-ink-muted">(text via Vec[uint8])</span></td>
-                  <td class="font-mono">ndarray / array / bytes / list</td>
-                  <td><strong class="text-ink-primary">RAII-owned copy</strong> (<code class="ic">malloc</code> + <code class="ic">memcpy</code>)</td>
-                  <td>Buffer format &amp; <code class="ic">itemsize</code> check (or sequence element checks); <strong class="text-ink-primary">dev</strong>: float <code class="ic">NaN</code>/<code class="ic">Inf</code> scan</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <p class="text-sm leading-relaxed text-ink-secondary">
-            When <code class="ic">infer.py</code> sees <code class="ic">import x</code> and <code class="ic">x.paw</code> exists, it reads only the public function signatures as a static header. At codegen time, each call emits a marshaling stub into <code class="ic">pa_call_paw()</code> in <code class="ic">runtime_bridge.c</code>:
-          </p>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Inbound (<code class="ic">PA_TO_PY_IN</code>) &middot; .pa &rarr; .paw</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li><strong class="text-ink-primary">Pre-flight customs (<code class="ic">check_out</code>):</strong> validates finite floats (unless <code class="ic">@allow_nan</code>), non-negative lengths, and non-NULL pointers; in <code class="ic">--mode dev</code> scans every element of <code class="ic">float32</code>/<code class="ic">float64</code> buffers for <code class="ic">NaN</code>/<code class="ic">Inf</code> (<code class="ic">--mode prod</code> skips the scan).</li>
-                <li><strong class="text-ink-primary">Zero-copy buffer views (<code class="ic">build_arg</code>):</strong> contiguous Pa containers (<code class="ic">FixedList</code>, <code class="ic">Vec</code>, <code class="ic">StackVec</code>, <code class="ic">Span</code>) are wrapped with <code class="ic">PyMemoryView_FromMemory(..., PyBUF_READ)</code> and <code class="ic">.cast()</code> to native format codes (<code class="ic">i/q/B/I/Q/f/d/?</code>), so <code class="ic">np.frombuffer(arr, &hellip;)</code> reads Pa memory directly without copying or mutating it.</li>
-                <li><strong class="text-ink-primary">Strings &amp; scalars:</strong> <code class="ic">str_view</code> decodes as strict UTF-8 <code class="ic">str</code>; scalars box to Python <code class="ic">int</code>/<code class="ic">float</code>/<code class="ic">bool</code>.</li>
-              </ul>
-            </div>
-
-            <div class="bg-surface border hairline rounded-md p-4 space-y-2">
-              <div class="font-mono text-ink-primary font-semibold">Outbound (<code class="ic">PY_TO_PA_OUT</code>) &middot; .paw &rarr; .pa</div>
-              <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li><strong class="text-ink-primary">Strict scalar unboxing (<code class="ic">unbox</code>):</strong> catches Python exceptions, rejects <code class="ic">None</code> for non-<code class="ic">void</code> returns, blocks <code class="ic">bool</code>/<code class="ic">int</code>/<code class="ic">float</code> type drift, checks exact integer width bounds, and rejects <code class="ic">NaN</code>/<code class="ic">Inf</code>.</li>
-                <li><strong class="text-ink-primary">Fast-path buffer handoff (<code class="ic">unbox_buffer</code>):</strong> C-contiguous buffers (<code class="ic">numpy.ndarray</code>, <code class="ic">array.array</code>, <code class="ic">bytes</code>, <code class="ic">memoryview</code>) validate format &amp; <code class="ic">itemsize</code> via <code class="ic">PyObject_GetBuffer</code>, then transfer into a fresh <code class="ic">malloc</code> buffer with a single <code class="ic">memcpy</code> so Pa owns its RAII lifetime independently of Python GC.</li>
-                <li><strong class="text-ink-primary">Sequence fallback:</strong> plain Python <code class="ic">list</code>/<code class="ic">tuple</code> falls back to <code class="ic">PySequence_Fast</code> with per-element <code class="ic">None</code>, type, and overflow checks; <code class="ic">--mode dev</code> additionally scans returned float <code class="ic">Vec</code>s for <code class="ic">NaN</code>/<code class="ic">Inf</code>.</li>
-              </ul>
-            </div>
-          </div>
-
-          <ul class="text-xs leading-relaxed text-ink-secondary space-y-1.5 list-disc pl-5">
-            <li><strong class="text-ink-primary">Fault reporting &amp; isolation:</strong> any violation or Python exception writes <code class="ic">pa_boundary_fault.json</code>. In <code class="ic">dev</code> mode it includes a replayable <code class="ic">in_payload_snapshot</code> (up to 1024 buffer elements); in <code class="ic">prod</code> mode raw values are redacted by default (<code class="ic">snapshot_redacted: true</code>; set <code class="ic">PA_FAULT_SNAPSHOT=1</code> to include 16-element truncated snapshots). Executables exit with code <strong class="text-ink-primary">70</strong>; <code class="ic">--shared</code> libraries release the GIL, unwind local RAII allocations, and <code class="ic">longjmp</code> cleanly back to the host.</li>
-            <li><strong class="text-ink-primary">Static security audit (<code class="ic">PA_E091</code> / <code class="ic">PA_W002</code>):</strong> <code class="ic">paw.py</code> blocks <code class="ic">eval</code>/<code class="ic">exec</code>/<code class="ic">compile</code>/<code class="ic">__import__</code>, <code class="ic">os.system</code>/<code class="ic">os.popen</code>, <code class="ic">subprocess(..., shell=True)</code>, <code class="ic">pickle</code>/<code class="ic">marshal</code>/<code class="ic">shelve</code>, and unsafe <code class="ic">yaml.load</code> unless <code class="ic">--allow-unsafe</code> is passed, and warns on <code class="ic">subprocess</code>/<code class="ic">ctypes</code> imports.</li>
-            <li><strong class="text-ink-primary">Embedded &amp; relocatable:</strong> imported <code class="ic">.paw</code> sources are embedded into the binary (runtime <code class="ic">__file__</code> is <code class="ic">&lt;embedded&gt;/&lt;name&gt;.paw</code>; override with <code class="ic">PA_PATH</code>). Pure-native binaries with no <code class="ic">.paw</code> link no Python at all.</li>
-          </ul>
-
-          <!-- Runtime Footprint & Isolation -->
-          <div class="bg-surface border hairline rounded-md p-4 space-y-3 text-xs">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-mono text-ink-primary font-semibold">Runtime Footprint &amp; Isolation (with vs without <code class="ic">.paw</code>)</div>
-              <span class="font-mono text-[11px] text-ink-muted">Linux x86-64 · Peak RSS</span>
-            </div>
-            <p class="text-ink-secondary leading-relaxed">
-              Pure-native <code class="ic">.pa</code> binaries link zero <code class="ic">libpython</code> and run in a <strong class="text-ink-primary">2–3 MB</strong> resident footprint. When a program imports a <code class="ic">.paw</code> bridge that loads PIL (~25 MB) or NumPy (~38 MB), the process RSS rises to <strong class="text-ink-primary">20–38 MB</strong> — that baseline comes from the on-demand embedded CPython runtime and third-party C extensions themselves, not from Pa&rsquo;s native runtime.
-            </p>
-            <div class="bg-canvas border hairline rounded overflow-hidden overflow-x-auto">
-              <table class="spec-table">
-                <thead>
-                  <tr><th>Example</th><th>Pure-Native Pa RSS</th><th>Pa + <code class="ic">.paw</code> RSS</th><th>Python Equivalent RSS</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td class="font-mono">pipeline_demo (NumPy)</td><td class="text-ink-muted">n/a (uses NumPy RNG)</td><td class="font-mono text-ink-primary">38.57 MB</td><td class="font-mono">41.79 MB</td></tr>
-                  <tr><td class="font-mono">hashlib_pa (stdlib verify)</td><td class="font-mono text-accent">2.67 MB</td><td class="font-mono text-ink-primary">19.86 MB</td><td class="font-mono">~21.1 MB</td></tr>
-                  <tr><td class="font-mono">raytracer (PIL PNG save)</td><td class="font-mono text-accent">2.10 MB</td><td class="font-mono text-ink-primary">27.28 MB</td><td class="font-mono text-ink-muted">4.25 MB (g++ -O2, no PIL)</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <p class="text-ink-secondary leading-relaxed">
-              <strong class="text-ink-primary">Engineering best practice:</strong> for ultra-lightweight CLIs, edge workers, or high-concurrency micro-processes (2–3 MB RSS), stay pure-native with zero <code class="ic">.paw</code> imports. When you need NumPy/PIL/ecosystem libraries, keep large intermediate arrays in Pa&rsquo;s flat <code class="ic">Vec[T]</code> and cross <code class="ic">.paw</code> only at the final I/O or export step to avoid Python container bloat.
-            </p>
-          </div>
-        </section>
-
-        <div class="pt-6 border-t hairline flex flex-wrap items-center justify-between gap-3">
-          <a href="architecture-memory.html" class="font-mono text-xs text-ink-secondary hover:text-ink-primary">&larr; Memory, Runtime &amp; Parallelism</a>
-          <a href="architecture-compiler.html" class="font-mono text-xs text-accent hover:underline">Compiler, Diagnostics &amp; Tooling &rarr;</a>
-        </div>
-      </main>
-    </div>
   </div>
 
   <!-- FOOTER -->
@@ -370,6 +212,7 @@
       <div class="flex items-center gap-6 font-mono">
         <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="llms-full.txt" class="hover:text-ink-primary transition-colors">llms-full.txt</a>
         <a href="https://github.com/palang-dev/pa" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">GitHub</a>
         <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink-primary transition-colors">Changelog</a>
       </div>
@@ -378,31 +221,27 @@
 
   <script>
     lucide.createIcons();
-
-    const tocLinks = document.querySelectorAll('.toc-link');
-    const sections = Array.from(tocLinks)
-      .map((a) => document.querySelector(a.getAttribute('href')))
-      .filter(Boolean);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const id = '#' + entry.target.id;
-          tocLinks.forEach((link) => {
-            const active = link.getAttribute('href') === id;
-            link.classList.toggle('text-ink-primary', active);
-            link.classList.toggle('border-accent', active);
-            link.classList.toggle('text-ink-secondary', !active);
-            link.classList.toggle('border-transparent', !active);
-          });
+    const tocLinks = Array.from(document.querySelectorAll('.toc-link'));
+    const targets = tocLinks.map((a) => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+    if (targets.length) {
+      const setActive = (id) => {
+        tocLinks.forEach((l) => l.classList.toggle('is-active', l.getAttribute('href') === id));
+      };
+      const obs = new IntersectionObserver((entries) => {
+        entries.forEach((e) => { if (e.isIntersecting) setActive('#' + e.target.id); });
+      }, { rootMargin: '-12% 0px -72% 0px' });
+      targets.forEach((t) => obs.observe(t));
+      setActive('#' + targets[0].id);
+    }
+    document.querySelectorAll('.copy-trigger').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        navigator.clipboard.writeText(btn.getAttribute('data-copy') || '').then(() => {
+          const prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = prev; }, 1400);
         });
-      },
-      { rootMargin: '-15% 0px -70% 0px' }
-    );
-    sections.forEach((s) => observer.observe(s));
-
-    // Mobile navbar menu toggle
+      });
+    });
     const mobileBtn = document.getElementById('mobile-menu-btn');
     const mobileMenu = document.getElementById('mobile-menu');
     const iconOpen = document.getElementById('menu-icon-open');

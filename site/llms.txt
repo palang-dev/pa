@@ -23,6 +23,18 @@
 - [Diagnostics Reference](https://palang.dev/diagnostics.html): Every `PA_E***` / `PA_W***` compiler code with its own anchor (e.g. `#PA_E050`), cause, fix and minimal bad/fixed example.
 - [Diagnostics (machine-readable JSON)](https://palang.dev/diagnostics.json): Same catalogue as structured data for agents (code, severity, category, cause, fix_strategy, anti_patterns, bad, fix).
 
+## Machine-Readable Specification (Zero-Noise Markdown)
+
+Agents and RAG crawlers can fetch clean plain Markdown directly without HTML boilerplate:
+
+- [Complete Architecture Spec (single file)](https://palang.dev/llms-full.txt): Full Pa Architecture Specification (Overview + all 5 chapters) in one plain-Markdown document.
+- [Architecture Overview (.md)](https://palang.dev/spec/architecture.md): Two-zone diagram and four-rule mental model.
+- [Language Core (.md)](https://palang.dev/spec/architecture-language.md): Design principles, two-zone model, clean Python subset, type system.
+- [Memory, Runtime & Parallelism (.md)](https://palang.dev/spec/architecture-memory.md): Ownership/borrowing, 3-tier storage, runtime semantics, dev/prod modes, `@parallel` loops.
+- [The .paw Boundary (.md)](https://palang.dev/spec/architecture-paw.md): Typed crossing signatures, zero-copy views, marshaling, security audit, Peak RSS footprint.
+- [Compiler, Diagnostics & Tooling (.md)](https://palang.dev/spec/architecture-compiler.md): Pipeline stages, module map, AI JSON diagnostics, `pac` CLI, LSP.
+- [Skills, Repo & Roadmap (.md)](https://palang.dev/spec/architecture-project.md): AI skills, repository layout, intentional design choices, roadmap.
+
 ## Core CLI Commands
 
 - `pac doctor [BINARY]` — Diagnose the build toolchain or inspect missing shared libraries on a built binary.
