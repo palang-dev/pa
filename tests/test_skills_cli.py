@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from pa_lang.cli import main as pac_main
-from pa_lang.skills_cmd import SKILL_ORDER, discover_skills
+from pa_lang.skills_cmd import SKILL_ORDER, discover_shared_assets, discover_skills
 
 
 def test_bundled_skills_match_repo_root():
@@ -13,6 +13,15 @@ def test_bundled_skills_match_repo_root():
         a = (pkg_skills / name / "SKILL.md").read_text(encoding="utf-8")
         b = (root_skills / name / "SKILL.md").read_text(encoding="utf-8")
         assert a == b, f"pa_lang/skills/{name}/SKILL.md drifted from skills/{name}/SKILL.md"
+    # Shared static core cheatsheet and on-demand micro-rules must also stay in sync
+    assert (pkg_skills / "core_cheatsheet.md").read_text(encoding="utf-8") == (
+        root_skills / "core_cheatsheet.md"
+    ).read_text(encoding="utf-8")
+    root_rules = sorted((root_skills / "rules").glob("*.md"))
+    pkg_rules = sorted((pkg_skills / "rules").glob("*.md"))
+    assert [p.name for p in pkg_rules] == [p.name for p in root_rules] and len(root_rules) >= 4
+    for r in root_rules:
+        assert (pkg_skills / "rules" / r.name).read_text(encoding="utf-8") == r.read_text(encoding="utf-8")
 
 
 def test_skill_list(capsys):
@@ -77,15 +86,20 @@ def test_skill_install_idempotent_preserves_custom_and_supports_copilot(tmp_path
     custom_skill.parent.mkdir(parents=True)
     custom_skill.write_text("# user custom skill\n", encoding="utf-8")
 
-    # 1st install -> installed
+    shared_count = len(discover_shared_assets())
+    expected_total = len(SKILL_ORDER) + shared_count
+
+    # 1st install -> installed (skills + core_cheatsheet.md + rules/*.md)
     assert pac_main(["skill", "--install", "claude"]) == 0
     out1 = capsys.readouterr().out
-    assert out1.count("installed") == len(SKILL_ORDER)
+    assert out1.count("installed") == expected_total
+    assert (tmp_path / ".claude" / "skills" / "core_cheatsheet.md").is_file()
+    assert (tmp_path / ".claude" / "skills" / "rules" / "PA_E060_complexity_split.md").is_file()
 
     # 2nd install -> up-to-date, custom skill untouched
     assert pac_main(["skill", "--install", "claude"]) == 0
     out2 = capsys.readouterr().out
-    assert out2.count("up-to-date") == len(SKILL_ORDER)
+    assert out2.count("up-to-date") == expected_total
     assert custom_skill.read_text(encoding="utf-8") == "# user custom skill\n"
 
     # Simulate stale managed skill -> updated
@@ -94,12 +108,14 @@ def test_skill_install_idempotent_preserves_custom_and_supports_copilot(tmp_path
     assert pac_main(["skill", "--install", "claude"]) == 0
     out3 = capsys.readouterr().out
     assert "updated" in out3
-    assert out3.count("up-to-date") == len(SKILL_ORDER) - 1
+    assert out3.count("up-to-date") == expected_total - 1
     assert "# pa-coder" in managed.read_text(encoding="utf-8")
     assert custom_skill.read_text(encoding="utf-8") == "# user custom skill\n"
 
-    # Copilot / GitHub target -> .github/skills/<name>/SKILL.md
+    # Copilot / GitHub target -> .github/skills/<name>/SKILL.md + shared assets
     assert pac_main(["skill", "--install", "copilot"]) == 0
     capsys.readouterr()
     for name in SKILL_ORDER:
         assert (tmp_path / ".github" / "skills" / name / "SKILL.md").is_file()
+    assert (tmp_path / ".github" / "skills" / "core_cheatsheet.md").is_file()
+    assert (tmp_path / ".github" / "skills" / "rules" / "PA_E030_struct_surgery.md").is_file()

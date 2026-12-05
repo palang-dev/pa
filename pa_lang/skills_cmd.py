@@ -74,22 +74,40 @@ def resolve_target_dir(target: str, global_install: bool = False) -> Path:
     return Path(os.path.expanduser(target))
 
 
+def discover_shared_assets() -> list[tuple[Path, Path]]:
+    """Return (relative_path, absolute_path) pairs for core_cheatsheet.md and rules/*.md."""
+    root = _skills_root()
+    assets: list[tuple[Path, Path]] = []
+    core = root / "core_cheatsheet.md"
+    if core.is_file():
+        assets.append((Path("core_cheatsheet.md"), core))
+    rules_dir = root / "rules"
+    if rules_dir.is_dir():
+        for rule_file in sorted(rules_dir.glob("*.md")):
+            assets.append((Path("rules") / rule_file.name, rule_file))
+    return assets
+
+
+def _sync_file(dest: Path, content: str) -> tuple[str, Path]:
+    if dest.is_file():
+        if dest.read_text(encoding="utf-8") == content:
+            return ("up-to-date", dest)
+        status = "updated"
+    else:
+        status = "installed"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(content, encoding="utf-8")
+    return (status, dest)
+
+
 def install_skills(names: list[str], target: str, global_install: bool = False) -> list[tuple[str, Path]]:
     base = resolve_target_dir(target, global_install=global_install)
     results: list[tuple[str, Path]] = []
+    for rel, src in discover_shared_assets():
+        results.append(_sync_file(base / rel, src.read_text(encoding="utf-8")))
     for n in names:
         content = read_skill(n)
-        dest = base / n / "SKILL.md"
-        if dest.is_file():
-            if dest.read_text(encoding="utf-8") == content:
-                results.append(("up-to-date", dest))
-                continue
-            status = "updated"
-        else:
-            status = "installed"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
-        results.append((status, dest))
+        results.append(_sync_file(base / n / "SKILL.md", content))
     return results
 
 

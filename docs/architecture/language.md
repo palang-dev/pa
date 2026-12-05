@@ -69,11 +69,13 @@ def main() -> int:
 
 ### Static readability & safety guardrails {#subset-limits}
 
+Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; pass `--strict` to promote soft warnings to errors):
+
 :::metrics
-- `PA_E060` | <= 40 lines / fn
-- `PA_E061` | Complexity <= 8
-- `PA_E062` | Nesting <= 3
-- `PA_E051` | > 2 args: keywords
+- `PA_W060` / `PA_E060` | > 50 warn / > 90 err logical lines
+- `PA_W061` / `PA_E061` | > 10 warn / > 18 err complexity
+- `PA_W062` / `PA_E062` | > 3 warn / > 5 err nesting
+- `PA_W051` / `PA_E051` | > 3 warn / > 5 err pos args
 :::
 
 Static safety passes also enforce **definite assignment** (`PA_E088`), **one type per variable** (`PA_E086`), **no mutation while iterating** (`PA_E087`), and compile-time checks on constant indexes (`PA_E073`).

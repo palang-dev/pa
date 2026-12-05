@@ -5,7 +5,8 @@ description: Python-First in-place acceleration for existing .py scripts without
 
 # pa-py
 
-> **Scope — Python-First (`.py` host)**: Use `pa-py` when the user wants to keep their existing Python codebase and accelerate slow `for` loops or numeric kernels in place. For 0-to-1 `.pa`-led projects, use `pa-coder`.
+> **Static Core Prefix**: Always pair with `../core_cheatsheet.md` (shared cacheable drafting rules & **No Mental Linting**).
+> **Scope — Python-First (`.py` host)**: Use `pa-py` when the user wants to keep their existing Python codebase and accelerate slow `for` loops or numeric kernels in place. For 0-to-1 `.pa`-led projects, use `pa-coder`. For diagnostics during Tier 3 compilation, run `pac check --fix --ai-diagnostic --compact` and load `../rules/<CODE>.md` only on demand.
 
 ## 4-Tier Acceleration Ladder (lightest to heaviest)
 
