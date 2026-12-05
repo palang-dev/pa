@@ -48,7 +48,7 @@ classifiers = [
 dependencies = ["pygls>=2.1"]
 
 [project.optional-dependencies]
-dev = ["pytest", "llvmlite>=0.50", "build"]
+dev = ["pytest", "llvmlite>=0.50", "build", "setuptools>=68", "wheel"]
 llvmlite = ["llvmlite>=0.50"]
 web = ["fastapi", "httpx", "uvicorn"]
 release = ["build", "twine"]

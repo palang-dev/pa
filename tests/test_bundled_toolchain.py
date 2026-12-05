@@ -137,10 +137,13 @@ def test_platform_wheel_bundles_toolchain_and_size_gate(tmp_path):
     import importlib.util
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    has_setuptools = importlib.util.find_spec("setuptools") is not None
     if importlib.util.find_spec("build") is not None:
-        cmd = [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out_dir), str(REPO_ROOT)]
+        cmd = [sys.executable, "-m", "build", "--wheel", *(["--no-isolation"] if has_setuptools else []),
+               "--outdir", str(out_dir), str(REPO_ROOT)]
     else:
-        cmd = [sys.executable, "-m", "pip", "wheel", "--no-build-isolation", "--no-deps", "--wheel-dir", str(out_dir), str(REPO_ROOT)]
+        cmd = [sys.executable, "-m", "pip", "wheel", *(["--no-build-isolation"] if has_setuptools else []),
+               "--no-deps", "--wheel-dir", str(out_dir), str(REPO_ROOT)]
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.stdout, r.stderr)
     wheels = list(out_dir.glob("*.whl"))

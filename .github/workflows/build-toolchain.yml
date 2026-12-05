@@ -52,19 +52,19 @@ jobs:
       - name: Install build tools (Linux manylinux_2_28)
         if: runner.os == 'Linux'
         run: |
-          ${{ matrix.python_bin }} -m pip install --upgrade pip cmake ninja build twine wheel
+          ${{ matrix.python_bin }} -m pip install --upgrade pip setuptools wheel cmake ninja build twine
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
         run: |
           brew install cmake ninja
-          ${{ matrix.python_bin }} -m pip install --upgrade pip build twine wheel
+          ${{ matrix.python_bin }} -m pip install --upgrade pip setuptools wheel build twine
 
       - name: Install build tools & MinGW-UCRT sysroot (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ${{ matrix.python_bin }} -m pip install --upgrade pip cmake ninja build twine wheel
+          ${{ matrix.python_bin }} -m pip install --upgrade pip setuptools wheel cmake ninja build twine
           C:\msys64\usr\bin\pacman.exe --noconfirm -Sy --needed mingw-w64-ucrt-x86_64-headers-git mingw-w64-ucrt-x86_64-crt-git mingw-w64-ucrt-x86_64-winpthreads-git mingw-w64-ucrt-x86_64-gcc-libs
 
       - name: Restore cached trimmed LLVM toolchain
