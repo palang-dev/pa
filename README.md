@@ -168,7 +168,7 @@ pytest -q                          # run full compiler, runtime, LSP, doctor, an
 
 ## Status & Roadmap
 
-**Current (`v0.1.1` alpha):**
+**Current (`v0.1.2` alpha):**
 - **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, `gcc` / `clang` / MSVC `cl`, LLVM via `llvmlite`.
 - **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), hardened `--shared` / `--abi3` C-ABI libraries, `--bounds-check` / `--allow-unsafe`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 

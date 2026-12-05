@@ -13,7 +13,7 @@ Minimal local extension for `.pa` / `.paw` files.
 ```bash
 pip install -e ..                 # provides `pac`  (or use the project's .venv)
 npm install && npx @vscode/vsce package --skip-license --allow-missing-repository
-code --install-extension pa-lang-0.1.1.vsix
+code --install-extension pa-lang-0.1.2.vsix
 ```
 `pa.pacPath` defaults to `pac`; `<workspace>/.venv/bin/pac` is preferred automatically when present.
 
