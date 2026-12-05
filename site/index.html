@@ -660,7 +660,9 @@
                   (<code class="font-mono text-xs text-ink-primary">Vec[T]</code>), or flat CSR
                   (<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>) with overflow-checked allocations,
                   always-checked <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>,
-                  static span-invalidation (<code class="font-mono text-xs text-ink-primary">PA_E041</code>), default-off raw pointers (<code class="font-mono text-xs text-ink-primary">PA_E006</code>),
+                  static span-invalidation (<code class="font-mono text-xs text-ink-primary">PA_E041</code>), race-free multi-core
+                  <code class="font-mono text-xs text-ink-primary">@parallel</code> loops (<code class="font-mono text-xs text-ink-primary">PA_E042</code>, native <code class="font-mono text-xs text-ink-primary">pthread</code>/Win32 pool),
+                  default-off raw pointers (<code class="font-mono text-xs text-ink-primary">PA_E006</code>),
                   optional <code class="font-mono text-xs text-ink-primary">--bounds-check</code> in <code class="font-mono text-xs text-ink-primary">prod</code>,
                   and built-in <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> / <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code>
                   for sensitive byte buffers.

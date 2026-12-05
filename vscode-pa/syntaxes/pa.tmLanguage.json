@@ -11,7 +11,7 @@
   ],
   "repository": {
     "pa-decorators": {
-      "match": "^\\s*(@)(struct|export|allow_nan)\\b",
+      "match": "^\\s*(@)(struct|export|allow_nan|parallel)\\b",
       "name": "meta.decorator.pa",
       "captures": {
         "1": { "name": "punctuation.decorator.pa" },
@@ -19,7 +19,7 @@
       }
     },
     "pa-intrinsics": {
-      "match": "\\b(mut|span|copy|alloc|free)\\b(?=\\s*\\()",
+      "match": "\\b(mut|span|copy|alloc|free|parallel|zeroize|ct_eq)\\b(?=\\s*\\()",
       "name": "support.function.intrinsic.pa"
     },
     "pa-generic-types": {

@@ -206,7 +206,7 @@
           <div class="flex items-center justify-between"><span>Version</span><span class="text-ink-secondary">0.1.2 (alpha)</span></div>
           <div class="flex items-center justify-between"><span>Platform</span><span class="text-ink-secondary">Linux · macOS · Win</span></div>
           <div class="flex items-center justify-between"><span>CPython</span><span class="text-ink-secondary tabular-nums">3.10–3.14</span></div>
-          <div class="flex items-center justify-between"><span>Backend</span><span class="text-ink-secondary">LLVM (llvmlite)</span></div>
+          <div class="flex items-center justify-between"><span>Backend</span><span class="text-ink-secondary">LLVM (bundled)</span></div>
         </div>
       </aside>
 
@@ -480,6 +480,21 @@
           <p class="text-xs leading-relaxed text-ink-secondary">
             Executables write a structured JSON report (<code class="ic">pa_runtime_fault.json</code> or <code class="ic">pa_boundary_fault.json</code>, override with <code class="ic">PA_FAULT_PATH</code>) and exit with code <strong class="text-ink-primary">70</strong>. Shared libraries unwind local RAII heap buffers via the TLS cleanup stack, record the fault in TLS, and raise <code class="ic">RuntimeError</code> in Python (or return <code class="ic">0</code> to C callers).
           </p>
+
+          <!-- Data-Parallel Loops (@parallel / PA_E042) -->
+          <div class="bg-surface border hairline rounded-md p-4 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-mono text-ink-primary font-semibold">Data-Parallel Multi-Core Loops (<code class="ic">@parallel</code> · <code class="ic">PA_E042</code>)</div>
+              <span class="font-mono text-[11px] text-accent">pthread / Win32 pool · PA_NUM_THREADS</span>
+            </div>
+            <p class="text-ink-secondary leading-relaxed">
+              For compute-heavy kernels or large iteration counts, decorate a function with <code class="ic">@parallel</code> (preferred for readability; stackable with <code class="ic">@export</code>; inline <code class="ic">for i in parallel(start, stop):</code> is also available for sub-loops). Small or trivial loops should remain sequential so thread-pool dispatch overhead does not outweigh compute.
+            </p>
+            <ul class="text-ink-secondary space-y-1.5 list-disc pl-4 leading-relaxed">
+              <li><strong class="text-ink-primary">Compile-time data-race prevention (<code class="ic">PA_E042</code>):</strong> forbids mutating outer scalars, reassigning the loop variable, calling <code class="ic">.append()</code>/<code class="ic">mut(outer)</code>/<code class="ic">copy</code>/<code class="ic">zeroize</code> on outer containers, <code class="ic">return</code>, outer <code class="ic">break</code>, nested <code class="ic">parallel()</code>, and <code class="ic">print()</code>. Writes to outer containers must be disjoint and indexed directly by <code class="ic">i</code> (<code class="ic">out[i]</code>, <code class="ic">out[i].x</code>, <code class="ic">mat[i, j]</code>); read-only containers allow arbitrary indices (stencils).</li>
+              <li><strong class="text-ink-primary">Outlining &amp; fault-safe thread pool:</strong> <code class="ic">codegen.py</code> outlines the loop body into an internal worker function dispatched via <code class="ic">pa_parallel_for()</code> over a lazy-initialized persistent <code class="ic">pthread</code>/Win32 pool (defaults to CPU core count <code class="ic">1..64</code>, override via <code class="ic">PA_NUM_THREADS</code>). Each worker chunk runs inside <code class="ic">PaGuard</code> (<code class="ic">setjmp</code> + TLS RAII unwind), freeing thread-private <code class="ic">Vec</code>/<code class="ic">String</code> buffers per iteration and safely re-raising any worker fault on the calling thread.</li>
+            </ul>
+          </div>
         </section>
 
         <!-- 07. THE .PAW BOUNDARY -->
@@ -617,11 +632,11 @@
               <span class="text-ink-muted">&rarr;</span>
               <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">infer.py (fixed-point)</span>
               <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">codegen.py (llvmlite IR)</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">codegen.py (LLVM IR)</span>
               <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">LLVM -O2 .o</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-ink-primary">bundled LLVM -O2 .o</span>
               <span class="text-ink-muted">&rarr;</span>
-              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">cc link (+ runtime C)</span>
+              <span class="px-2.5 py-1.5 rounded bg-canvas border hairline text-accent">link (+ runtime C)</span>
               <span class="text-ink-muted">&rarr;</span>
               <span class="px-2.5 py-1.5 rounded bg-accent text-canvas font-semibold">native bin / shared lib</span>
             </div>
@@ -633,15 +648,15 @@
                 <tr><th>Module</th><th>Responsibility</th></tr>
               </thead>
               <tbody>
-                <tr><td class="font-mono">pa_lang/types.py</td><td>Contiguous memory type system (<code class="ic">i32/i64/u8/u32/u64/f32/f64/bool</code>, structs, vecs, spans), intrinsics &amp; math registry.</td></tr>
-                <tr><td class="font-mono">pa_lang/validator.py</td><td>Subset rules, <code class="ic">.paw</code> import isolation, loop batching, <code class="ic">mut()</code> checks, definite assignment, readability limits.</td></tr>
+                <tr><td class="font-mono">pa_lang/types.py</td><td>Contiguous memory type system (<code class="ic">i32/i64/u8/u32/u64/f32/f64/bool</code>, structs, vecs, spans), intrinsics (<code class="ic">parallel</code>, <code class="ic">zeroize</code>, <code class="ic">ct_eq</code>) &amp; math registry.</td></tr>
+                <tr><td class="font-mono">pa_lang/validator.py</td><td>Subset rules, <code class="ic">.paw</code> import isolation, loop batching, <code class="ic">@parallel</code> data-race checks (<code class="ic">PA_E042</code>), <code class="ic">mut()</code> checks, definite assignment, readability limits.</td></tr>
                 <tr><td class="font-mono">pa_lang/infer.py</td><td>Fixed-point bidirectional type inference, stack-bound escape analysis, <code class="ic">Vec</code> promotion, span-invalidation (<code class="ic">PA_E041</code>), alias &amp; temp-string checks, LSP hints.</td></tr>
                 <tr><td class="font-mono">pa_lang/paw.py</td><td><code class="ic">.paw</code> signature header parser, static security audit (<code class="ic">PA_E091</code>, <code class="ic">PA_W002</code>), and dev-mode deep static lint (<code class="ic">PA_E083</code>, <code class="ic">PA_E084</code>).</td></tr>
                 <tr><td class="font-mono">pa_lang/diagnostics.py</td><td>Structured JSON repair tickets and <code class="ic">PA_E030</code> <code class="ic">@struct</code> surgery engine.</td></tr>
-                <tr><td class="font-mono">pa_lang/codegen.py</td><td>llvmlite opaque-pointer IR emitter, checked <code class="ic">span</code>/<code class="ic">copy</code>/shifts/allocs, optional prod <code class="ic">--bounds-check</code>, TLS RAII cleanup, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
-                <tr><td class="font-mono">pa_lang/build.py</td><td>LLVM <code class="ic">-O2</code> object emission, cross-platform <code class="ic">gcc/clang/cl</code> linking, <code class="ic">.paw</code> embedding, hardened <code class="ic">@export</code> (<code class="ic">--shared</code>/<code class="ic">--abi3</code>) wrappers with buffer &amp; overflow checks.</td></tr>
+                <tr><td class="font-mono">pa_lang/codegen.py &amp; _ir/</td><td>Pure-Python opaque-pointer LLVM IR emitter, <code class="ic">@parallel</code> loop outlining, checked <code class="ic">span</code>/<code class="ic">copy</code>/shifts/allocs, optional prod <code class="ic">--bounds-check</code>, TLS RAII cleanup, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> marshaling stubs.</td></tr>
+                <tr><td class="font-mono">pa_lang/build.py &amp; toolchain.py</td><td>Bundled trimmed host-only LLVM multicall (<code class="ic">clang</code>+<code class="ic">lld</code>, &lt; 100 MB wheel) with <code class="ic">llvmlite</code>/system-CC fallback, <code class="ic">.paw</code> embedding, hardened <code class="ic">@export</code> (<code class="ic">--shared</code>/<code class="ic">--abi3</code>) wrappers with buffer &amp; overflow checks.</td></tr>
                 <tr><td class="font-mono">pa_lang/pa/</td><td>Python fast lane (<code class="ic">from pa_lang import pa</code>): non-capturing <code class="ic">lambda</code> <code class="ic">map</code>/<code class="ic">filter</code>/<code class="ic">reduce</code>, contiguous buffer validator, private <code class="ic">0700</code> <code class="ic">.so</code>/<code class="ic">.pyd</code> cache.</td></tr>
-                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (checked allocs, TLS <code class="ic">setjmp</code> + RAII unwind, <code class="ic">pa_zeroize</code>/<code class="ic">pa_ct_eq</code>, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge with prod snapshot redaction.</td></tr>
+                <tr><td class="font-mono">runtime_core.c / bridge.c</td><td>Always-linked core (checked allocs, TLS <code class="ic">setjmp</code> + RAII unwind, <code class="ic">pa_parallel_for</code> pthread/Win32 pool, <code class="ic">pa_zeroize</code>/<code class="ic">pa_ct_eq</code>, Python-repr <code class="ic">print</code>) + optional embedded CPython bridge with prod snapshot redaction.</td></tr>
                 <tr><td class="font-mono">doctor.py / skills_cmd.py / lsp_server.py</td><td>Pure-Python ELF / Mach-O / PE inspector (<code class="ic">pac doctor</code>/<code class="ic">bundle</code>), <code class="ic">pac skill</code> installer, and <code class="ic">pygls</code> LSP server.</td></tr>
               </tbody>
             </table>
@@ -667,7 +682,7 @@
                 <tr><td>Isolation / <code class="ic">.paw</code> security</td><td class="font-mono text-xs">PA_E001 · PA_E002 · PA_E080 · PA_E082 · PA_E083 · PA_E084 · PA_E090 · PA_E091 · PA_W002</td></tr>
                 <tr><td>Annotations</td><td class="font-mono text-xs">PA_E005 · PA_E081 · PA_E085</td></tr>
                 <tr><td>Layout / inference</td><td class="font-mono text-xs">PA_E011 · PA_E030 (@struct surgery) · PA_E071 · PA_E086 · PA_E088</td></tr>
-                <tr><td>Memory safety</td><td class="font-mono text-xs">PA_E004 · PA_E006 · PA_E040 · PA_E041 · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
+                <tr><td>Memory &amp; concurrency safety</td><td class="font-mono text-xs">PA_E004 · PA_E006 · PA_E040 · PA_E041 · PA_E042 (@parallel race) · PA_E070 · PA_E072 · PA_E073 · PA_E087 · PA_E089</td></tr>
                 <tr><td>Borrow / style / perf</td><td class="font-mono text-xs">PA_E050 · PA_E051 · PA_E060–E062 · PA_W001</td></tr>
               </tbody>
             </table>
@@ -710,7 +725,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
               <div class="font-mono text-ink-primary font-semibold">pa-coder</div>
-              <p class="text-ink-secondary leading-relaxed">New projects: Host-First skeleton, zero-annotation bodies with <code class="ic">-&gt; T</code>, RAII structs/vecs, <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, no custom crypto, <code class="ic">.paw</code> least-privilege isolation, JSON self-heal.</p>
+              <p class="text-ink-secondary leading-relaxed">New projects: Host-First skeleton, zero-annotation bodies with <code class="ic">-&gt; T</code>, RAII structs/vecs, selective <code class="ic">@parallel</code> for heavy loops (<code class="ic">PA_E042</code>), <code class="ic">zeroize</code>/<code class="ic">ct_eq</code>, <code class="ic">.paw</code> isolation, JSON self-heal.</p>
             </div>
             <div class="bg-surface border hairline rounded-md p-4 space-y-1.5">
               <div class="font-mono text-[#5EEAD4] font-semibold">pa-py</div>
@@ -736,7 +751,8 @@
           <div class="bg-surface border hairline rounded-md overflow-hidden">
             <pre class="p-4 font-mono text-[12px] leading-[1.65] overflow-x-auto text-ink-secondary"><code><span class="text-ink-primary">pa/</span>
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, C runtimes, pa/ fast lane, ELF/Mach-O/PE doctor, LSP, bundled skills
+├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
+├── scripts/                  host-only trimmed LLVM toolchain builder &amp; wheel size guard (&lt; 100 MB)
 ├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
 ├── site/                     palang.dev (index, quickstart, libpa, architecture)
@@ -744,7 +760,7 @@
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    200+ pytest tests (infer, validator, codegen, security hardening, fastlane, LSP, doctor, skill)
+├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release</code></pre>
           </div>
         </section>

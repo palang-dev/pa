@@ -62,11 +62,11 @@ Different tools optimize for different layers of the Python native stack. Pa is 
 
 ## Installation & Quickstart
 
-Requires Linux x86-64, macOS, or Windows x64, CPython 3.10–3.14 (headers + shared Python library), and a C compiler (`gcc`, `clang`, or MSVC `cl`).
+Requires Linux x86-64, macOS (arm64 / x86-64), or Windows x64, and CPython 3.10–3.14. Platform wheels bundle a trimmed, host-only LLVM toolchain (`clang` + `lld` multicall binary, < 100 MB PyPI limit) with zero `llvmlite` or system LLVM dependency out of the box (source installs automatically fall back to system `clang` or optional `llvmlite`).
 
 ```bash
-pip install pa-compiler        # installs `pac`
-pac doctor                     # verify LLVM, C compiler, and Python headers
+pip install pa-compiler        # installs `pac` (bundles host-only LLVM toolchain on platform wheels)
+pac doctor                     # verify bundled/system LLVM, linker, and Python headers
 pac skill --install claude     # optional: install AI skills (also: cursor, codex, copilot, antigravity)
 ```
 
@@ -116,10 +116,11 @@ pac build --shared --mode prod kernel.pa -o pa_kernel.so   # or pa_kernel.pyd on
 
 For `.paw` Python bridges, `--relocatable` bundles, `pac doctor`, and the full AI workflow, see <https://palang.dev/quickstart.html>.
 
-### 3. Memory & Data Safety Guarantees
+### 3. Memory, Data & Concurrency Safety Guarantees
 
 - **Hardened Python boundaries (`@export`)**: CPython wrappers enforce `PyBUF_WRITABLE` on mutated `span[T]` params, strict `dtype`/`itemsize`/endianness validation, overlapping-buffer alias rejection, `OverflowError` on narrow ints (`u8`/`i32`/`u32`), and TLS RAII cleanup on `longjmp` fault unwinds.
 - **Zero-UB core primitives**: `span()` and overlap-safe `copy()` are bounds-checked in both `dev` and `prod`; heap `Vec`/`String` allocations guard `count * elem_size` overflow and OOM `NULL`; bit shifts guard out-of-range counts; raw `alloc`/`free` pointers are disabled by default (`PA_E006`, opt-in via `--allow-unsafe`); mutating a `Vec` while a `span` borrows it is rejected statically (`PA_E041`).
+- **Race-free multi-core `@parallel` loops (`PA_E042`)**: decorate compute-heavy or large-iteration functions with `@parallel` (stackable with `@export`; inline `for i in parallel(start, stop):` also supported) to dispatch independent iterations across a lightweight native `pthread`/Win32 thread pool (`PA_NUM_THREADS=N`). Cross-iteration shared mutable state is rejected at compile time (`PA_E042`), per-iteration heap locals are RAII-freed per thread, and worker faults unwind cleanly back to the caller thread.
 - **Sensitive-data & `.paw` hygiene**: built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte compare); `--mode prod` redacts raw payload values in `pa_boundary_fault.json` by default (`PA_FAULT_SNAPSHOT=1` to opt in); `.paw` static security audit blocks `eval`/`exec`/`os.system`/`pickle`/`subprocess(..., shell=True)`/unsafe `yaml.load` (`PA_E091`).
 
 <p align="center">
@@ -133,19 +134,20 @@ For `.paw` Python bridges, `--relocatable` bundles, `pac doctor`, and the full A
 ```text
 pa/
 ├── pa_lang/
-│   ├── types.py, validator.py, infer.py   # Front-end: subset checks, bidirectional inference, escape analysis
+│   ├── types.py, validator.py, infer.py   # Front-end: subset checks, @parallel PA_E042, inference, escape analysis
 │   ├── paw.py, diagnostics.py             # .paw header parser/linter & AI JSON repair tickets
-│   ├── codegen.py, build.py               # LLVM IR emission (llvmlite), -O2 object build, gcc link, @export
-│   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core & embedded CPython zero-copy .paw bridge
+│   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/), bundled host LLVM / llvmlite, @export
+│   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core, pthread/Win32 pool & embedded CPython .paw bridge
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, doctor, bundle, skill
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + cache)
 │   └── skills/                            # Bundled SKILL.md assets shipped inside the wheel
+├── scripts/                               # Host-only trimmed LLVM toolchain builder & wheel size guard (< 100 MB)
 ├── skills/                                # Source AI skills (pa-coder, pa-py, py-to-pa, cpp-to-pa)
 ├── vscode-pa/                             # VS Code extension (TextMate grammar, LSP client, grammar tests)
 ├── examples/                              # pipeline_demo, hashlib_pa (Python port), raytracer (C++ port)
 ├── site/                                  # palang.dev static site (index, quickstart, libpa, architecture)
-└── tests/                                 # Pytest suites (front-end, codegen, hardening, LSP, doctor, skill)
+└── tests/                                 # Pytest suites (front-end, codegen, parallel, hardening, LSP, doctor, skill)
 ```
 
 ---
@@ -158,9 +160,9 @@ uv venv --python 3.12 .venv        # or any CPython 3.10–3.14 with Python.h + 
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-pac doctor                         # verify gcc, llvmlite, Python.h, shared libpython
+pac doctor                         # verify bundled/system LLVM, C linker, Python.h, shared libpython
 pac check examples tests           # run Pa front-end checks
-pytest -q                          # run full compiler, runtime, LSP, doctor, and CLI test suite
+pytest -q                          # run full compiler, runtime, parallel, LSP, doctor, and CLI test suite
 (cd vscode-pa && npm test)         # run VS Code TextMate grammar tests
 ```
 
@@ -168,9 +170,9 @@ pytest -q                          # run full compiler, runtime, LSP, doctor, an
 
 ## Status & Roadmap
 
-**Current (`v0.1.2` alpha):**
-- **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, `gcc` / `clang` / MSVC `cl`, LLVM via `llvmlite`.
-- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), hardened `--shared` / `--abi3` C-ABI libraries, `--bounds-check` / `--allow-unsafe`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
+**Current (`v0.1.2` alpha + `main`):**
+- **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, bundled host-only trimmed LLVM toolchain (`clang` + `lld`) in platform wheels with automatic fallback to `llvmlite` / system `clang` / `gcc` / MSVC `cl`.
+- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `@parallel` / `parallel()` data-parallel loops with compile-time race check `PA_E042` & native pthread/Win32 thread pool, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), hardened `--shared` / `--abi3` C-ABI libraries, `--bounds-check` / `--allow-unsafe`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 
 **Planned:**
 - Growing the [`libpa`](https://github.com/palang-dev/libpa) ecosystem (`levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`) for pre-compiled Python acceleration wheels and pure `.pa` libraries.

@@ -41,7 +41,8 @@ Choose the lightest tier that cleanly covers the hot loop:
   ```bash
   pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so   # add --bounds-check for untrusted inputs
   ```
-- **Boundary & Sensitive-Data Guardrails**:
+- **Multi-core & Boundary Guardrails**:
+  - For independent per-index batch kernels with **heavy computation or large iteration counts**, prefer stacking the **`@parallel` function decorator** with `@export` (better readability; native pthread/Win32 pool, compile-time data-race check `PA_E042`, override threads via `PA_NUM_THREADS`). Use your judgment — keep small or lightweight loops sequential so thread-pool dispatch overhead does not outweigh the compute.
   - `@export` CPython wrappers enforce writable buffer checks (`PyBUF_WRITABLE` on mutated `span` params), strict `dtype`/`itemsize` format validation, overlapping-buffer alias rejection, and narrow-integer `OverflowError` checks.
   - Never hand-write custom crypto in `.pa`; wipe sensitive mutable buffers with `zeroize(mut(buf))` and compare secrets with `ct_eq(a, b)`.
 - **Never** emit a standalone `.exe` / executable for Python acceleration — always use `--shared`.

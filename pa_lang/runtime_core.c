@@ -14,6 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
 #ifndef PA_MODE
 #if defined(PA_MODE_PROD) && PA_MODE_PROD
 #define PA_MODE "prod"
@@ -193,6 +201,369 @@ int32_t pa_ct_eq(const void *a, int64_t na, const void *b, int64_t nb) {
     }
     return diff == 0 ? 1 : 0;
 }
+
+/* ---- lightweight thread pool for @parallel / parallel() data-parallel loops --------------- */
+typedef void (*pa_par_fn)(int64_t start, int64_t end, void *ctx);
+
+static int pa_detect_num_threads(void) {
+    const char *env = getenv("PA_NUM_THREADS");
+    if (env && *env) {
+        int n = atoi(env);
+        if (n < 1) n = 1;
+        if (n > 256) n = 256;
+        return n;
+    }
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    int n = (int)si.dwNumberOfProcessors;
+#else
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    int n = cpus > 0 ? (int)cpus : 1;
+#endif
+    if (n < 1) n = 1;
+    if (n > 64) n = 64;
+    return n;
+}
+
+static void pa_chunk_bounds(int64_t start, int64_t end, int chunks, int idx, int64_t *c0, int64_t *c1) {
+    int64_t total = end - start;
+    int64_t base = total / chunks;
+    int64_t rem = total % chunks;
+    int64_t off = (int64_t)idx * base + (idx < rem ? idx : rem);
+    int64_t len = base + (idx < rem ? 1 : 0);
+    *c0 = start + off;
+    *c1 = *c0 + len;
+}
+
+typedef struct {
+    pa_par_fn fn;
+    void *ctx;
+    int64_t start;
+    int64_t end;
+    int active_chunks;
+    int remaining;
+    uint64_t gen;
+    int stop;
+    int has_fault;
+    char fault_msg[512];
+    char *fault_json;
+} PaParState;
+
+static PaParState g_par = {0};
+static int g_pool_threads = 0;
+
+static void pa_exec_chunk_guarded(pa_par_fn fn, int64_t c0, int64_t c1, void *ctx,
+                                  int *out_fault, char *msg_buf, size_t msg_cap, char **json_out) {
+    PaGuard wg;
+    pa_guard_enter(&wg);
+    if (setjmp(wg.jb)) {
+        pa_guard_leave(&wg);
+        *out_fault = 1;
+        snprintf(msg_buf, msg_cap, "%s", g_err_msg[0] ? g_err_msg : "Pa runtime fault in parallel worker");
+        *json_out = g_err_json ? PA_STRDUP(g_err_json) : PA_STRDUP("{}");
+        pa_error_clear();
+        return;
+    }
+    fn(c0, c1, ctx);
+    pa_guard_leave(&wg);
+}
+
+#ifndef _WIN32
+static pthread_once_t g_pool_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_submit_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_work_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_done_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t *g_workers = NULL;
+
+static void *pa_worker_main(void *arg) {
+    int wid = (int)(intptr_t)arg;
+    uint64_t seen_gen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_pool_mu);
+        while (!g_par.stop && g_par.gen == seen_gen) {
+            pthread_cond_wait(&g_work_cv, &g_pool_mu);
+        }
+        if (g_par.stop) {
+            pthread_mutex_unlock(&g_pool_mu);
+            return NULL;
+        }
+        seen_gen = g_par.gen;
+        int active = g_par.active_chunks;
+        pa_par_fn fn = g_par.fn;
+        void *ctx = g_par.ctx;
+        int64_t start = g_par.start;
+        int64_t end = g_par.end;
+        pthread_mutex_unlock(&g_pool_mu);
+
+        if (wid < active) {
+            int64_t c0 = 0, c1 = 0;
+            pa_chunk_bounds(start, end, active, wid, &c0, &c1);
+            int had_f = 0;
+            char fmsg[512] = {0};
+            char *fjson = NULL;
+            if (c0 < c1) {
+                pa_exec_chunk_guarded(fn, c0, c1, ctx, &had_f, fmsg, sizeof fmsg, &fjson);
+            }
+            pthread_mutex_lock(&g_pool_mu);
+            if (had_f && !g_par.has_fault) {
+                g_par.has_fault = 1;
+                snprintf(g_par.fault_msg, sizeof g_par.fault_msg, "%s", fmsg);
+                free(g_par.fault_json);
+                g_par.fault_json = fjson;
+                fjson = NULL;
+            }
+            free(fjson);
+            g_par.remaining--;
+            if (g_par.remaining == 0) {
+                pthread_cond_signal(&g_done_cv);
+            }
+            pthread_mutex_unlock(&g_pool_mu);
+        }
+    }
+}
+
+static void pa_pool_shutdown(void) {
+    if (!g_workers || g_pool_threads <= 1) return;
+    pthread_mutex_lock(&g_pool_mu);
+    g_par.stop = 1;
+    pthread_cond_broadcast(&g_work_cv);
+    pthread_mutex_unlock(&g_pool_mu);
+    for (int i = 0; i < g_pool_threads - 1; i++) {
+        pthread_join(g_workers[i], NULL);
+    }
+    free(g_workers);
+    g_workers = NULL;
+}
+
+static void pa_pool_init_once(void) {
+    g_pool_threads = pa_detect_num_threads();
+    if (g_pool_threads <= 1) return;
+    g_workers = (pthread_t *)calloc((size_t)(g_pool_threads - 1), sizeof(pthread_t));
+    if (!g_workers) { g_pool_threads = 1; return; }
+    int spawned = 0;
+    for (int i = 0; i < g_pool_threads - 1; i++) {
+        if (pthread_create(&g_workers[i], NULL, pa_worker_main, (void *)(intptr_t)(i + 1)) != 0) break;
+        spawned++;
+    }
+    g_pool_threads = spawned + 1;
+    if (spawned > 0) atexit(pa_pool_shutdown);
+}
+
+PA_EXPORT int32_t pa_num_threads(void) {
+    pthread_once(&g_pool_once, pa_pool_init_once);
+    return (int32_t)g_pool_threads;
+}
+
+void pa_parallel_for(int64_t start, int64_t end, pa_par_fn fn, void *ctx) {
+    if (end <= start) return;
+    pthread_once(&g_pool_once, pa_pool_init_once);
+    int64_t total = end - start;
+    if (g_pool_threads <= 1 || total <= 1) {
+        fn(start, end, ctx);
+        return;
+    }
+    int active = total < (int64_t)g_pool_threads ? (int)total : g_pool_threads;
+
+    pthread_mutex_lock(&g_submit_mu);
+    pthread_mutex_lock(&g_pool_mu);
+    g_par.fn = fn;
+    g_par.ctx = ctx;
+    g_par.start = start;
+    g_par.end = end;
+    g_par.active_chunks = active;
+    g_par.remaining = active - 1;
+    g_par.has_fault = 0;
+    g_par.fault_msg[0] = 0;
+    free(g_par.fault_json);
+    g_par.fault_json = NULL;
+    g_par.gen++;
+    pthread_cond_broadcast(&g_work_cv);
+    pthread_mutex_unlock(&g_pool_mu);
+
+    int64_t c0 = 0, c1 = 0;
+    pa_chunk_bounds(start, end, active, 0, &c0, &c1);
+    int had_f = 0;
+    char fmsg[512] = {0};
+    char *fjson = NULL;
+    if (c0 < c1) {
+        pa_exec_chunk_guarded(fn, c0, c1, ctx, &had_f, fmsg, sizeof fmsg, &fjson);
+    }
+
+    pthread_mutex_lock(&g_pool_mu);
+    while (g_par.remaining > 0) {
+        pthread_cond_wait(&g_done_cv, &g_pool_mu);
+    }
+    if (had_f && !g_par.has_fault) {
+        g_par.has_fault = 1;
+        snprintf(g_par.fault_msg, sizeof g_par.fault_msg, "%s", fmsg);
+        free(g_par.fault_json);
+        g_par.fault_json = fjson;
+        fjson = NULL;
+    }
+    free(fjson);
+    int raise_f = g_par.has_fault;
+    char raise_msg[512] = {0};
+    char *raise_json = NULL;
+    if (raise_f) {
+        snprintf(raise_msg, sizeof raise_msg, "%s", g_par.fault_msg);
+        raise_json = g_par.fault_json;
+        g_par.fault_json = NULL;
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    pthread_mutex_unlock(&g_submit_mu);
+
+    if (raise_f) {
+        char jbuf[1024];
+        snprintf(jbuf, sizeof jbuf, "%s", raise_json ? raise_json : "{}");
+        free(raise_json);
+        pa_fault_raise("pa_runtime_fault.json", raise_msg, jbuf);
+    }
+}
+#else
+static INIT_ONCE g_pool_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK g_submit_mu = SRWLOCK_INIT;
+static SRWLOCK g_pool_mu = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_work_cv = CONDITION_VARIABLE_INIT;
+static CONDITION_VARIABLE g_done_cv = CONDITION_VARIABLE_INIT;
+static HANDLE *g_workers = NULL;
+
+static DWORD WINAPI pa_worker_main(LPVOID arg) {
+    int wid = (int)(intptr_t)arg;
+    uint64_t seen_gen = 0;
+    for (;;) {
+        AcquireSRWLockExclusive(&g_pool_mu);
+        while (!g_par.stop && g_par.gen == seen_gen) {
+            SleepConditionVariableSRW(&g_work_cv, &g_pool_mu, INFINITE, 0);
+        }
+        if (g_par.stop) {
+            ReleaseSRWLockExclusive(&g_pool_mu);
+            return 0;
+        }
+        seen_gen = g_par.gen;
+        int active = g_par.active_chunks;
+        pa_par_fn fn = g_par.fn;
+        void *ctx = g_par.ctx;
+        int64_t start = g_par.start;
+        int64_t end = g_par.end;
+        ReleaseSRWLockExclusive(&g_pool_mu);
+
+        if (wid < active) {
+            int64_t c0 = 0, c1 = 0;
+            pa_chunk_bounds(start, end, active, wid, &c0, &c1);
+            int had_f = 0;
+            char fmsg[512] = {0};
+            char *fjson = NULL;
+            if (c0 < c1) {
+                pa_exec_chunk_guarded(fn, c0, c1, ctx, &had_f, fmsg, sizeof fmsg, &fjson);
+            }
+            AcquireSRWLockExclusive(&g_pool_mu);
+            if (had_f && !g_par.has_fault) {
+                g_par.has_fault = 1;
+                snprintf(g_par.fault_msg, sizeof g_par.fault_msg, "%s", fmsg);
+                free(g_par.fault_json);
+                g_par.fault_json = fjson;
+                fjson = NULL;
+            }
+            free(fjson);
+            g_par.remaining--;
+            if (g_par.remaining == 0) {
+                WakeConditionVariable(&g_done_cv);
+            }
+            ReleaseSRWLockExclusive(&g_pool_mu);
+        }
+    }
+}
+
+static BOOL CALLBACK pa_pool_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    g_pool_threads = pa_detect_num_threads();
+    if (g_pool_threads <= 1) return TRUE;
+    g_workers = (HANDLE *)calloc((size_t)(g_pool_threads - 1), sizeof(HANDLE));
+    if (!g_workers) { g_pool_threads = 1; return TRUE; }
+    int spawned = 0;
+    for (int i = 0; i < g_pool_threads - 1; i++) {
+        HANDLE h = CreateThread(NULL, 0, pa_worker_main, (LPVOID)(intptr_t)(i + 1), 0, NULL);
+        if (!h) break;
+        g_workers[i] = h;
+        spawned++;
+    }
+    g_pool_threads = spawned + 1;
+    return TRUE;
+}
+
+PA_EXPORT int32_t pa_num_threads(void) {
+    InitOnceExecuteOnce(&g_pool_once, pa_pool_init_once, NULL, NULL);
+    return (int32_t)g_pool_threads;
+}
+
+void pa_parallel_for(int64_t start, int64_t end, pa_par_fn fn, void *ctx) {
+    if (end <= start) return;
+    InitOnceExecuteOnce(&g_pool_once, pa_pool_init_once, NULL, NULL);
+    int64_t total = end - start;
+    if (g_pool_threads <= 1 || total <= 1) {
+        fn(start, end, ctx);
+        return;
+    }
+    int active = total < (int64_t)g_pool_threads ? (int)total : g_pool_threads;
+
+    AcquireSRWLockExclusive(&g_submit_mu);
+    AcquireSRWLockExclusive(&g_pool_mu);
+    g_par.fn = fn;
+    g_par.ctx = ctx;
+    g_par.start = start;
+    g_par.end = end;
+    g_par.active_chunks = active;
+    g_par.remaining = active - 1;
+    g_par.has_fault = 0;
+    g_par.fault_msg[0] = 0;
+    free(g_par.fault_json);
+    g_par.fault_json = NULL;
+    g_par.gen++;
+    WakeAllConditionVariable(&g_work_cv);
+    ReleaseSRWLockExclusive(&g_pool_mu);
+
+    int64_t c0 = 0, c1 = 0;
+    pa_chunk_bounds(start, end, active, 0, &c0, &c1);
+    int had_f = 0;
+    char fmsg[512] = {0};
+    char *fjson = NULL;
+    if (c0 < c1) {
+        pa_exec_chunk_guarded(fn, c0, c1, ctx, &had_f, fmsg, sizeof fmsg, &fjson);
+    }
+
+    AcquireSRWLockExclusive(&g_pool_mu);
+    while (g_par.remaining > 0) {
+        SleepConditionVariableSRW(&g_done_cv, &g_pool_mu, INFINITE, 0);
+    }
+    if (had_f && !g_par.has_fault) {
+        g_par.has_fault = 1;
+        snprintf(g_par.fault_msg, sizeof g_par.fault_msg, "%s", fmsg);
+        free(g_par.fault_json);
+        g_par.fault_json = fjson;
+        fjson = NULL;
+    }
+    free(fjson);
+    int raise_f = g_par.has_fault;
+    char raise_msg[512] = {0};
+    char *raise_json = NULL;
+    if (raise_f) {
+        snprintf(raise_msg, sizeof raise_msg, "%s", g_par.fault_msg);
+        raise_json = g_par.fault_json;
+        g_par.fault_json = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_pool_mu);
+    ReleaseSRWLockExclusive(&g_submit_mu);
+
+    if (raise_f) {
+        char jbuf[1024];
+        snprintf(jbuf, sizeof jbuf, "%s", raise_json ? raise_json : "{}");
+        free(raise_json);
+        pa_fault_raise("pa_runtime_fault.json", raise_msg, jbuf);
+    }
+}
+#endif
 
 /* ---- print helpers: Python-compatible formatting ------------------------------------------ */
 void pa_print_i64(int64_t v) { printf("%lld", (long long)v); }

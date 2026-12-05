@@ -317,11 +317,233 @@ class Validator:
         self.check_negative_index(fn)
         self.check_mutation_while_iterating(fn)
         self.check_definite_assignment(fn)
+        self.check_parallel_loops(fn)
         self.check_signature(fn)
         self.check_body_annotations(fn)
         self.check_size(fn)
         self.check_boundary_calls_in_loops(fn)
         self.check_closures(fn)
+
+    @staticmethod
+    def _is_parallel_call(it) -> bool:
+        return isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "parallel"
+
+    @staticmethod
+    def _is_range_call(it) -> bool:
+        return isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range"
+
+    @staticmethod
+    def _target_names(t) -> set[str]:
+        if isinstance(t, ast.Name):
+            return {t.id}
+        if isinstance(t, (ast.Tuple, ast.List)):
+            out: set[str] = set()
+            for elt in t.elts:
+                out |= Validator._target_names(elt)
+            return out
+        return set()
+
+    @staticmethod
+    def _collect_assigned_names(stmts, *, skip_ids: set[int] | None = None) -> set[str]:
+        out: set[str] = set()
+        skip = skip_ids or set()
+        for s in stmts:
+            if id(s) in skip:
+                continue
+            if isinstance(s, ast.Assign):
+                for t in s.targets:
+                    out |= Validator._target_names(t)
+            elif isinstance(s, ast.AnnAssign):
+                out |= Validator._target_names(s.target)
+            elif isinstance(s, ast.AugAssign):
+                out |= Validator._target_names(s.target)
+            elif isinstance(s, ast.For):
+                out |= Validator._target_names(s.target)
+                out |= Validator._collect_assigned_names(s.body, skip_ids=skip)
+                out |= Validator._collect_assigned_names(s.orelse, skip_ids=skip)
+            elif isinstance(s, ast.While):
+                out |= Validator._collect_assigned_names(s.body, skip_ids=skip)
+                out |= Validator._collect_assigned_names(s.orelse, skip_ids=skip)
+            elif isinstance(s, ast.If):
+                out |= Validator._collect_assigned_names(s.body, skip_ids=skip)
+                out |= Validator._collect_assigned_names(s.orelse, skip_ids=skip)
+        return out
+
+    @staticmethod
+    def _primary_root_subscript(target):
+        """Given `out[i]`, `out[i].x`, or `mat[i, j]`, return (root_name, primary_index_expr) or (root_name, None)."""
+        chain = []
+        cur = target
+        while isinstance(cur, (ast.Attribute, ast.Subscript)):
+            chain.append(cur)
+            cur = cur.value
+        if not isinstance(cur, ast.Name):
+            return None, None
+        # Outermost subscript directly indexing `cur` is the last element of `chain`
+        if not chain or not isinstance(chain[-1], ast.Subscript):
+            return cur.id, None
+        sub = chain[-1]
+        if isinstance(sub.slice, ast.Tuple):
+            return cur.id, (sub.slice.elts[0] if sub.slice.elts else None)
+        return cur.id, sub.slice
+
+    def check_parallel_loops(self, fn: ast.FunctionDef) -> None:
+        """PA_E042: enforce zero shared mutable state across iterations in @parallel / parallel() loops."""
+        fn_is_par = "parallel" in _decorators(fn)
+        par_loops: list[ast.For] = []
+        top_par_found = False
+
+        for s in fn.body:
+            if isinstance(s, ast.For) and (self._is_parallel_call(s.iter) or (fn_is_par and self._is_range_call(s.iter))):
+                par_loops.append(s)
+                top_par_found = True
+
+        # Also find any nested `for i in parallel(...)` inside if/else/etc.
+        seen_ids = {id(lp) for lp in par_loops}
+        for n in walk_code(fn):
+            if isinstance(n, ast.For) and self._is_parallel_call(n.iter) and id(n) not in seen_ids:
+                par_loops.append(n)
+                seen_ids.add(id(n))
+
+        if fn_is_par and not top_par_found:
+            self.sink.report(
+                "PA_E042", fn,
+                f"@parallel function '{fn.name}' must contain a top-level 'for i in range(...)' or 'for i in parallel(...)' loop",
+                inferred_context={"function": fn.name},
+            )
+            return
+
+        params = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+        for lp in par_loops:
+            self._check_one_parallel_loop(fn, lp, params, seen_ids)
+
+    def _check_one_parallel_loop(self, fn: ast.FunctionDef, lp: ast.For, params: set[str],
+                                 par_loop_ids: set[int]) -> None:
+        if not isinstance(lp.target, ast.Name):
+            self.sink.report("PA_E042", lp, "parallel loop target must be a simple variable name")
+            return
+        iv = lp.target.id
+        it = lp.iter
+        if isinstance(it, ast.Call) and (len(it.args) not in (1, 2) or it.keywords):
+            self.sink.report("PA_E042", lp, "parallel loop range accepts 1 or 2 positional arguments: parallel(stop) or parallel(start, stop)")
+            return
+
+        outer_names = params | self._collect_assigned_names(fn.body, skip_ids=par_loop_ids)
+        written_outer: set[str] = set()
+
+        def walk_stmts(stmts, in_inner_loop: bool) -> None:
+            for s in stmts:
+                if isinstance(s, ast.Return):
+                    self.sink.report("PA_E042", s, "return is forbidden inside a parallel loop")
+                elif isinstance(s, ast.Break) and not in_inner_loop:
+                    self.sink.report("PA_E042", s, "break is forbidden on a parallel loop (use continue for per-iteration skip)")
+                elif isinstance(s, ast.For):
+                    if self._is_parallel_call(s.iter):
+                        self.sink.report("PA_E042", s, "nested parallel() loops are forbidden (keep inner loops sequential)")
+                    walk_expr(s.iter)
+                    walk_stmts(s.body, True)
+                    walk_stmts(s.orelse, in_inner_loop)
+                elif isinstance(s, ast.While):
+                    walk_expr(s.test)
+                    walk_stmts(s.body, True)
+                    walk_stmts(s.orelse, in_inner_loop)
+                elif isinstance(s, ast.If):
+                    walk_expr(s.test)
+                    walk_stmts(s.body, in_inner_loop)
+                    walk_stmts(s.orelse, in_inner_loop)
+                elif isinstance(s, ast.Assign):
+                    walk_expr(s.value)
+                    for t in s.targets:
+                        check_write_target(t, s)
+                elif isinstance(s, ast.AnnAssign):
+                    walk_expr(s.value)
+                    check_write_target(s.target, s)
+                elif isinstance(s, ast.AugAssign):
+                    walk_expr(s.value)
+                    check_write_target(s.target, s)
+                elif isinstance(s, ast.Expr):
+                    walk_expr(s.value)
+
+        def check_write_target(t, node) -> None:
+            if isinstance(t, (ast.Tuple, ast.List)):
+                for elt in t.elts:
+                    check_write_target(elt, node)
+                return
+            if isinstance(t, ast.Name):
+                if t.id in outer_names or t.id == iv:
+                    self.sink.report(
+                        "PA_E042", node,
+                        f"cannot mutate outer variable '{t.id}' inside a parallel loop (shared mutable state across iterations)",
+                        inferred_context={"variable": t.id, "loop_var": iv},
+                    )
+            elif isinstance(t, (ast.Subscript, ast.Attribute)):
+                root, idx = self._primary_root_subscript(t)
+                if root in outer_names:
+                    if not (isinstance(idx, ast.Name) and idx.id == iv):
+                        self.sink.report(
+                            "PA_E042", node,
+                            f"write to outer container '{root}' inside a parallel loop must be indexed directly by '{iv}' (got {ast.unparse(t)})",
+                            inferred_context={"container": root, "loop_var": iv},
+                        )
+                    else:
+                        written_outer.add(root)
+                # Still inspect any expressions inside index subscripts
+                for sub in walk_code(t):
+                    if isinstance(sub, ast.Call):
+                        walk_expr(sub)
+
+        def walk_expr(expr) -> None:
+            if expr is None:
+                return
+            for n in walk_code(expr):
+                if isinstance(n, ast.Call):
+                    if isinstance(n.func, ast.Name):
+                        fname = n.func.id
+                        if fname == "print":
+                            self.sink.report("PA_E042", n, "print() is forbidden inside a parallel loop (non-deterministic interleaved I/O)")
+                        elif fname == "mut" and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id in outer_names:
+                            self.sink.report(
+                                "PA_E042", n,
+                                f"cannot pass outer variable '{n.args[0].id}' as mut() inside a parallel loop",
+                                inferred_context={"variable": n.args[0].id},
+                            )
+                        elif fname in ("copy", "zeroize") and n.args:
+                            a0 = n.args[0].args[0] if self.is_mut_call(n.args[0]) and n.args[0].args else n.args[0]
+                            r = self.root_name(a0)
+                            if r in outer_names:
+                                self.sink.report("PA_E042", n, f"cannot {fname}() outer container '{r}' inside a parallel loop")
+                    elif isinstance(n.func, ast.Attribute) and n.func.attr in LIST_MUTATORS:
+                        r = self.root_name(n.func.value)
+                        if r in outer_names:
+                            self.sink.report(
+                                "PA_E042", n,
+                                f"cannot call '{r}.{n.func.attr}()' on outer container inside a parallel loop (race/realloc)",
+                                inferred_context={"container": r, "method": n.func.attr},
+                            )
+
+        walk_stmts(lp.body, False)
+
+        # Second pass: reject cross-iteration reads of any outer container that is written in this loop
+        if written_outer:
+            for n in walk_code(lp):
+                if n is lp.iter:
+                    continue
+                if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+                    root, idx = self._primary_root_subscript(n)
+                    if root in written_outer and not (isinstance(idx, ast.Name) and idx.id == iv):
+                        self.sink.report(
+                            "PA_E042", n,
+                            f"cannot read written outer container '{root}' at index other than '{iv}' (cross-iteration data race)",
+                            inferred_context={"container": root, "loop_var": iv},
+                        )
+                elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id != "len":
+                    for a in list(n.args) + [k.value for k in n.keywords]:
+                        if isinstance(a, ast.Name) and a.id in written_outer:
+                            self.sink.report(
+                                "PA_E042", n,
+                                f"cannot pass written outer container '{a.id}' to '{n.func.id}()' inside a parallel loop",
+                                inferred_context={"container": a.id, "callee": n.func.id},
+                            )
 
     def check_signature(self, fn) -> None:
         exported = "export" in _decorators(fn)

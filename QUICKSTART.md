@@ -2,7 +2,7 @@
 
 Go from zero to native LLVM execution (`pac run`), in-place Python acceleration (`from pa_lang import pa`, `libpa`, and `--shared`), and zero-copy `.paw` bridges in five minutes.
 
-> **Platform:** Linux x86-64, macOS (arm64 / x86-64), or Windows x64; CPython 3.10–3.14 (headers + shared `libpython`); `gcc`, `clang`, or MSVC `cl`.
+> **Platform:** Linux x86-64, macOS (arm64 / x86-64), or Windows x64; CPython 3.10–3.14. Platform wheels bundle a trimmed host-only LLVM toolchain (`clang` + `lld`) for zero-setup compilation (source installs fall back to system `clang`/`gcc`/`cl` + optional `llvmlite`).
 > Full specification: <https://palang.dev/architecture>.
 
 ---
@@ -17,7 +17,7 @@ pac doctor
 pac skill --install claude     # also: cursor, codex, copilot, antigravity
 ```
 
-`pac doctor` checks `gcc`/`clang`/`cl`, `llvmlite`, `Python.h`, and shared `libpython`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
+`pac doctor` checks the bundled trimmed LLVM toolchain (or `llvmlite` / system `clang`/`gcc`/`cl`), `Python.h`, and shared `libpython`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
 
 ---
 
@@ -117,6 +117,25 @@ Key memory rules:
 - `[0.0] * n` (runtime `n` or > 64 KB) allocates a contiguous heap `Vec` freed automatically by **RAII** at scope exit.
 - `[0] * 0` / `[0.0] * 0` declares a typed empty dynamic `Vec`.
 - Assignment `b = a` deep-copies; negative indexes (`a[-1]`) are rejected—use `a[len(a) - 1]`.
+
+---
+
+## 3.5 Multi-Core Data-Parallel Loops (`@parallel`)
+
+For **compute-heavy kernels or large iteration counts**, decorate a function with `@parallel` (stackable with `@export` for Python extensions) to dispatch its top-level `for i in range(...)` loop across a lightweight native `pthread` / Win32 thread pool:
+
+```python
+@export
+@parallel
+def saxpy(a: float, x: span[float], y: span[float], out: span[float]) -> void:
+    for i in range(len(out)):
+        out[i] = a * x[i] + y[i]
+```
+
+Key rules (enforced statically at compile time via `PA_E042`):
+- **Use selectively:** prefer the `@parallel` function decorator for readability, and only apply it when computation or loop count is large enough that multi-core speedup outweighs thread-pool dispatch overhead (keep small/trivial loops sequential). Inline `for i in parallel(start, stop):` is also available when parallelizing a single sub-loop.
+- **Zero shared mutable state (`PA_E042`):** outer scalars cannot be mutated inside the loop; writes to outer containers must be disjoint and indexed directly by the loop variable (`out[i]`, `out[i].x`, `mat[i, j]`). Read-only inputs may be indexed arbitrarily (e.g. stencils `src[i - 1] + src[i + 1]`).
+- **Thread count & fault safety:** defaults to CPU core count (`1..64`, override via `PA_NUM_THREADS=N`). Runtime faults inside worker threads unwind thread-local RAII allocations and propagate cleanly back to the calling thread.
 
 ---
 

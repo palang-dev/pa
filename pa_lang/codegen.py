@@ -11,7 +11,7 @@ from typing import Optional
 
 from . import _ir as ir
 
-from .infer import FuncInferer, ModuleInfo, const_value, analyze
+from .infer import FuncInferer, ModuleInfo, _decorators, const_value, analyze
 from .paw import ELEM_CODES, PawFunc
 from .types import (BOOL, F32, F64, I32, I64, MATH_BINARY, MATH_UNARY, STR_VIEW, U8, U32, U64, UNKNOWN, VOID, FixedList, Ptr, Span, StackVec,
                     StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_csr, Scalar)
@@ -78,6 +78,7 @@ class ModuleGen:
         self.strings: dict = {}
         self.fns: dict = {}
         self.paw_used: set = set()
+        self.par_counter = 0
         d = lambda name, ret, args, va=False: ir.Function(self.m, ir.FunctionType(ret, args, var_arg=va), name)
         self.malloc = d("malloc", PTR, [I64T])
         self.realloc = d("realloc", PTR, [PTR, I64T])
@@ -89,6 +90,7 @@ class ModuleGen:
         self.raii_restore = d("pa_raii_restore", VOIDT, [PTR])
         self.pa_zeroize = d("pa_zeroize", VOIDT, [PTR, I64T])
         self.pa_ct_eq = d("pa_ct_eq", I32T, [PTR, I64T, PTR, I64T])
+        self.parallel_for = d("pa_parallel_for", VOIDT, [I64T, I64T, PTR, PTR])
         self.printf = d("printf", I32T, [PTR], True)
         self.memcmp = d("memcmp", I32T, [PTR, PTR, I64T])
         self.rt_fault = d("pa_rt_fault", VOIDT, [PTR, PTR, I64T, PTR])
@@ -223,13 +225,26 @@ class ModuleGen:
 
 
 class FnGen:
-    def __init__(self, mg: ModuleGen, fi, fn: ir.Function):
+    def __init__(self, mg: ModuleGen, fi, fn: ir.Function, *, is_par_worker: bool = False):
         self.mg, self.fi, self.fn, self.info = mg, fi, fn, mg.info
         self.entry_b = PBuilder(fn.append_basic_block("entry"))
         self.b = PBuilder(fn.append_basic_block("body"))
         self.slots: dict = {}          # name -> (ptr, Type)
         self.loops: list = []          # (continue_block, break_block)
         self.returned = self.returned_names()
+        self.raii_mark = None
+        self.parallel_top_loops = (
+            set()
+            if is_par_worker or "parallel" not in _decorators(fi.node)
+            else {
+                id(st)
+                for st in fi.node.body
+                if isinstance(st, ast.For)
+                and isinstance(st.iter, ast.Call)
+                and isinstance(st.iter.func, ast.Name)
+                and st.iter.func.id == "range"
+            }
+        )
 
     # ---- helpers -----------------------------------------------------
     def err(self, msg, node):
@@ -636,6 +651,9 @@ class FnGen:
             self.err("for-target must be a simple name", s)
         slot, vt = self.slots[s.target.id]
         it = s.iter
+        if (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "parallel") \
+                or id(s) in self.parallel_top_loops:
+            return self.for_parallel(s)
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range":
             return self.for_range(s, slot, vt)
         if is_csr(self.ty(it)):
@@ -661,6 +679,95 @@ class FnGen:
             self.memcpy(slot, ep, elem.size)
         else:
             self.b.store(self.coerce(self.b.load(ep, typ=self.lt(elem)), elem, vt), slot)
+
+    def for_parallel(self, s: ast.For) -> None:
+        """Outline a data-parallel loop body into an internal worker function dispatched via pa_parallel_for."""
+        args = [self.coerce(self.value(a), self.ty(a), I64) for a in s.iter.args]
+        if len(args) == 1:
+            start, stop = ci(0, I64T), args[0]
+        elif len(args) == 2:
+            start, stop = args[0], args[1]
+        else:
+            self.err("parallel loop expects 1 or 2 range arguments", s)
+
+        # Collect thread-private locals (loop var + variables assigned inside loop body) vs captured outer vars
+        priv_names: set[str] = {s.target.id}
+        referenced: set[str] = set()
+        for n in ast.walk(ast.Module(body=s.body, type_ignores=[])):
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        priv_names.add(t.id)
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                priv_names.add(n.target.id)
+            elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
+                priv_names.add(n.target.id)
+            elif isinstance(n, ast.Name) and n.id in self.slots:
+                referenced.add(n.id)
+        captured_names = sorted(n for n in referenced if n not in priv_names)
+
+        ctx_ty = ir.LiteralStructType([PTR] * max(len(captured_names), 1))
+        self.mg.par_counter += 1
+        wname = f"pa_par_{self.fi.name}_{self.mg.par_counter}"
+        wfn = ir.Function(self.mg.m, ir.FunctionType(VOIDT, [I64T, I64T, PTR]), wname)
+        wfn.linkage = "internal"
+
+        worker = FnGen(self.mg, self.fi, wfn, is_par_worker=True)
+        for idx, cname in enumerate(captured_names):
+            _, ct = self.slots[cname]
+            p = worker.entry_b.load(
+                worker.entry_b.gep(wfn.args[2], [ci(0), ci(idx)], inbounds=True, source_etype=ctx_ty),
+                typ=PTR,
+            )
+            worker.slots[cname] = (p, ct)
+
+        priv_heap = []
+        for pname in sorted(priv_names):
+            if pname not in self.slots:
+                continue
+            pt = resolve(self.slots[pname][1])
+            worker.init_local(pname, pt)
+            if isinstance(pt, Vec):
+                priv_heap.append((pname, worker.slots[pname][0], pt))
+
+        if priv_heap:
+            worker.raii_mark = worker.entry_b.call(self.mg.raii_mark, [])
+            for pname, pslot, pt in priv_heap:
+                if is_csr(pt):
+                    n1 = worker.alloca(RAII_NODE, pname + ".raii_d")
+                    n2 = worker.alloca(RAII_NODE, pname + ".raii_o")
+                    worker.entry_b.call(self.mg.raii_push, [n1, worker.csr_data(pslot, worker.entry_b)])
+                    worker.entry_b.call(self.mg.raii_push, [n2, worker.csr_offs(pslot, worker.entry_b)])
+                else:
+                    nd = worker.alloca(RAII_NODE, pname + ".raii")
+                    worker.entry_b.call(self.mg.raii_push, [nd, pslot])
+
+        iv_slot = worker.slots[s.target.id][0]
+        worker.b.store(wfn.args[0], iv_slot)
+
+        def step_fn() -> None:
+            for _, pslot, pt in priv_heap:
+                worker.reset_vec(pslot, pt)
+            worker.b.store(worker.b.add(worker.b.load(iv_slot, typ=I64T), ci(1, I64T)), iv_slot)
+
+        worker.loop(
+            s,
+            lambda: worker.b.icmp_signed("<", worker.b.load(iv_slot, typ=I64T), wfn.args[1]),
+            lambda: None,
+            step_fn,
+        )
+        if worker.raii_mark is not None:
+            worker.b.call(self.mg.raii_restore, [worker.raii_mark])
+        worker.b.ret_void()
+        worker.entry_b.branch(wfn.basic_blocks[1])
+
+        ctx_slot = self.alloca(ctx_ty, "par_ctx")
+        for idx, cname in enumerate(captured_names):
+            self.b.store(
+                self.slots[cname][0],
+                self.b.gep(ctx_slot, [ci(0), ci(idx)], inbounds=True, source_etype=ctx_ty),
+            )
+        self.b.call(self.mg.parallel_for, [start, stop, wfn, ctx_slot])
 
     def for_range(self, s, slot, vt) -> None:
         args = [self.coerce(self.value(a), self.ty(a), vt) for a in s.iter.args]

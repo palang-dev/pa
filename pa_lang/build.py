@@ -293,12 +293,12 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
             libs.append("-Wl,-undefined,dynamic_lookup")
         cmd = [*cc_cmd, "-O2", *(["-dynamiclib"] if shared else []), *objs, "-o", out, *libs]
     else:
-        libs = ["-lm"]
+        libs = ["-lm", "-lpthread"]
         if paws:
             rpaths = ["-Wl,-rpath,$ORIGIN", "-Wl,-rpath,$ORIGIN/../lib"]
             if not relocatable and libdir:
                 rpaths.append(f"-Wl,-rpath,{libdir}")
-            libs += [f"-L{libdir}", f"-l{lib_name}", *rpaths, "-lpthread", "-ldl", "-lutil"]
+            libs += [f"-L{libdir}", f"-l{lib_name}", *rpaths, "-ldl", "-lutil"]
         cmd = [*cc_cmd, "-O2", *(["-shared", "-fPIC"] if shared else []), *objs, "-o", out, *libs]
 
     r = subprocess.run(cmd, capture_output=True, text=True)

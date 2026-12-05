@@ -218,7 +218,7 @@ class FuncInferer:
 
     def for_loop(self, s: ast.For) -> None:
         it = s.iter
-        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range":
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ("range", "parallel"):
             ts = [self.expr(a) for a in it.args]
             vt = I64
         else:
@@ -763,7 +763,7 @@ class FuncInferer:
         return (None if state["unbounded"] else state["count"]), state["escape"]
 
     def trip(self, it) -> Optional[int]:
-        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "range":
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ("range", "parallel"):
             vals = [const_value(a, self.mod.consts) for a in it.args]
             if all(v is not None for v in vals) and vals and len(vals) <= 3:
                 return len(range(*vals)) if vals[-1:] != [0] or len(vals) < 3 else None

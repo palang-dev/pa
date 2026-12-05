@@ -28,6 +28,24 @@ description: Write new Pa (.pa) projects from scratch with Host-First architectu
    - Never `print()` secrets/tokens/PII. In `--mode prod`, `pa_boundary_fault.json` redacts raw input values by default (set `PA_FAULT_SNAPSHOT=1` only for local debugging).
 5. **`.paw` least-privilege security (`PA_E091`)**: Never use `eval`, `exec`, `compile`, `__import__`, `os.system`, `os.popen`, `subprocess.*(..., shell=True)`, `pickle.load(s)`, `marshal.loads`, `shelve.open`, or unsafe `yaml.load` (use `yaml.safe_load`) in `.paw`. Validate any external file paths against path traversal (`..`).
 
+## Data-parallel loops (`@parallel`, `PA_E042`)
+- **Prefer `@parallel` as a function decorator by default** (better readability and clear kernel boundaries; stack with `@export` when exporting to Python). It automatically parallelizes top-level `for i in range(...)` loops in that function over the native pthread/Win32 thread pool (override concurrency with `PA_NUM_THREADS=N`):
+  ```python
+  @parallel
+  def transform_batch(src, out):
+      for i in range(len(out)):
+          out[i] = heavy_step(src[i])
+  ```
+  (Inline `for i in parallel(start, stop):` is also supported as a fallback when only one sub-loop inside a larger function should be parallelized.)
+- **When to use (use your judgment — do NOT overuse)**:
+  - **Only** add `@parallel` for **compute-intensive tasks or large iteration counts** (e.g., large arrays/batches or expensive per-iteration math/inner loops) where multi-core speedup clearly outweighs thread-pool dispatch/synchronization overhead.
+  - Keep small arrays, lightweight/trivial loops, or short iteration counts sequential.
+- **Zero shared mutable state (enforced at compile time by `PA_E042`)**:
+  - Never mutate outer scalars (`acc += a[i]`, `flag = True`) or reassign loop var `i` — compute per-element outputs into `out[i]`, then reduce sequentially after the loop.
+  - Writes to outer containers must be disjoint and indexed directly by the loop var (`out[i] = ...`, `out[i].x = ...`, `mat[i, j] = ...`). Never write `out[0]`, `out[i + 1]`, or call `.append()` / `mut(outer)` / `copy(outer, ...)` / `zeroize(outer)`.
+  - Read-only outer containers may be read at arbitrary indices (e.g. stencils `a[i - 1] + a[i + 1]`), but any outer container *written* in the loop may only be read at `[i]`.
+  - No `return`, no `break` targeting the parallel loop (inner sequential loop `break` / `continue` is allowed), no nested `parallel()`, and no `print()` inside a parallel loop. Per-iteration thread-private locals (including local heap `Vec`/`String`) are allocated and RAII-freed automatically per iteration.
+
 ## Hard rules for strings and `mut()` (enforced by the compiler)
 1. **No string concatenation inside call arguments** (`PA_E072`; also flagged: a String-returning call used as an operand, comparison, index or `s += a + b`). A concat used as a temporary (`f("a" + b)`, `tool.g(x + y)`) is never freed. Always bind it to a local first so RAII owns and frees it:
    ```python
@@ -73,6 +91,6 @@ Trivial one-screen functions (a plain sum, a getter, `main` that just wires call
 | PA_E002 | boundary call in loop -> batch |
 | PA_E004 / E006 | alloc leak or UAF / raw alloc/free disabled -> use RAII Vec & span |
 | PA_E011 / E030 | empty list uninferable / heterogeneous list -> `@struct` |
-| PA_E040 / E041 / E070 | span escape / span invalidated by Vec mutation / ptr alias |
+| PA_E040 / E041 / E042 / E070 | span escape / span invalidated by Vec mutation / parallel loop data race / ptr alias |
 | PA_E050 / E051 | missing `mut()` / use keyword args |
 | PA_E080 / E082 / E090 / E091 | `.paw` signature missing / bad type / call mismatch / unsafe RCE call |

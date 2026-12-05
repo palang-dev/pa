@@ -15,6 +15,7 @@ description: Modernise legacy C++ into pure Pa (.pa) by mapping std::array/std::
 | `const T&` / `T&` | default read-only borrow / `mut(x)` at the call site |
 | `T*` + `new[]`/`delete[]` | RAII `Vec` (`[0] * n`) + `span` (`alloc`/`free` are disabled by default — `PA_E006`) |
 | `Node*` pool / intrusive list or tree | `Vec[Node]` + `int`/`i32` index Arena (`-1` for `nullptr`; immune to realloc invalidation) |
+| `#pragma omp parallel for` (independent per-index work) | `@parallel` function decorator (prefer decorator for readability; use only for compute-heavy / high-iteration loops, `PA_E042`) |
 | `int`/`long long`/`uint8_t`/`uint32_t`/`uint64_t`/`double`/`float`/`bool` | `i32`/`i64`/`u8`/`u32`/`u64`/`f64`/`f32`/`bool` |
 
 ## Comments

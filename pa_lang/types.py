@@ -303,6 +303,7 @@ INTRINSICS = {
     "copy": "copy(dst, src, count) -> checked memmove",
     "zeroize": "zeroize(mut(buf)) -> securely wipe memory (non-elidable)",
     "ct_eq": "ct_eq(a, b) -> constant-time byte equality (bool)",
+    "parallel": "parallel([start,] stop) -> data-parallel range across pthread pool",
     "alloc": "alloc(T, n) -> ptr[T] (requires --allow-unsafe)",
     "free": "free(p) (requires --allow-unsafe)",
 }

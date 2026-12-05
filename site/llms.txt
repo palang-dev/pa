@@ -1,6 +1,6 @@
 # Pa Language
 
-> The AI-Native Systems Language: 100% Python-syntax compatible, compiled through LLVM (`-O2`) to native C++ speed with contiguous RAII memory (no GC), two-way zero-copy `.paw` Python interop, and deterministic JSON repair diagnostics for AI coding agents.
+> The AI-Native Systems Language: 100% Python-syntax compatible, compiled through a bundled host-only LLVM (`-O2`) toolchain to native C++ speed with contiguous RAII memory (no GC), compile-time race-free `@parallel` multi-core loops (`PA_E042`, native pthread/Win32 thread pool), two-way zero-copy `.paw` Python interop, and deterministic JSON repair diagnostics for AI coding agents.
 
 - Homepage: https://palang.dev/
 - Repository: https://github.com/palang-dev/pa
