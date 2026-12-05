@@ -134,12 +134,14 @@ def test_platform_wheel_bundles_toolchain_and_size_gate(tmp_path):
         PA_BUNDLE_TOOLCHAIN_DIR=str(tc_root),
         PA_WHEEL_PLAT_NAME="manylinux_2_28_x86_64",
     )
-    r = subprocess.run(
-        [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out_dir), str(REPO_ROOT)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    import importlib.util
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if importlib.util.find_spec("build") is not None:
+        cmd = [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out_dir), str(REPO_ROOT)]
+    else:
+        cmd = [sys.executable, "-m", "pip", "wheel", "--no-build-isolation", "--no-deps", "--wheel-dir", str(out_dir), str(REPO_ROOT)]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.stdout, r.stderr)
     wheels = list(out_dir.glob("*.whl"))
     assert len(wheels) == 1

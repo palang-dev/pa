@@ -179,6 +179,8 @@ def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) 
         "-DBUILD_SHARED_LIBS=OFF",
         "-DLLVM_LINK_LLVM_DYLIB=OFF",
         "-DLLVM_BUILD_LLVM_DYLIB=OFF",
+        "-DLLVM_BUILD_LLVM_C_DYLIB=OFF",
+        "-DLLVM_TOOL_LLVM_SHLIB_BUILD=OFF",
         "-DLLVM_ENABLE_ASSERTIONS=OFF",
         "-DLLVM_ENABLE_ZLIB=OFF",
         "-DLLVM_ENABLE_ZSTD=OFF",
