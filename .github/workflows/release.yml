@@ -171,3 +171,33 @@ jobs:
           path: dist
       - run: rm -f dist/*.vsix
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  vscode-marketplace:
+    needs: [build, build-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-sdist-vsix
+          path: dist
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "VSCE_PAT secret not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
+          npx --yes @vscode/vsce publish --packagePath dist/pa-lang-*.vsix -p "$VSCE_PAT"
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "OVSX_PAT secret not configured; skipping Open VSX publish."
+            exit 0
+          fi
+          npx --yes ovsx publish dist/pa-lang-*.vsix -p "$OVSX_PAT"
