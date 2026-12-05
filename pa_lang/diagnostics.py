@@ -50,14 +50,14 @@ CATALOG = {
                 "Wrap the argument in mut(...) at the call site because the callee mutates it.",
                 ["Do not mutate through an implicit read-only borrow"]),
     "PA_E051": ("readability", "error", "pa-coder#keyword-args",
-                "Pass arguments by keyword when a call has more than 2 arguments.",
-                ["No long positional argument lists"]),
+                "Pass arguments by keyword when a call exceeds 5 positional arguments (soft warning > 3, hard cap > 5).",
+                ["No very long positional argument lists"]),
     "PA_E060": ("readability", "error", "pa-coder#function-size",
-                "Split the function into smaller helpers (<= 40 lines).", []),
+                "Split the function into smaller helpers (hard cap <= 90 logical lines; soft warning > 50).", []),
     "PA_E061": ("readability", "error", "pa-coder#complexity",
-                "Reduce branches with guard clauses / helpers (cyclomatic complexity <= 8).", []),
+                "Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity <= 18; soft warning > 10).", []),
     "PA_E062": ("readability", "error", "pa-coder#nesting",
-                "Flatten nesting to <= 3 levels using early returns.", []),
+                "Flatten nesting to <= 5 levels using early returns (soft warning > 3; flat elif chains stay at the same depth).", []),
     "PA_E070": ("memory-safety", "error", "pa-coder#no-ptr-alias",
                 "Use copy(dst, src, count) or keep a single owner of the pointer.",
                 ["Do not alias ptr[T] with bare assignment (double free)"]),
@@ -103,7 +103,98 @@ CATALOG = {
                 "Pass by read-only borrow or use span(...) to avoid a >4KB memcpy.", []),
     "PA_W002": ("security", "warning", "pa-coder#paw-security",
                 "Audit privileged capability usage (subprocess/ctypes) in .paw modules.", []),
+    "PA_W051": ("readability", "warning", "pa-coder#keyword-args",
+                "Consider passing arguments by keyword when a call has > 3 positional arguments (hard cap > 5; error under --strict).", []),
+    "PA_W060": ("readability", "warning", "pa-coder#function-size",
+                "Consider splitting functions longer than 50 logical lines into smaller helpers (hard cap > 90; error under --strict).", []),
+    "PA_W061": ("readability", "warning", "pa-coder#complexity",
+                "Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; error under --strict).", []),
+    "PA_W062": ("readability", "warning", "pa-coder#nesting",
+                "Consider flattening nesting deeper than 3 levels with guard returns (hard cap > 5; error under --strict).", []),
 }
+
+
+# Mapping from diagnostic code to on-demand micro-rule guide under `skills/rules/`
+RULE_DOCS: dict[str, str] = {
+    "PA_E001": "skills/rules/PA_E001_host_isolation.md",
+    "PA_E002": "skills/rules/PA_E002_paw_batching.md",
+    "PA_E030": "skills/rules/PA_E030_struct_surgery.md",
+    "PA_E031": "skills/rules/PA_E030_struct_surgery.md",
+    "PA_E040": "skills/rules/PA_E040_E041_span_lifetime.md",
+    "PA_E041": "skills/rules/PA_E040_E041_span_lifetime.md",
+    "PA_E042": "skills/rules/PA_E042_parallel_race.md",
+    "PA_E050": "skills/rules/PA_E050_E089_borrow_mut.md",
+    "PA_E089": "skills/rules/PA_E050_E089_borrow_mut.md",
+    "PA_E051": "skills/rules/PA_E060_complexity_split.md",
+    "PA_W051": "skills/rules/PA_E060_complexity_split.md",
+    "PA_E060": "skills/rules/PA_E060_complexity_split.md",
+    "PA_W060": "skills/rules/PA_E060_complexity_split.md",
+    "PA_E061": "skills/rules/PA_E060_complexity_split.md",
+    "PA_W061": "skills/rules/PA_E060_complexity_split.md",
+    "PA_E062": "skills/rules/PA_E060_complexity_split.md",
+    "PA_W062": "skills/rules/PA_E060_complexity_split.md",
+    "PA_E071": "skills/rules/PA_E071_E073_memory_layout.md",
+    "PA_E072": "skills/rules/PA_E071_E073_memory_layout.md",
+    "PA_E073": "skills/rules/PA_E071_E073_memory_layout.md",
+    "PA_E086": "skills/rules/PA_E071_E073_memory_layout.md",
+    "PA_E087": "skills/rules/PA_E071_E073_memory_layout.md",
+    "PA_E088": "skills/rules/PA_E071_E073_memory_layout.md",
+}
+
+
+# Upstream root-cause priority for fail-fast `--max-tickets` selection (lower = more upstream)
+ROOT_CAUSE_PRIORITY: dict[str, int] = {
+    "PA_E000": 0,   # syntax error
+    "PA_E001": 10,  # host isolation / import
+    "PA_E003": 15,  # unsupported syntax subset
+    "PA_E031": 20,  # unsupported data type
+    "PA_E030": 25,  # heterogeneous list
+    "PA_E011": 30,  # uninferable empty list
+    "PA_E086": 35,  # variable changed type
+    "PA_E088": 38,  # definite assignment
+    "PA_E080": 40,  # missing .paw sig
+    "PA_E081": 42,  # missing @export sig
+    "PA_E082": 44,  # disallowed .paw type
+    "PA_E083": 46,  # .paw return mismatch
+    "PA_E085": 48,  # return annotation mismatch
+    "PA_E090": 49,  # .paw call mismatch
+    "PA_E005": 50,  # redundant annotation
+    "PA_E050": 55,  # missing mut()
+    "PA_E089": 56,  # aliased mut()
+    "PA_E040": 60,  # span escape
+    "PA_E041": 61,  # span invalidation
+    "PA_E042": 62,  # parallel data race
+    "PA_E071": 65,  # implicit heap copy
+    "PA_E072": 66,  # unbound String temp
+    "PA_E073": 67,  # negative index
+    "PA_E087": 68,  # mutation while iterating
+    "PA_E002": 70,  # .paw in loop
+    "PA_E004": 72,  # raw alloc leak
+    "PA_E006": 73,  # raw alloc disabled
+    "PA_E070": 74,  # ptr alias
+    "PA_E084": 75,  # .paw readonly write
+    "PA_E091": 76,  # unsafe dynamic call
+    "PA_E060": 80,  # hard cap lines
+    "PA_E061": 81,  # hard cap complexity
+    "PA_E062": 82,  # hard cap nesting
+    "PA_E051": 83,  # hard cap pos args
+}
+
+
+def select_root_cause_tickets(diags: list[Diagnostic], max_tickets: int) -> list[Diagnostic]:
+    """Select up to `max_tickets` highest-priority root-cause diagnostics (errors before warnings)."""
+    if max_tickets <= 0 or len(diags) <= max_tickets:
+        return diags
+    ranked = sorted(
+        diags,
+        key=lambda d: (
+            0 if d.severity == "error" else 1,
+            ROOT_CAUSE_PRIORITY.get(d.code, 90),
+            d.location["line"],
+            d.location["col"],
+        ),
+    )
+    return ranked[:max_tickets]
 
 
 @dataclass
@@ -121,6 +212,26 @@ class Diagnostic:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def to_compact_dict(self) -> dict:
+        """Minimal-token diagnostic ticket omitting repeated source_context windows."""
+        out: dict = {
+            "code": self.code,
+            "severity": self.severity,
+            "line": self.location["line"],
+            "summary": self.summary,
+        }
+        if self.causal_chain:
+            out["causal_chain"] = self.causal_chain[0]
+        elif self.repair_plan.get("strategy"):
+            out["causal_chain"] = self.repair_plan["strategy"]
+        patches = self.repair_plan.get("suggested_patches")
+        if patches:
+            out["suggested_patches"] = patches
+        rule_doc = RULE_DOCS.get(self.code)
+        if rule_doc:
+            out["rule_doc"] = rule_doc
+        return out
 
     def brief(self) -> str:
         loc = self.location

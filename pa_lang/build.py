@@ -331,7 +331,7 @@ def _macos_make_rpath_relative(binary: str) -> None:
 def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_ir: bool = False,
                mode: str = "dev", python_home: Optional[str] = None, python_path: Optional[list] = None,
                relocatable: bool = False, include_dirs: Optional[list] = None, abi3: bool = False,
-               bounds_check: bool = False, allow_unsafe: bool = False) -> str:
+               bounds_check: bool = False, allow_unsafe: bool = False, strict: bool = False) -> str:
     """Compile a .pa file. Returns the output path (or the IR text when emit_ir).
 
     dev : deep static lint of every imported .paw + full runtime boundary customs (element scans, big snapshots)
@@ -347,7 +347,7 @@ def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_
     with open(path, encoding="utf-8") as f:
         source = f.read()
     dirs = default_search_dirs(path) + list(include_dirs or [])
-    diags = check_source(source, path, search_dirs=dirs, allow_unsafe=allow_unsafe)
+    diags = check_source(source, path, search_dirs=dirs, allow_unsafe=allow_unsafe, strict=strict)
     errors = [d for d in diags if d.severity == "error"]
     if errors:
         raise BuildError("\n".join(d.brief() for d in errors))

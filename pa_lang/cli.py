@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from .autofix import autofix_file
+from .diagnostics import select_root_cause_tickets
 from .validator import check_file
 
 
@@ -26,14 +28,30 @@ def collect(paths: list) -> list:
 
 def cmd_check(args) -> int:
     diags = []
-    for f in collect(args.paths):
-        diags += check_file(f, mode=args.mode, include_dirs=args.include or None, allow_unsafe=args.allow_unsafe)
-    if args.ai_diagnostic:
-        print(json.dumps([d.to_dict() for d in diags], ensure_ascii=False, indent=2))
+    files = collect(args.paths)
+    if args.fix:
+        for f in files:
+            applied = autofix_file(f, include_dirs=args.include or None)
+            if applied:
+                for fx in applied:
+                    print(f"{f}:{fx['line']}: fixed {fx['code']}: {fx['description']}", file=sys.stderr)
+    for f in files:
+        diags += check_file(f, mode=args.mode, include_dirs=args.include or None,
+                            allow_unsafe=args.allow_unsafe, strict=args.strict)
+    has_err = any(d.severity == "error" for d in diags)
+    limit = args.max_tickets
+    if limit is None and args.compact:
+        limit = 1
+    shown = select_root_cause_tickets(diags, limit) if limit else diags
+    if args.ai_diagnostic or args.compact:
+        if args.compact:
+            print(json.dumps([d.to_compact_dict() for d in shown], ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps([d.to_dict() for d in shown], ensure_ascii=False, indent=2))
     else:
-        for d in diags:
+        for d in shown:
             print(d.brief())
-    return 1 if any(d.severity == "error" for d in diags) else 0
+    return 1 if has_err else 0
 
 
 def cmd_build(args) -> int:
@@ -42,7 +60,7 @@ def cmd_build(args) -> int:
         out = compile_pa(args.file, out=args.output, shared=args.shared, emit_ir=args.emit_ir, mode=args.mode,
                          python_home=args.python_home, python_path=args.python_path or None,
                          relocatable=args.relocatable, include_dirs=args.include or None, abi3=args.abi3,
-                         bounds_check=args.bounds_check, allow_unsafe=args.allow_unsafe)
+                         bounds_check=args.bounds_check, allow_unsafe=args.allow_unsafe, strict=args.strict)
     except BuildError as e:
         print(e, file=sys.stderr)
         return 1
@@ -72,6 +90,7 @@ def cmd_run(args) -> int:
                 include_dirs=args.include or None,
                 bounds_check=args.bounds_check,
                 allow_unsafe=args.allow_unsafe,
+                strict=args.strict,
             )
         except BuildError as e:
             print(e, file=sys.stderr)
@@ -116,6 +135,16 @@ def cmd_skill(args) -> int:
     return rc
 
 
+def cmd_sig(args) -> int:
+    from .sig_cmd import collect_signatures, format_signatures
+    entries = collect_signatures(args.target, include_dirs=args.include or None)
+    if not entries:
+        print(f"error: no .pa or .paw module found for '{args.target}'", file=sys.stderr)
+        return 1
+    print(format_signatures(entries, as_json=args.json))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pac", description="Pa language compiler")
     from . import __version__
@@ -124,9 +153,13 @@ def main(argv=None) -> int:
     c = sub.add_parser("check", help="front-end checks")
     c.add_argument("paths", nargs="+")
     c.add_argument("--ai-diagnostic", action="store_true", help="emit JSON repair tickets")
+    c.add_argument("--compact", action="store_true", help="emit minimal-token compact tickets with rule_doc routing (defaults to --max-tickets 1)")
+    c.add_argument("--max-tickets", type=int, default=None, help="fail-fast cap on emitted diagnostic tickets (0 = unlimited; default 1 with --compact)")
+    c.add_argument("--fix", action="store_true", help="auto-fix deterministic issues (import math, a[-k], non-aliasing missing mut()) in place before checking")
     c.add_argument("--mode", choices=("dev", "prod"), default="dev", help="dev: deep .paw In->Out lint (default)")
     c.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     c.add_argument("--allow-unsafe", action="store_true", help="allow raw alloc/free pointers and audited unsafe .paw calls")
+    c.add_argument("--strict", action="store_true", help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
     c.set_defaults(fn=cmd_check)
     b = sub.add_parser("build", help="compile a .pa file")
     b.add_argument("file")
@@ -138,6 +171,8 @@ def main(argv=None) -> int:
                    help="keep runtime array/Vec/span index bounds checks even in --mode prod")
     b.add_argument("--allow-unsafe", action="store_true",
                    help="allow raw alloc/free pointers and audited unsafe .paw calls")
+    b.add_argument("--strict", action="store_true",
+                   help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
     b.add_argument("--python-home", help="default CPython prefix baked as a run-time fallback (PA_PYTHON_HOME overrides)")
     b.add_argument("--python-path", action="append", help="default sys.path entry baked as a fallback (repeatable; PA_PYPATH overrides)")
     b.add_argument("--relocatable", action="store_true", help="bake no Python paths at all (rely on PA_PYTHON_HOME / PA_PYPATH / VIRTUAL_ENV)")
@@ -155,6 +190,8 @@ def main(argv=None) -> int:
                    help="keep runtime array/Vec/span index bounds checks even in --mode prod")
     r.add_argument("--allow-unsafe", action="store_true",
                    help="allow raw alloc/free pointers and audited unsafe .paw calls")
+    r.add_argument("--strict", action="store_true",
+                   help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
     r.add_argument("prog_args", nargs=argparse.REMAINDER, help="optional arguments forwarded after `--`")
     r.set_defaults(fn=cmd_run)
     d = sub.add_parser("doctor", help="diagnose the build environment, or why a built binary cannot start")
@@ -178,6 +215,11 @@ def main(argv=None) -> int:
     sk.add_argument("--global", dest="global_install", action="store_true",
                     help="with --install claude|cursor|codex|copilot|antigravity, install to user home (~/) instead of project")
     sk.set_defaults(fn=cmd_skill)
+    sg = sub.add_parser("sig", help="emit a compact one-line-per-symbol signature index for a .pa/.paw file, dir, or module")
+    sg.add_argument("target", help=".pa/.paw file path, directory, or module name")
+    sg.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
+    sg.add_argument("--json", action="store_true", help="emit compact JSON symbol index")
+    sg.set_defaults(fn=cmd_sig)
     args = ap.parse_args(argv)
     return args.fn(args)
 
