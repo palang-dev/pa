@@ -1,0 +1,928 @@
+{
+  "model": "gemini-4-neon-medium",
+  "draft_model": "gemini-4-neon-medium",
+  "repair_model": "gemini-4-neon-medium",
+  "max_rounds": 5,
+  "pa_prefix": "skills/core_cheatsheet.md",
+  "pa_skill_tokens": 449,
+  "summary": {
+    "pa": {
+      "tasks": 6,
+      "pass_at_1": 6,
+      "final_pass": 6,
+      "total_rounds": 6,
+      "avg_rounds": 1.0,
+      "total_output_tokens": 68994,
+      "total_thinking_tokens": 59460,
+      "total_visible_output_tokens": 9534,
+      "total_compiler_error_tokens": 0,
+      "total_generated_code_tokens": 7877,
+      "final_code_tokens": 7967,
+      "agy_uncached_input_tokens": 39777,
+      "agy_cache_read_tokens": 51682,
+      "agy_cache_hit_pct": 56.5,
+      "weighted_output": 344970.0,
+      "weighted_dyn_input": 2597.0,
+      "weighted_skill_cold": 3367.5,
+      "weighted_skill_suite": 785.8,
+      "weighted_skill_steady": 269.4,
+      "total_weighted_cold": 350934.5,
+      "total_weighted_suite": 348352.8,
+      "total_weighted_steady": 347836.4,
+      "usd_sonnet_suite": 1.0451,
+      "usd_sonnet_steady": 1.0435
+    },
+    "cython": {
+      "tasks": 6,
+      "pass_at_1": 5,
+      "final_pass": 6,
+      "total_rounds": 7,
+      "avg_rounds": 1.17,
+      "total_output_tokens": 64807,
+      "total_thinking_tokens": 48503,
+      "total_visible_output_tokens": 16304,
+      "total_compiler_error_tokens": 980,
+      "total_generated_code_tokens": 13686,
+      "final_code_tokens": 11493,
+      "agy_uncached_input_tokens": 102022,
+      "agy_cache_read_tokens": 12789,
+      "agy_cache_hit_pct": 11.1,
+      "weighted_output": 324035.0,
+      "weighted_dyn_input": 3816.9,
+      "weighted_skill_cold": 0.0,
+      "weighted_skill_suite": 0.0,
+      "weighted_skill_steady": 0.0,
+      "total_weighted_cold": 327851.9,
+      "total_weighted_suite": 327851.9,
+      "total_weighted_steady": 327851.9,
+      "usd_sonnet_suite": 0.9836,
+      "usd_sonnet_steady": 0.9836
+    },
+    "rust_pyo3": {
+      "tasks": 6,
+      "pass_at_1": 6,
+      "final_pass": 6,
+      "total_rounds": 6,
+      "avg_rounds": 1.0,
+      "total_output_tokens": 67873,
+      "total_thinking_tokens": 52688,
+      "total_visible_output_tokens": 15185,
+      "total_compiler_error_tokens": 0,
+      "total_generated_code_tokens": 12276,
+      "final_code_tokens": 12276,
+      "agy_uncached_input_tokens": 64136,
+      "agy_cache_read_tokens": 24659,
+      "agy_cache_hit_pct": 27.8,
+      "weighted_output": 339365.0,
+      "weighted_dyn_input": 2597.0,
+      "weighted_skill_cold": 0.0,
+      "weighted_skill_suite": 0.0,
+      "weighted_skill_steady": 0.0,
+      "total_weighted_cold": 341962.0,
+      "total_weighted_suite": 341962.0,
+      "total_weighted_steady": 341962.0,
+      "usd_sonnet_suite": 1.0259,
+      "usd_sonnet_steady": 1.0259
+    }
+  },
+  "runs": [
+    {
+      "lang": "cython",
+      "task": "t1_levenshtein_batch",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "6c5343a3-645e-4bd4-a927-6a99d7186304",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 254,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1768,
+      "final_code_tokens": 1768,
+      "agy_usage": {
+        "input_tokens": 14598,
+        "output_tokens": 12178,
+        "thinking_tokens": 10023,
+        "cache_read_tokens": 0,
+        "total_tokens": 26776
+      },
+      "total_wall_s": 124.75,
+      "bench": {
+        "runtime_ms": 0.5722,
+        "speedup": 301.7,
+        "so_bytes": 1263144
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 124.75,
+          "delta_usage": {
+            "input_tokens": 14598,
+            "output_tokens": 12178,
+            "thinking_tokens": 10023,
+            "cache_read_tokens": 0,
+            "total_tokens": 26776
+          },
+          "generated_code_tokens": 1768,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t1_levenshtein_batch",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "5bc0b86e-0b91-41b8-a0c8-e20e3dc5499d",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 254,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 529,
+      "final_code_tokens": 529,
+      "agy_usage": {
+        "input_tokens": 2053,
+        "output_tokens": 9849,
+        "thinking_tokens": 9206,
+        "cache_read_tokens": 12989,
+        "total_tokens": 11902
+      },
+      "total_wall_s": 109.73,
+      "bench": {
+        "runtime_ms": 2.3339,
+        "speedup": 73.97,
+        "so_bytes": 32800
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 109.73,
+          "delta_usage": {
+            "input_tokens": 2053,
+            "output_tokens": 9849,
+            "thinking_tokens": 9206,
+            "cache_read_tokens": 12989,
+            "total_tokens": 11902
+          },
+          "generated_code_tokens": 529,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t1_levenshtein_batch",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "ddf1ebdc-8176-4f77-b2ef-6996f471c922",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 254,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1981,
+      "final_code_tokens": 1981,
+      "agy_usage": {
+        "input_tokens": 14592,
+        "output_tokens": 11652,
+        "thinking_tokens": 9247,
+        "cache_read_tokens": 0,
+        "total_tokens": 26244
+      },
+      "total_wall_s": 126.25,
+      "bench": {
+        "runtime_ms": 0.327,
+        "speedup": 527.9,
+        "so_bytes": 558864
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 126.25,
+          "delta_usage": {
+            "input_tokens": 14592,
+            "output_tokens": 11652,
+            "thinking_tokens": 9247,
+            "cache_read_tokens": 0,
+            "total_tokens": 26244
+          },
+          "generated_code_tokens": 1981,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "cython",
+      "task": "t2_utm_convert",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "82ccdb4c-669e-4893-9b9e-a1d388f0bbe3",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 465,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1515,
+      "final_code_tokens": 1515,
+      "agy_usage": {
+        "input_tokens": 14846,
+        "output_tokens": 6369,
+        "thinking_tokens": 4606,
+        "cache_read_tokens": 0,
+        "total_tokens": 21215
+      },
+      "total_wall_s": 74.5,
+      "bench": {
+        "runtime_ms": 5.1249,
+        "speedup": 41.1,
+        "so_bytes": 1246000
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 74.5,
+          "delta_usage": {
+            "input_tokens": 14846,
+            "output_tokens": 6369,
+            "thinking_tokens": 4606,
+            "cache_read_tokens": 0,
+            "total_tokens": 21215
+          },
+          "generated_code_tokens": 1515,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t2_utm_convert",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "882ade60-e714-42ad-afdc-e767114eac6a",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 465,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1165,
+      "final_code_tokens": 1165,
+      "agy_usage": {
+        "input_tokens": 2629,
+        "output_tokens": 10135,
+        "thinking_tokens": 8772,
+        "cache_read_tokens": 12657,
+        "total_tokens": 12764
+      },
+      "total_wall_s": 108.29,
+      "bench": {
+        "runtime_ms": 5.041,
+        "speedup": 41.79,
+        "so_bytes": 32864
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 108.29,
+          "delta_usage": {
+            "input_tokens": 2629,
+            "output_tokens": 10135,
+            "thinking_tokens": 8772,
+            "cache_read_tokens": 12657,
+            "total_tokens": 12764
+          },
+          "generated_code_tokens": 1165,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t2_utm_convert",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "f9eb1f2d-1e41-4fc0-8cc7-12201ef5a456",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 465,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 2054,
+      "final_code_tokens": 2054,
+      "agy_usage": {
+        "input_tokens": 14847,
+        "output_tokens": 11502,
+        "thinking_tokens": 9018,
+        "cache_read_tokens": 0,
+        "total_tokens": 26349
+      },
+      "total_wall_s": 122.1,
+      "bench": {
+        "runtime_ms": 4.739,
+        "speedup": 44.45,
+        "so_bytes": 489568
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 122.1,
+          "delta_usage": {
+            "input_tokens": 14847,
+            "output_tokens": 11502,
+            "thinking_tokens": 9018,
+            "cache_read_tokens": 0,
+            "total_tokens": 26349
+          },
+          "generated_code_tokens": 2054,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "cython",
+      "task": "t3_crc32_sha256",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "5c004808-c7e5-450d-b9fa-4937855d23c5",
+      "pass_at_1": false,
+      "final_pass": true,
+      "rounds_used": 2,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 206,
+      "cum_error_tokens": 980,
+      "cum_generated_code_tokens": 4436,
+      "final_code_tokens": 2243,
+      "agy_usage": {
+        "input_tokens": 40596,
+        "output_tokens": 13305,
+        "thinking_tokens": 7836,
+        "cache_read_tokens": 0,
+        "total_tokens": 53901
+      },
+      "total_wall_s": 148.68,
+      "bench": {
+        "runtime_ms": 1.1477,
+        "speedup": 481.65,
+        "so_bytes": 1228816
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": false,
+          "stage": "compile",
+          "wall_s": 91.42,
+          "delta_usage": {
+            "input_tokens": 14572,
+            "output_tokens": 9696,
+            "thinking_tokens": 6998,
+            "cache_read_tokens": 0,
+            "total_tokens": 24268
+          },
+          "generated_code_tokens": 2193,
+          "error_tokens": 980,
+          "error_preview": "STAGE=cython_build\ne hint: kernel.pyx:53:0: Exception check on '_sha256_compress' will always require the GIL to be acquired.\nPossible solutions:\n\t1. Declare '_sha256_compress' as 'noexcept' if you control the definition and you're sure you don't want the function to raise exceptions.\n\t2. Use an 'in"
+        },
+        {
+          "round": 2,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 57.26,
+          "delta_usage": {
+            "input_tokens": 26024,
+            "output_tokens": 3609,
+            "thinking_tokens": 838,
+            "cache_read_tokens": 0,
+            "total_tokens": 29633
+          },
+          "generated_code_tokens": 2243,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t3_crc32_sha256",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "a43aa19a-a2bd-40ce-8e70-ba7b9828b1f4",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 206,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1986,
+      "final_code_tokens": 1986,
+      "agy_usage": {
+        "input_tokens": 15011,
+        "output_tokens": 13072,
+        "thinking_tokens": 10657,
+        "cache_read_tokens": 0,
+        "total_tokens": 28083
+      },
+      "total_wall_s": 136.28,
+      "bench": {
+        "runtime_ms": 1.5444,
+        "speedup": 357.93,
+        "so_bytes": 32840
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 136.28,
+          "delta_usage": {
+            "input_tokens": 15011,
+            "output_tokens": 13072,
+            "thinking_tokens": 10657,
+            "cache_read_tokens": 0,
+            "total_tokens": 28083
+          },
+          "generated_code_tokens": 1986,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t3_crc32_sha256",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "6dbf788e-42c5-4ac9-9e5b-c0ce0b245e6f",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 206,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 2452,
+      "final_code_tokens": 2452,
+      "agy_usage": {
+        "input_tokens": 14568,
+        "output_tokens": 11299,
+        "thinking_tokens": 8273,
+        "cache_read_tokens": 0,
+        "total_tokens": 25867
+      },
+      "total_wall_s": 103.65,
+      "bench": {
+        "runtime_ms": 1.542,
+        "speedup": 358.49,
+        "so_bytes": 434360
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 103.65,
+          "delta_usage": {
+            "input_tokens": 14568,
+            "output_tokens": 11299,
+            "thinking_tokens": 8273,
+            "cache_read_tokens": 0,
+            "total_tokens": 25867
+          },
+          "generated_code_tokens": 2452,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "cython",
+      "task": "t4_csv_scanner",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "d6f40ed9-4171-46b7-894d-1bde341a2444",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 374,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1217,
+      "final_code_tokens": 1217,
+      "agy_usage": {
+        "input_tokens": 14714,
+        "output_tokens": 14738,
+        "thinking_tokens": 13313,
+        "cache_read_tokens": 0,
+        "total_tokens": 29452
+      },
+      "total_wall_s": 138.39,
+      "bench": {
+        "runtime_ms": 1.0371,
+        "speedup": 133.66,
+        "so_bytes": 1227960
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 138.39,
+          "delta_usage": {
+            "input_tokens": 14714,
+            "output_tokens": 14738,
+            "thinking_tokens": 13313,
+            "cache_read_tokens": 0,
+            "total_tokens": 29452
+          },
+          "generated_code_tokens": 1217,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t4_csv_scanner",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "b7104d70-0b4d-458e-821c-d2e29d131250",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 374,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 927,
+      "final_code_tokens": 927,
+      "agy_usage": {
+        "input_tokens": 2513,
+        "output_tokens": 14482,
+        "thinking_tokens": 13376,
+        "cache_read_tokens": 12653,
+        "total_tokens": 16995
+      },
+      "total_wall_s": 137.9,
+      "bench": {
+        "runtime_ms": 0.8493,
+        "speedup": 163.22,
+        "so_bytes": 32752
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 137.9,
+          "delta_usage": {
+            "input_tokens": 2513,
+            "output_tokens": 14482,
+            "thinking_tokens": 13376,
+            "cache_read_tokens": 12653,
+            "total_tokens": 16995
+          },
+          "generated_code_tokens": 927,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t4_csv_scanner",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "f050cc6f-8cea-42ab-8ac1-ee78449f466d",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 374,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1288,
+      "final_code_tokens": 1288,
+      "agy_usage": {
+        "input_tokens": 14710,
+        "output_tokens": 13563,
+        "thinking_tokens": 11933,
+        "cache_read_tokens": 0,
+        "total_tokens": 28273
+      },
+      "total_wall_s": 121.02,
+      "bench": {
+        "runtime_ms": 1.0546,
+        "speedup": 131.44,
+        "so_bytes": 425024
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 121.02,
+          "delta_usage": {
+            "input_tokens": 14710,
+            "output_tokens": 13563,
+            "thinking_tokens": 11933,
+            "cache_read_tokens": 0,
+            "total_tokens": 28273
+          },
+          "generated_code_tokens": 1288,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "cython",
+      "task": "t5_sliding_window",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "e66753a8-e02b-4474-bcca-15172071d219",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 281,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1274,
+      "final_code_tokens": 1274,
+      "agy_usage": {
+        "input_tokens": 14633,
+        "output_tokens": 8280,
+        "thinking_tokens": 6696,
+        "cache_read_tokens": 0,
+        "total_tokens": 22913
+      },
+      "total_wall_s": 86.31,
+      "bench": {
+        "runtime_ms": 11.6524,
+        "speedup": 76.03,
+        "so_bytes": 1237680
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 86.31,
+          "delta_usage": {
+            "input_tokens": 14633,
+            "output_tokens": 8280,
+            "thinking_tokens": 6696,
+            "cache_read_tokens": 0,
+            "total_tokens": 22913
+          },
+          "generated_code_tokens": 1274,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t5_sliding_window",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "4c82c7a6-1f7b-499b-bee7-58ed2c0efbb9",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 281,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 456,
+      "final_code_tokens": 456,
+      "agy_usage": {
+        "input_tokens": 15074,
+        "output_tokens": 8225,
+        "thinking_tokens": 7654,
+        "cache_read_tokens": 0,
+        "total_tokens": 23299
+      },
+      "total_wall_s": 95.55,
+      "bench": {
+        "runtime_ms": 15.6536,
+        "speedup": 56.59,
+        "so_bytes": 32752
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 95.55,
+          "delta_usage": {
+            "input_tokens": 15074,
+            "output_tokens": 8225,
+            "thinking_tokens": 7654,
+            "cache_read_tokens": 0,
+            "total_tokens": 23299
+          },
+          "generated_code_tokens": 456,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t5_sliding_window",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "4bf1300a-3e74-491b-b187-542e6c874e53",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 281,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 1402,
+      "final_code_tokens": 1402,
+      "agy_usage": {
+        "input_tokens": 2768,
+        "output_tokens": 8587,
+        "thinking_tokens": 6758,
+        "cache_read_tokens": 11870,
+        "total_tokens": 11355
+      },
+      "total_wall_s": 91.19,
+      "bench": {
+        "runtime_ms": 10.9679,
+        "speedup": 80.77,
+        "so_bytes": 552424
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 91.19,
+          "delta_usage": {
+            "input_tokens": 2768,
+            "output_tokens": 8587,
+            "thinking_tokens": 6758,
+            "cache_read_tokens": 11870,
+            "total_tokens": 11355
+          },
+          "generated_code_tokens": 1402,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "cython",
+      "task": "t6_raytracer",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "45cf8bc1-145c-477a-ae7f-dbfa2e6cad32",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 1017,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 3476,
+      "final_code_tokens": 3476,
+      "agy_usage": {
+        "input_tokens": 2635,
+        "output_tokens": 9937,
+        "thinking_tokens": 6029,
+        "cache_read_tokens": 12789,
+        "total_tokens": 12572
+      },
+      "total_wall_s": 93.66,
+      "bench": {
+        "runtime_ms": 7.3,
+        "speedup": 231.47,
+        "so_bytes": 1252608
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 93.66,
+          "delta_usage": {
+            "input_tokens": 2635,
+            "output_tokens": 9937,
+            "thinking_tokens": 6029,
+            "cache_read_tokens": 12789,
+            "total_tokens": 12572
+          },
+          "generated_code_tokens": 3476,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "pa",
+      "task": "t6_raytracer",
+      "model": "gemini-4-neon-medium",
+      "draft_model": "gemini-4-neon-medium",
+      "repair_model": "gemini-4-neon-medium",
+      "conversation_id": "974f8b7e-5886-4fa4-9062-e77f608fb3d6",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 449,
+      "spec_tokens": 1017,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 2814,
+      "final_code_tokens": 2904,
+      "agy_usage": {
+        "input_tokens": 2497,
+        "output_tokens": 13231,
+        "thinking_tokens": 9795,
+        "cache_read_tokens": 13383,
+        "total_tokens": 15728
+      },
+      "total_wall_s": 123.37,
+      "bench": {
+        "runtime_ms": 10.1996,
+        "speedup": 165.67,
+        "so_bytes": 37472
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 123.37,
+          "delta_usage": {
+            "input_tokens": 2497,
+            "output_tokens": 13231,
+            "thinking_tokens": 9795,
+            "cache_read_tokens": 13383,
+            "total_tokens": 15728
+          },
+          "generated_code_tokens": 2814,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    },
+    {
+      "lang": "rust_pyo3",
+      "task": "t6_raytracer",
+      "model": "gemini-4-neon-medium",
+      "conversation_id": "58416673-a7d6-4f15-a8c5-d8a9a827c974",
+      "pass_at_1": true,
+      "final_pass": true,
+      "rounds_used": 1,
+      "skill_prefix_tokens": 0,
+      "spec_tokens": 1017,
+      "cum_error_tokens": 0,
+      "cum_generated_code_tokens": 3099,
+      "final_code_tokens": 3099,
+      "agy_usage": {
+        "input_tokens": 2651,
+        "output_tokens": 11270,
+        "thinking_tokens": 7459,
+        "cache_read_tokens": 12789,
+        "total_tokens": 13921
+      },
+      "total_wall_s": 101.71,
+      "bench": {
+        "runtime_ms": 9.1197,
+        "speedup": 185.29,
+        "so_bytes": 553624
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "ok": true,
+          "stage": "pass",
+          "wall_s": 101.71,
+          "delta_usage": {
+            "input_tokens": 2651,
+            "output_tokens": 11270,
+            "thinking_tokens": 7459,
+            "cache_read_tokens": 12789,
+            "total_tokens": 13921
+          },
+          "generated_code_tokens": 3099,
+          "error_tokens": 0,
+          "error_preview": ""
+        }
+      ]
+    }
+  ]
+}

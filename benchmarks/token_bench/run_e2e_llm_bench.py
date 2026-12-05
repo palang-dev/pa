@@ -149,6 +149,32 @@ def call_agy(prompt: str, model: str, conversation_id: str | None = None, timeou
     return data
 
 
+def apply_search_replace_patches(
+    response_text: str, current_files: dict[str, str]
+) -> tuple[dict[str, str] | None, str | None]:
+    """Apply minimal `<<<<<<< SEARCH / ======= / >>>>>>> REPLACE` patches to current_files."""
+    blocks = re.findall(
+        r"<<<<<<<\s*SEARCH\s*\n(.*?)\n=======\s*\n(.*?)\n>>>>>>>\s*REPLACE",
+        response_text,
+        re.DOTALL,
+    )
+    if not blocks:
+        return None, None
+    updated = dict(current_files)
+    # Optional file header before each patch; defaults to sole file (e.g. kernel.pa)
+    default_file = next(iter(updated))
+    for search_txt, repl_txt in blocks:
+        matched_key = None
+        for fname, content in updated.items():
+            if search_txt in content:
+                matched_key = fname
+                break
+        if matched_key is None:
+            return None, f"SEARCH block not found in {default_file}: {search_txt[:120]!r}"
+        updated[matched_key] = updated[matched_key].replace(search_txt, repl_txt, 1)
+    return updated, None
+
+
 def extract_files(response_text: str, expected_files: list[str]) -> tuple[dict[str, str], str | None]:
     """Extract `FILE: <name>` followed by fenced code blocks."""
     files: dict[str, str] = {}
@@ -183,7 +209,7 @@ def extract_files(response_text: str, expected_files: list[str]) -> tuple[dict[s
     return files, None
 
 
-def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str) -> str:
+def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str, rust_skill_text: str = "") -> str:
     no_tools = (
         "CRITICAL RULES:\n"
         "- Do NOT call any tools, do NOT read or write files, and do NOT run shell commands.\n"
@@ -226,6 +252,19 @@ def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str) -> str:
             "MODULE NAME: `kernel_rs`. `pyo3 = \"0.24\"` is pre-cached in the build environment. "
             "Accept `bytes` as `&[u8]` and NumPy/memoryview buffers via `pyo3::buffer::PyBuffer<T>` (zero extra crates needed).\n"
         )
+    elif lang == "rust_pyo3_skill":
+        lang_rules = (
+            "TARGET LANGUAGE: Rust + PyO3 (`cargo build --release`).\n"
+            "OUTPUT FORMAT: Output exactly TWO files:\n"
+            "FILE: Cargo.toml\n"
+            "```toml\n<Cargo.toml>\n```\n"
+            "FILE: src/lib.rs\n"
+            "```rust\n<code here>\n```\n"
+            "MODULE NAME: `kernel_rs`.\n\n"
+            "=== RUST + PYO3 SKILL (STATIC REFERENCE) ===\n"
+            f"{rust_skill_text}\n"
+            "=== END RUST + PYO3 SKILL ===\n"
+        )
     else:
         raise ValueError(f"Unknown lang: {lang}")
 
@@ -252,21 +291,49 @@ def compile_and_verify(
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
 
+    fix_note = ""
     # 1. Build
     if lang == "pa":
         pac_bin = shutil.which("pac", path=env["PATH"])
         src = sandbox / "kernel.pa"
+        pre_fix_lines = src.read_text(encoding="utf-8").splitlines()
         chk = subprocess.run(
-            [pac_bin, "check", "--ai-diagnostic", str(src)],
+            [pac_bin, "check", "--fix", "--ai-diagnostic", "--compact", str(src)],
             cwd=str(sandbox),
             env=env,
             capture_output=True,
             text=True,
             timeout=60,
         )
+        post_fix_lines = src.read_text(encoding="utf-8").splitlines()
+        fix_note = ""
+        if post_fix_lines != pre_fix_lines:
+            changed = []
+            for idx, (old_ln, new_ln) in enumerate(zip(pre_fix_lines, post_fix_lines), 1):
+                if old_ln != new_ln:
+                    changed.append(f"L{idx}: {old_ln.strip()}  ==>  {new_ln.strip()}")
+            if len(post_fix_lines) != len(pre_fix_lines):
+                changed.append(f"(line count changed {len(pre_fix_lines)} -> {len(post_fix_lines)}; stderr: {chk.stderr.strip().replace(str(sandbox) + '/', '')})")
+            if changed:
+                fix_note = "\n\nNOTE (`pac check --fix` already updated kernel.pa on disk; match these lines in SEARCH):\n" + "\n".join(changed[:12])
+
         if chk.returncode != 0:
-            err = (chk.stdout + "\n" + chk.stderr).strip()
-            return False, f"STAGE=pac_check_ai_diagnostic\n{err}", {"stage": "compile"}
+            err = chk.stdout.strip().replace(str(sandbox) + "/", "")
+            # Phase 3 on-demand micro-rule routing: load only cited rule_doc(s)
+            micro_rules_txt = ""
+            try:
+                tickets = json.loads(chk.stdout)
+                loaded = set()
+                for t in tickets:
+                    rd = t.get("rule_doc")
+                    if rd and rd not in loaded:
+                        rp = REPO_ROOT / rd
+                        if rp.is_file():
+                            loaded.add(rd)
+                            micro_rules_txt += f"\n\n--- ON-DEMAND RULE ({rd}) ---\n{rp.read_text(encoding='utf-8').strip()}"
+            except Exception:
+                pass
+            return False, f"STAGE=pac_check_fix_compact\n{err}{fix_note}{micro_rules_txt}", {"stage": "compile"}
         so_path = out_dir / "kernel_pa.so"
         bld = subprocess.run(
             [pac_bin, "build", "--shared", "--mode", "prod", str(src), "-o", str(so_path)],
@@ -277,8 +344,8 @@ def compile_and_verify(
             timeout=90,
         )
         if bld.returncode != 0:
-            err = (bld.stdout + "\n" + bld.stderr).strip()
-            return False, f"STAGE=pac_build\n{err}", {"stage": "compile"}
+            err = (bld.stdout + "\n" + bld.stderr).strip().replace(str(sandbox) + "/", "")
+            return False, f"STAGE=pac_build\n{err}{fix_note}", {"stage": "compile"}
         mod_name = "kernel_pa"
 
     elif lang == "cython":
@@ -309,12 +376,12 @@ def compile_and_verify(
         so_path = sos[0]
         mod_name = "kernel_cy"
 
-    elif lang == "rust_pyo3":
+    elif lang in ("rust_pyo3", "rust_pyo3_skill"):
         # Give each task a unique crate name so parallel builds never overwrite Cargo cache artifacts
         toml_path = sandbox / "Cargo.toml"
         toml_txt = toml_path.read_text(encoding="utf-8")
         # Force unique package name while keeping lib name = kernel_rs
-        crate_pkg = f"e2e_{task_dir.name}"
+        crate_pkg = f"e2e_{lang}_{task_dir.name}"
         toml_txt = re.sub(r'(?m)^name\s*=\s*"[^"]+"', f'name = "{crate_pkg}"', toml_txt, count=1)
         toml_path.write_text(toml_txt, encoding="utf-8")
 
@@ -350,7 +417,7 @@ def compile_and_verify(
     )
     if ver.returncode != 0:
         err = (ver.stderr or ver.stdout).strip()
-        return False, f"STAGE=verify_failed\n{err[-2500:]}", {"stage": "verify"}
+        return False, f"STAGE=verify_failed\n{err[-2500:]}{fix_note}", {"stage": "verify"}
 
     bench_info = {}
     for line in ver.stdout.splitlines():
@@ -375,29 +442,37 @@ def compile_and_verify(
 def run_single(
     lang: str,
     task_dir: Path,
-    model: str,
+    draft_model: str,
+    repair_model: str,
     max_rounds: int,
     py_baseline_ms: float,
     pa_skill_text: str,
+    rust_skill_text: str,
+    runs_dir: Path,
     force: bool = False,
 ) -> dict:
     task_name = task_dir.name
-    run_file = RUNS_DIR / f"{lang}__{task_name}.json"
+    run_file = runs_dir / f"{lang}__{task_name}.json"
+    model_tag = draft_model if draft_model == repair_model else f"{draft_model}->{repair_model}"
     if run_file.exists() and not force:
         existing = json.loads(run_file.read_text(encoding="utf-8"))
-        if existing.get("model") == model:
-            print(f"  [SKIP cached] {lang:9s} | {task_name} -> pass={existing['final_pass']} rounds={existing['rounds_used']}")
+        if existing.get("model") == model_tag:
+            print(f"  [SKIP cached] {lang:15s} | {task_name} -> pass={existing['final_pass']} rounds={existing['rounds_used']}")
             return existing
 
     expected_files = {
         "pa": ["kernel.pa"],
         "cython": ["kernel.pyx", "setup.py"],
         "rust_pyo3": ["Cargo.toml", "src/lib.rs"],
+        "rust_pyo3_skill": ["Cargo.toml", "src/lib.rs"],
     }[lang]
 
     spec_md = (task_dir / "spec.md").read_text(encoding="utf-8")
-    init_prompt = make_initial_prompt(lang, spec_md, pa_skill_text)
-    skill_tokens = tok_count(pa_skill_text) if lang == "pa" else 0
+    init_prompt = make_initial_prompt(lang, spec_md, pa_skill_text, rust_skill_text)
+    skill_tokens = (
+        tok_count(pa_skill_text) if lang == "pa"
+        else (tok_count(rust_skill_text) if lang == "rust_pyo3_skill" else 0)
+    )
 
     sandbox = Path(tempfile.mkdtemp(prefix=f"pa_e2e_{lang}_{task_name}_"))
     conv_id: str | None = None
@@ -408,21 +483,42 @@ def run_single(
     final_code_tokens = 0
     final_pass = False
     bench_info: dict = {}
+    current_files: dict[str, str] = {}
 
     try:
         next_prompt = init_prompt
         for rnd in range(1, max_rounds + 1):
-            resp = call_agy(next_prompt, model=model, conversation_id=conv_id)
+            cur_model = draft_model if rnd == 1 else repair_model
+            resp = call_agy(next_prompt, model=cur_model, conversation_id=conv_id)
             conv_id = resp["conversation_id"]
             usage = resp.get("usage", {})
             delta = {k: usage.get(k, 0) - prev_usage.get(k, 0) for k in prev_usage}
             prev_usage = {k: usage.get(k, 0) for k in prev_usage}
 
             text = resp.get("response", "")
-            files, parse_err = extract_files(text, expected_files)
-            gen_tok = sum(tok_count(v) for v in files.values()) if files else tok_count(text)
+            files: dict[str, str] = {}
+            parse_err: str | None = None
+            if rnd > 1 and current_files:
+                patched, patch_err = apply_search_replace_patches(text, current_files)
+                if patched is not None:
+                    files = patched
+                    gen_tok = tok_count(text)  # only the tiny diff tokens emitted!
+                elif patch_err is not None:
+                    parse_err = patch_err
+                    gen_tok = tok_count(text)
+                else:
+                    files, parse_err = extract_files(text, expected_files)
+                    gen_tok = sum(tok_count(v) for v in files.values()) if files else tok_count(text)
+            else:
+                files, parse_err = extract_files(text, expected_files)
+                gen_tok = sum(tok_count(v) for v in files.values()) if files else tok_count(text)
+
             cum_gen_code_tokens += gen_tok
-            final_code_tokens = gen_tok
+            if files and not parse_err:
+                current_files = files
+                final_code_tokens = sum(tok_count(v) for v in files.values())
+            else:
+                final_code_tokens = gen_tok
 
             if parse_err:
                 ok = False
@@ -436,6 +532,10 @@ def run_single(
                     sandbox=sandbox,
                     py_baseline_ms=py_baseline_ms,
                 )
+                # Refresh current_files from sandbox in case `pac check --fix` mutated kernel.pa in place
+                if lang == "pa" and (sandbox / "kernel.pa").is_file():
+                    current_files["kernel.pa"] = (sandbox / "kernel.pa").read_text(encoding="utf-8")
+                    final_code_tokens = tok_count(current_files["kernel.pa"])
 
             err_tok = tok_count(err_msg) if err_msg else 0
             cum_error_tokens += err_tok
@@ -457,20 +557,32 @@ def run_single(
                 bench_info = stage_info
                 break
 
-            # Prepare compact repair prompt for next round
-            next_prompt = (
-                "The previous submission failed validation:\n\n"
-                f"```\n{err_msg}\n```\n\n"
-                "Fix the issue and output the COMPLETE updated file(s) using the exact same `FILE: <path>` fenced block format. "
-                "Do NOT call any tools. No extra explanation."
-            )
+            # Prepare compact repair prompt: enforce minimal SEARCH/REPLACE diff patches for skill-assisted groups
+            if lang in ("pa", "rust_pyo3_skill"):
+                target_hint = "kernel.pa" if lang == "pa" else "src/lib.rs or Cargo.toml"
+                next_prompt = (
+                    "The previous submission failed validation:\n\n"
+                    f"```\n{err_msg}\n```\n\n"
+                    "Do NOT rewrite the whole file. Output ONLY minimal SEARCH/REPLACE patch block(s):\n"
+                    f"<<<<<<< SEARCH\n<exact lines from {target_hint}>\n=======\n<replacement lines>\n>>>>>>> REPLACE\n"
+                    "Do NOT call any tools. No extra explanation."
+                )
+            else:
+                next_prompt = (
+                    "The previous submission failed validation:\n\n"
+                    f"```\n{err_msg}\n```\n\n"
+                    "Fix the issue and output the COMPLETE updated file(s) using the exact same `FILE: <path>` fenced block format. "
+                    "Do NOT call any tools. No extra explanation."
+                )
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)
 
     result = {
         "lang": lang,
         "task": task_name,
-        "model": model,
+        "model": model_tag,
+        "draft_model": draft_model,
+        "repair_model": repair_model,
         "conversation_id": conv_id,
         "pass_at_1": bool(rounds_log and rounds_log[0]["ok"]),
         "final_pass": final_pass,
@@ -485,7 +597,7 @@ def run_single(
         "bench": bench_info,
         "rounds": rounds_log,
     }
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    runs_dir.mkdir(parents=True, exist_ok=True)
     run_file.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     status = "PASS" if final_pass else "FAIL"
     spd = f"{bench_info.get('speedup', 0):.1f}x" if final_pass else "-"
@@ -497,8 +609,8 @@ def run_single(
     return result
 
 
-def compute_billing_models(runs_by_lang: dict[str, list[dict]], pa_skill_tok: int) -> dict[str, dict]:
-    """Compute realistic API billing models incorporating 100% Prompt Cache hit on static Pa skill.
+def compute_billing_models(runs_by_lang: dict[str, list[dict]], skill_tok_map: dict[str, int]) -> dict[str, dict]:
+    """Compute realistic API billing models incorporating 100% Prompt Cache hit on static skills.
 
     Weights (standard modern frontier API ratios):
       - Cached Input (Prompt Cache Hit): 0.1x
@@ -520,7 +632,7 @@ def compute_billing_models(runs_by_lang: dict[str, list[dict]], pa_skill_tok: in
         pass_final = sum(1 for r in items if r["final_pass"])
         agy_uncached_in = sum(r["agy_usage"]["input_tokens"] for r in items)
         agy_cache_read = sum(r["agy_usage"]["cache_read_tokens"] for r in items)
-        skill_tok = pa_skill_tok if lang == "pa" else 0
+        skill_tok = skill_tok_map.get(lang, 0)
 
         # Protocol-level (excluding agy's fixed 14k IDE harness prompt, identical for all langs):
         # 1) 6-task suite amortized (1x Skill Cache Write on task 1, then 100% Cache Hit across all remaining turns)
@@ -596,14 +708,14 @@ def compute_billing_models(runs_by_lang: dict[str, list[dict]], pa_skill_tok: in
     return summary
 
 
-def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: dict[str, dict], pa_skill_tok: int) -> str:
+def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: dict[str, dict], pa_skill_tok: int, pa_prefix_label: str = "skills/core_cheatsheet.md") -> str:
     lines: list[str] = []
     lines.append("# Phase 2: End-to-End LLM Generation & Self-Healing Token Benchmark")
     lines.append("")
     lines.append(
         f"> Model: `{model}` (via `agy --output-format json`), Max Repair Rounds: `{max_rounds}`, "
         f"Tasks: `6` (`t1`–`t6`), Performance Gate: `>= 10×` speedup vs Pure Python + automated differential verification. "
-        f"Pa group provided verbatim `site/llms.txt` (`{pa_skill_tok:,}` tokens) + `pac check --ai-diagnostic`."
+        f"Pa group provided `{pa_prefix_label}` (`{pa_skill_tok:,}` tokens) + `pac check --fix --ai-diagnostic --compact` + on-demand `skills/rules/*.md`."
     )
     lines.append("")
     lines.append("## 1. Headline Summary (All 6 Tasks Combined)")
@@ -612,12 +724,16 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
         "| Language | Pass@1 | Final Pass (<=5 rds) | Total Rounds | Real Output Tokens (incl. Thinking) | Thinking Tokens | Compiler Error Tokens | Cum. Generated Code | Steady-State Weighted Cost (100% Skill Cache) | vs Rust+PyO3 |"
     )
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-    rs_steady = summary["rust_pyo3"]["total_weighted_steady"]
-    for lang, label in [
-        ("pa", "**Pa (`llms.txt` + `--ai-diagnostic`)**"),
-        ("cython", "Cython (`.pyx + setup.py`)"),
-        ("rust_pyo3", "Rust + PyO3 (`lib.rs + Cargo.toml`)"),
-    ]:
+    lang_labels = {
+        "pa": "**Pa (`core_cheatsheet` + `--fix --compact`)**",
+        "rust_pyo3_skill": "Rust + PyO3 (**Skill-Assisted**, `rust_pyo3_fast.md`)",
+        "rust_pyo3": "Rust + PyO3 (Bare 0-shot)",
+        "cython": "Cython (Bare 0-shot)",
+    }
+    ordered_langs = [l for l in ("pa", "rust_pyo3_skill", "rust_pyo3", "cython") if l in summary]
+    rs_steady = summary.get("rust_pyo3", summary[ordered_langs[0]])["total_weighted_steady"]
+    for lang in ordered_langs:
+        label = lang_labels.get(lang, lang)
         s = summary[lang]
         delta = (s["total_weighted_steady"] - rs_steady) / rs_steady * 100.0 if rs_steady else 0.0
         sign = "+" if delta > 0 else ""
@@ -640,11 +756,8 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
         "| Language | Output (`5×`) | Dynamic In + Errors | Skill Cost (Cold 6×Write) | Skill Cost (6-Task Amortized) | Skill Cost (100% Warm Cache) | Total Weighted (Amortized) | Total Weighted (100% Warm) | Est. USD (Warm, 6 tasks) |"
     )
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for lang, label in [
-        ("pa", "**Pa**"),
-        ("cython", "Cython"),
-        ("rust_pyo3", "Rust + PyO3"),
-    ]:
+    for lang in ordered_langs:
+        label = lang_labels.get(lang, lang)
         s = summary[lang]
         lines.append(
             f"| {label} | {s['weighted_output']:,.0f} | {s['weighted_dyn_input']:,.0f} "
@@ -655,15 +768,15 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
     lines.append("")
     lines.append("## 3. Per-Task Breakdown (Rounds, Real Output Tokens, Error Logs & Speedup)")
     lines.append("")
-    lines.append(
-        "| Task | Pa (Rds / OutTok / ErrTok / Spd) | Cython (Rds / OutTok / ErrTok / Spd) | Rust+PyO3 (Rds / OutTok / ErrTok / Spd) |"
-    )
-    lines.append("| --- | --- | --- | --- |")
+    hdr = " | ".join(f"{l} (Rds / Out / Err / Spd)" for l in ordered_langs)
+    sep = " | ".join("---" for _ in ordered_langs)
+    lines.append(f"| Task | {hdr} |")
+    lines.append(f"| --- | {sep} |")
     tasks_ordered = sorted({r["task"] for r in runs})
     lookup = {(r["lang"], r["task"]): r for r in runs}
     for t in tasks_ordered:
         cells = []
-        for lang in ("pa", "cython", "rust_pyo3"):
+        for lang in ordered_langs:
             r = lookup.get((lang, t))
             if not r:
                 cells.append("—")
@@ -673,7 +786,7 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
             cells.append(
                 f"{tag} · {r['rounds_used']}rd · {r['agy_usage']['output_tokens']:,} out · {r['cum_error_tokens']:,} err · {spd}"
             )
-        lines.append(f"| `{t}` | {cells[0]} | {cells[1]} | {cells[2]} |")
+        lines.append(f"| `{t}` | " + " | ".join(cells) + " |")
 
     lines.append("")
     lines.append("## 4. Raw `agy` Session Telemetry (Including Live Repair-Turn Cache Hits)")
@@ -682,7 +795,8 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
         "| Language | `agy` Uncached Input | `agy` Live `cache_read_tokens` | Live Cache Share (incl. repair turns) | Total Wall Time (s) |"
     )
     lines.append("| --- | ---: | ---: | ---: | ---: |")
-    for lang, label in [("pa", "**Pa**"), ("cython", "Cython"), ("rust_pyo3", "Rust + PyO3")]:
+    for lang in ordered_langs:
+        label = lang_labels.get(lang, lang)
         s = summary[lang]
         wall = sum(r["total_wall_s"] for r in runs if r["lang"] == lang)
         lines.append(
@@ -696,13 +810,22 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="gemini-4-neon-medium")
+    parser.add_argument("--draft-model", default=None, help="optional lower-thinking model for Round 1 drafting")
+    parser.add_argument("--repair-model", default=None, help="optional stronger model for Round 2+ micro-surgery")
+    parser.add_argument("--out-tag", default="", help="optional tag for separate results dir/files (e.g. v4_tiered)")
     parser.add_argument("--max-rounds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--langs", default="pa,cython,rust_pyo3")
     parser.add_argument("--tasks", default="all")
+    parser.add_argument("--pa-prefix", choices=("core", "llms"), default="core")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args()
+
+    draft_model = args.draft_model or args.model
+    repair_model = args.repair_model or args.model
+    model_tag = draft_model if draft_model == repair_model else f"{draft_model}->{repair_model}"
+    runs_dir = (RESULTS_DIR / f"e2e_runs_{args.out_tag}") if args.out_tag else RUNS_DIR
 
     static_json = RESULTS_DIR / "static_results.json"
     if not static_json.exists():
@@ -710,8 +833,12 @@ def main() -> int:
     static_data = json.loads(static_json.read_text(encoding="utf-8"))
     py_baselines = {item["task"]: item["runtime_ms"]["python"] for item in static_data["tasks"]}
 
-    pa_skill_text = (REPO_ROOT / "site" / "llms.txt").read_text(encoding="utf-8")
+    pa_prefix_rel = "skills/core_cheatsheet.md" if args.pa_prefix == "core" else "site/llms.txt"
+    pa_skill_text = (REPO_ROOT / pa_prefix_rel).read_text(encoding="utf-8")
     pa_skill_tok = tok_count(pa_skill_text)
+    rust_skill_path = ROOT / "skills" / "rust_pyo3_fast.md"
+    rust_skill_text = rust_skill_path.read_text(encoding="utf-8") if rust_skill_path.is_file() else ""
+    rust_skill_tok = tok_count(rust_skill_text) if rust_skill_text else 0
 
     langs = [x.strip() for x in args.langs.split(",") if x.strip()]
     all_task_dirs = sorted(p for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "verify.py").exists())
@@ -725,22 +852,25 @@ def main() -> int:
     if args.report_only:
         for lang in langs:
             for td in task_dirs:
-                p = RUNS_DIR / f"{lang}__{td.name}.json"
+                p = runs_dir / f"{lang}__{td.name}.json"
                 if p.exists():
                     runs.append(json.loads(p.read_text(encoding="utf-8")))
     else:
         jobs = [(lang, td) for td in task_dirs for lang in langs]
-        print(f"Starting Phase 2 E2E LLM Benchmark: {len(jobs)} runs (model={args.model}, max_rounds={args.max_rounds}, workers={args.workers})")
+        print(f"Starting Phase 2 E2E LLM Benchmark: {len(jobs)} runs (model={model_tag}, max_rounds={args.max_rounds}, workers={args.workers})")
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futs = {
                 pool.submit(
                     run_single,
                     lang,
                     td,
-                    args.model,
+                    draft_model,
+                    repair_model,
                     args.max_rounds,
                     py_baselines[td.name],
                     pa_skill_text,
+                    rust_skill_text,
+                    runs_dir,
                     args.force,
                 ): (lang, td.name)
                 for lang, td in jobs
@@ -754,19 +884,25 @@ def main() -> int:
                     raise
 
     runs_by_lang = {lang: [r for r in runs if r["lang"] == lang] for lang in langs}
-    summary = compute_billing_models(runs_by_lang, pa_skill_tok)
+    summary = compute_billing_models(
+        runs_by_lang, {"pa": pa_skill_tok, "rust_pyo3_skill": rust_skill_tok}
+    )
 
-    out_json = RESULTS_DIR / "e2e_results.json"
-    out_md = RESULTS_DIR / "e2e_report.md"
+    suffix = f"_{args.out_tag}" if args.out_tag else ""
+    out_json = RESULTS_DIR / f"e2e_results{suffix}.json"
+    out_md = RESULTS_DIR / f"e2e_report{suffix}.md"
     payload = {
-        "model": args.model,
+        "model": model_tag,
+        "draft_model": draft_model,
+        "repair_model": repair_model,
         "max_rounds": args.max_rounds,
+        "pa_prefix": pa_prefix_rel,
         "pa_skill_tokens": pa_skill_tok,
         "summary": summary,
         "runs": sorted(runs, key=lambda r: (r["task"], r["lang"])),
     }
     out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    md = render_e2e_report(args.model, args.max_rounds, runs, summary, pa_skill_tok)
+    md = render_e2e_report(model_tag, args.max_rounds, runs, summary, pa_skill_tok, pa_prefix_label=pa_prefix_rel)
     out_md.write_text(md + "\n", encoding="utf-8")
 
     print("\n" + "=" * 72)

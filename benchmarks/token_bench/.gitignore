@@ -5,3 +5,4 @@ Cargo.lock
 *.pyd
 *.c
 __pycache__/
+results/e2e_runs*/
