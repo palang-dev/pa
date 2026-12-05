@@ -42,6 +42,35 @@ Measured in pure-native `--mode prod` (LLVM `-O2`, 3&times; median, Linux x86-64
 
 Standalone pure-Pa binaries link **zero `libpython`** and start at **1.7 MB Peak RSS** (10.4&times; smaller than CPython's 17.7 MB).
 
+### Zero-Copy Boundary & Call Overhead
+
+> **Zero-Copy Across the Boundary. Zero Boxing Inside the Loop.**
+> Zero-copy `PyBUF_READ` pointer binding (`0 B` inbound copy) vs. per-element unboxing & dynamic dispatch overhead.
+
+Reproducible via [`python benchmarks/zero_copy_bench.py --mode prod --runs 3`](benchmarks/README.md) (Linux x86-64, Python 3.12, NumPy 2.5, 3&times; median, isolated `VmHWM` Peak RSS, differential-verified &Delta; &lt; 1e-9):
+
+| Boundary Workload / Runtime | Total Time | vs Pa | Per-Call / Mechanism | Peak RSS | Boundary Copy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **10M-Float Scan — Pa (`--shared`, `span[float]`)** | **19.52 ms** | **1.0&times;** | `PyBUF_READ` ptr + len | **95.07 MB** | **0 B** |
+| 10M-Float Scan — List Unbox + Copy (`list[float]` &rarr; `Vec<f64>`) | 108.60 ms | 5.6&times; slower | `PyFloat_AsDouble` unbox | 481.14 MB | 76.29 MB |
+| 10M-Float Scan — Seq Unbox + Copy (buffer &rarr; `malloc`) | 273.78 ms | 14.0&times; slower | `PyIter_Next` + copy | 171.35 MB | 76.29 MB |
+| 10M-Float Scan — Pure Python 3.12 (`memoryview`) | 866.98 ms | 44.4&times; slower | bytecode loop | 95.04 MB | 0 B |
+| **100k &times; 128-Float Stateful Calls — Pa (`--shared`)** | **88.87 ms** | **1.0&times;** | **888.7 ns/call** | — | **0 B** |
+| 100k &times; 128-Float Stateful Calls — Pure Python 3.12 (`list`) | 1,584.23 ms | 17.8&times; slower | 15,842.3 ns/call | — | 0 B |
+| 100k &times; 128-Float Stateful Calls — NumPy 2.5 (vectorized) | 3,487.19 ms | 39.2&times; slower | 34,871.9 ns/call | — | ~7 temp arrays/call |
+
+### Three-Stage Memory Flow Across the Boundary
+
+| Compute Stage | Dynamic Containers / Conventional FFI (`Vec<T>`) | Vectorized & External Array Bridges | **Pa (`.pa` + `.paw` / `@export`)** |
+| :--- | :--- | :--- | :--- |
+| **1. Inbound** | **Full deep copy & unboxing:** unboxes each `PyObject*` element-by-element and `malloc`s a fresh buffer | **Conditional zero-copy:** non-contiguous slices or string/object lists fall back to copying, with per-call dynamic guard & dispatch overhead | **Zero-copy physical view (`span[T]`):** contiguous buffers bind raw pointer + length via `PyBUF_READ` / `memoryview` (`0 B` copy); jagged data flattens statically to CSR (`Vec[Vec[T]]`) |
+| **2. Compute** | **Pointer chasing & object bloat:** every element carries a `PyObject*` header and reference count | **Intermediate array round-trip tax:** branch-heavy `if`/`else` filters or state machines materialize multiple temporary arrays | **In-place register & stack compute:** loop state lives in registers, bounded containers stay on the stack (`[N x T]` / `StackVec`), zero `malloc`, zero GC |
+| **3. Outbound** | **Full re-boxing:** allocates new `PyObject*` wrappers per element into a Python list | **Framework wrapper construction:** builds tensor / ndarray metadata wrappers on every return | **Single `memcpy` into an independent RAII buffer:** cleanly isolates Python GC with zero dangling-pointer risk |
+
+- **10M-element contiguous buffers straight into native loops:** `span[float]` binds the underlying buffer pointer with zero inbound copy (`0 B`), feeding data in-place directly into LLVM `-O2` register loops.
+- **Branch-heavy and stateful hot loops:** Complex `if`/`else` filters and state machines execute in a single flat stack/register loop with zero intermediate array allocations or dispatch tax.
+- **Zero-lifetime borrow contracts:** Parameters borrow read-only by default (`const T&`); in-place mutation only requires explicit `mut(xs)` at the call site (`PA_E050`) — no `'a` lifetimes, GIL tokens, or `unsafe` casts.
+
 ## Where Pa Fits in the Python Stack
 
 Different tools optimize for different layers of the Python native stack. Pa is built for **AI-authored native kernels that humans can white-box audit in seconds**, compiled ahead-of-time into lightweight, zero-dependency `.so`/`.pyd` extensions or standalone binaries.

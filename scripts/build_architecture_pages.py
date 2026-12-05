@@ -672,9 +672,14 @@ def _render_clean_markdown(doc: PageDoc, *, include_header: bool = True) -> str:
 
         # Rewrite relative HTML links to full URLs for standalone AI readability
         clean_line = re.sub(
+            r"\]\(index\.html(#[^)]+)?\)",
+            lambda m: f"]({BASE}/{m.group(1) or ''})",
+            line,
+        )
+        clean_line = re.sub(
             r"\]\(((?:diagnostics|libpa|quickstart|architecture[a-z-]*)\.(?:html|json)(?:#[^)]+)?)\)",
             lambda m: f"]({BASE}/{m.group(1)})",
-            line,
+            clean_line,
         )
         out.append(clean_line)
         i += 1
@@ -941,6 +946,7 @@ def _render_hub_page(hub: PageDoc, pages: list[PageDoc]) -> str:
         '        <nav class="doc-toc">'
         '<a href="#system-overview" class="toc-link doc-toc-h2">System architecture</a>'
         '<a href="#mental-model" class="toc-link doc-toc-h2">Mental model</a>'
+        '<a href="#memory-flow" class="toc-link doc-toc-h2">Three-stage memory flow</a>'
         '<a href="#chapters" class="toc-link doc-toc-h2">Specification chapters</a>'
         '<a href="#ai-endpoints" class="toc-link doc-toc-h2">AI &amp; Markdown endpoints</a>'
         "</nav>\n      </aside>"

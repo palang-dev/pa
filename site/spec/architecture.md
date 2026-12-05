@@ -26,3 +26,17 @@
 - **Typed crossing (`.paw`)** — Stateless Python adapters for NumPy, Pandas, PIL, or HTTP. Static `In -> Out` headers enforce zero-copy views in, RAII copies out, and static security audits (`PA_E091`).
 - **Predictable memory** — Assignment deep-copies; function calls borrow read-only by default; mutation requires explicit `mut(x)` at the call site (`PA_E050`). No aliasing (`PA_E089`), no dangling spans (`PA_E041`).
 - **AI-native repair loop** — `pac check --ai-diagnostic` emits self-contained JSON repair tickets with causal chains and deterministic patches for every `PA_E***` / `PA_W***` rule.
+
+### Three-stage memory flow across the boundary
+
+Zero-copy pointer binding at the boundary and flat register/stack execution inside the loop explain both Pa's bulk buffer throughput and its sub-microsecond call latency (see [Zero-Copy Benchmarks](https://palang.dev/#zero-copy-bench)):
+
+| Compute Stage | Dynamic Containers / Conventional FFI (`Vec<T>`) | Vectorized & External Array Bridges | **Pa (`.pa` + `.paw` / `@export`)** |
+| :--- | :--- | :--- | :--- |
+| **1. Inbound** | **Full deep copy & unboxing:** unboxes each `PyObject*` element-by-element and `malloc`s a fresh native buffer | **Conditional zero-copy:** non-contiguous slices or string/object lists fall back to copying, with per-call dynamic guard & dispatch overhead | **Zero-copy physical view (`span[T]`):** contiguous buffers bind raw pointer + length via `PyBUF_READ` / `memoryview` (`0 B` copy); jagged data flattens statically to CSR (`Vec[Vec[T]]`) |
+| **2. Compute** | **Pointer chasing & object bloat:** every element carries a `PyObject*` header and reference count | **Intermediate array round-trip tax:** branch-heavy `if`/`else` filters or state machines materialize multiple temporary arrays | **In-place register & stack compute:** loop state lives in registers, bounded containers stay on the stack (`[N x T]` / `StackVec`), zero `malloc`, zero GC |
+| **3. Outbound** | **Full re-boxing:** allocates new `PyObject*` wrappers per element into a Python list | **Framework wrapper construction:** builds tensor / ndarray metadata wrappers on every return | **Single `memcpy` into an independent RAII buffer:** cleanly isolates Python GC with zero dangling-pointer risk |
+
+- **10M-element contiguous buffers straight into native loops:** `span[float]` binds the underlying buffer pointer with zero inbound copy (`0 B`), feeding data in-place directly into LLVM `-O2` register loops.
+- **Branch-heavy and stateful hot loops:** Complex `if`/`else` filters and state machines execute in a single flat stack/register loop with zero intermediate array allocations or dispatch tax.
+- **Zero-lifetime borrow contracts:** Parameters borrow read-only by default (`const T&`); in-place mutation only requires explicit `mut(xs)` at the call site (`PA_E050`) — no `'a` lifetimes, GIL tokens, or `unsafe` casts.
