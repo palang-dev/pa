@@ -1,0 +1,7 @@
+.build/
+target/
+Cargo.lock
+*.so
+*.pyd
+*.c
+__pycache__/

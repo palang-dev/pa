@@ -1,0 +1,159 @@
+MASK32 = 4294967295
+TWO32 = 4294967296.0
+CRC32_POLY = 3988292384
+
+
+def rotr32(x, n) -> int:
+    return ((x >> n) | ((x << (32 - n)) & MASK32)) & MASK32
+
+
+def build_crc32_table():
+    table = [0] * 256
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            if (c & 1) != 0:
+                c = CRC32_POLY ^ (c >> 1)
+            else:
+                c = c >> 1
+        table[i] = c
+    return table
+
+
+def crc32_u8(data) -> int:
+    table = build_crc32_table()
+    crc = MASK32
+    for i in range(len(data)):
+        b = int(data[i])
+        crc = table[(crc ^ b) & 255] ^ (crc >> 8)
+    return crc ^ MASK32
+
+
+def is_prime(n) -> bool:
+    if n < 2:
+        return False
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return False
+        d += 1
+    return True
+
+
+def cbrt_frac32(n) -> int:
+    fn = float(n)
+    r = exp(log(fn) / 3.0)
+    r = (2.0 * r + fn / (r * r)) / 3.0
+    r = (2.0 * r + fn / (r * r)) / 3.0
+    return int((r - floor(r)) * TWO32) & MASK32
+
+
+def build_sha256_k():
+    k = [0] * 64
+    found = 0
+    cand = 2
+    while found < 64:
+        if is_prime(cand):
+            k[found] = cbrt_frac32(cand)
+            found += 1
+        cand += 1
+    return k
+
+
+def build_sha256_iv():
+    iv = [0] * 8
+    found = 0
+    cand = 2
+    while found < 8:
+        if is_prime(cand):
+            r = sqrt(float(cand))
+            iv[found] = int((r - floor(r)) * TWO32) & MASK32
+            found += 1
+        cand += 1
+    return iv
+
+
+def sha256_pad(data) -> list[u8]:
+    n = len(data)
+    rem = (n + 9) % 64
+    pad_zeros = 0 if rem == 0 else (64 - rem)
+    total = n + 1 + pad_zeros + 8
+    out = [u8(0)] * total
+    for i in range(n):
+        out[i] = data[i]
+    out[n] = u8(128)
+    bit_len = n * 8
+    for i in range(8):
+        shift = (7 - i) * 8
+        out[total - 8 + i] = u8((bit_len >> shift) & 255)
+    return out
+
+
+def sha256_schedule(block, off):
+    w = [0] * 64
+    for i in range(16):
+        j = off + i * 4
+        b0 = int(block[j])
+        b1 = int(block[j + 1])
+        b2 = int(block[j + 2])
+        b3 = int(block[j + 3])
+        w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    for i in range(16, 64):
+        x = w[i - 15]
+        s0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3)
+        y = w[i - 2]
+        s1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >> 10)
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & MASK32
+    return w
+
+
+def sha256_compress(state, block, off, k) -> void:
+    w = sha256_schedule(block, off)
+    a = state[0]
+    b = state[1]
+    c = state[2]
+    d = state[3]
+    e = state[4]
+    f = state[5]
+    g = state[6]
+    h = state[7]
+    for i in range(64):
+        s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+        ch = (e & f) ^ ((~e & MASK32) & g)
+        t1 = (h + s1 + ch + k[i] + w[i]) & MASK32
+        s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+        maj = (a & b) ^ (a & c) ^ (b & c)
+        t2 = (s0 + maj) & MASK32
+        h = g
+        g = f
+        f = e
+        e = (d + t1) & MASK32
+        d = c
+        c = b
+        b = a
+        a = (t1 + t2) & MASK32
+    state[0] = (state[0] + a) & MASK32
+    state[1] = (state[1] + b) & MASK32
+    state[2] = (state[2] + c) & MASK32
+    state[3] = (state[3] + d) & MASK32
+    state[4] = (state[4] + e) & MASK32
+    state[5] = (state[5] + f) & MASK32
+    state[6] = (state[6] + g) & MASK32
+    state[7] = (state[7] + h) & MASK32
+
+
+@export
+def hash_payload(data: span[u8], out_sha256: span[int]) -> int:
+    if len(out_sha256) != 8:
+        return -1
+    crc = crc32_u8(data)
+    k = build_sha256_k()
+    padded = sha256_pad(data)
+    state = build_sha256_iv()
+    off = 0
+    while off < len(padded):
+        sha256_compress(state=mut(state), block=padded, off=off, k=k)
+        off += 64
+    for i in range(8):
+        out_sha256[i] = state[i]
+    return crc

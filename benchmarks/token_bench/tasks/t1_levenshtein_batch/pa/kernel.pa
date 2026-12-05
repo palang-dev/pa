@@ -1,0 +1,60 @@
+def lev_rolling(a, b, prev, curr) -> int:
+    la = len(a)
+    lb = len(b)
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+    for j in range(lb + 1):
+        prev[j] = j
+    for i in range(1, la + 1):
+        curr[0] = i
+        ca = a[i - 1]
+        for j in range(1, lb + 1):
+            cost = 0 if ca == b[j - 1] else 1
+            curr[j] = min(prev[j] + 1, min(curr[j - 1] + 1, prev[j - 1] + cost))
+        for j in range(lb + 1):
+            prev[j] = curr[j]
+    return prev[lb]
+
+
+def validate_max_len(offsets, clen) -> int:
+    n = len(offsets) - 1
+    best = 0
+    for i in range(n):
+        start = offsets[i]
+        end = offsets[i + 1]
+        if start < 0 or end < start or end > clen:
+            return -1
+        ln = end - start
+        if ln > best:
+            best = ln
+    return best
+
+
+@export
+def levenshtein_batch(
+    query: span[u8],
+    corpus: span[u8],
+    offsets: span[int],
+    max_dist: int,
+    out_dists: span[int],
+) -> int:
+    n = len(out_dists)
+    if len(offsets) != n + 1:
+        return -1
+    max_b = validate_max_len(offsets, len(corpus))
+    if max_b < 0:
+        return -1
+    prev = [0] * (max_b + 1)
+    curr = [0] * (max_b + 1)
+    matches = 0
+    for i in range(n):
+        start = offsets[i]
+        end = offsets[i + 1]
+        cand = span(corpus, start, end - start)
+        d = lev_rolling(a=query, b=cand, prev=mut(prev), curr=mut(curr))
+        out_dists[i] = d
+        if d <= max_dist:
+            matches += 1
+    return matches

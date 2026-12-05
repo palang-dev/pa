@@ -1,0 +1,68 @@
+def pop_expired(dq, head, tail, drop) -> int:
+    if head < tail and dq[head] <= drop:
+        return head + 1
+    return head
+
+
+def push_min(data, dq, head, tail, idx) -> int:
+    v = data[idx]
+    t = tail
+    while head < t and data[dq[t - 1]] >= v:
+        t -= 1
+    dq[t] = idx
+    return t + 1
+
+
+def push_max(data, dq, head, tail, idx) -> int:
+    v = data[idx]
+    t = tail
+    while head < t and data[dq[t - 1]] <= v:
+        t -= 1
+    dq[t] = idx
+    return t + 1
+
+
+def validate_shapes(n, window, lmin, lmax, lmean) -> int:
+    if window < 1 or n < window:
+        return -1
+    out_len = n - window + 1
+    if lmin != out_len or lmax != out_len or lmean != out_len:
+        return -1
+    return out_len
+
+
+@export
+def rolling_stats(
+    data: span[float],
+    window: int,
+    out_min: span[float],
+    out_max: span[float],
+    out_mean: span[float],
+) -> int:
+    n = len(data)
+    out_len = validate_shapes(n=n, window=window, lmin=len(out_min), lmax=len(out_max), lmean=len(out_mean))
+    if out_len < 0:
+        return -1
+    min_dq = [0] * n
+    max_dq = [0] * n
+    min_h = 0
+    min_t = 0
+    max_h = 0
+    max_t = 0
+    wsum = 0.0
+    inv_w = 1.0 / float(window)
+    for i in range(n):
+        wsum = wsum + data[i]
+        if i >= window:
+            drop = i - window
+            wsum = wsum - data[drop]
+            min_h = pop_expired(dq=min_dq, head=min_h, tail=min_t, drop=drop)
+            max_h = pop_expired(dq=max_dq, head=max_h, tail=max_t, drop=drop)
+        min_t = push_min(data=data, dq=mut(min_dq), head=min_h, tail=min_t, idx=i)
+        max_t = push_max(data=data, dq=mut(max_dq), head=max_h, tail=max_t, idx=i)
+        if i >= window - 1:
+            k = i - window + 1
+            out_min[k] = data[min_dq[min_h]]
+            out_max[k] = data[max_dq[max_h]]
+            out_mean[k] = wsum * inv_w
+    return out_len
