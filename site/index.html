@@ -916,6 +916,137 @@
             <span>See <a href="architecture-paw.html#paw" class="text-ink-secondary underline hover:text-ink-primary">Architecture §07</a> for <code class="text-ink-secondary">.paw</code> bridge RSS footprint.</span>
           </div>
         </div>
+
+        <!-- Compact Sub-Table: Zero-Copy Boundary & Call Overhead -->
+        <div id="zero-copy-bench" class="mt-10">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+                Zero-Copy Boundary &amp; Call Overhead
+              </p>
+              <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
+                Zero-Copy Across the Boundary. Zero Boxing Inside the Loop.
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                Zero-copy <code class="font-mono text-ink-primary">PyBUF_READ</code> pointer binding (<span class="font-mono text-ink-primary">0 B</span> inbound copy) vs. per-element unboxing &amp; dynamic dispatch overhead.
+              </p>
+            </div>
+            <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
+              --shared --mode prod · 3&times; median
+            </span>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+                    <th class="px-5 py-3 font-medium">Boundary Workload / Runtime</th>
+                    <th class="px-4 py-3 font-medium text-right">Total Time</th>
+                    <th class="px-4 py-3 font-medium text-right">vs Pa</th>
+                    <th class="px-4 py-3 font-medium text-right">Per-Call / Mechanism</th>
+                    <th class="px-4 py-3 font-medium text-right">Peak RSS</th>
+                    <th class="px-5 py-3 font-medium text-right">Boundary Copy</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/[0.08] font-mono tabular-nums">
+                  <tr class="bg-canvas/50">
+                    <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
+                      10M-Float Cross-Boundary Zero-Copy Scan &middot; 80,000,000 B (76.29 MiB) contiguous float64 buffer
+                    </td>
+                  </tr>
+                  <tr class="bg-accent/[0.02]">
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pa (<code class="font-mono text-xs text-accent">--shared</code>, <code class="font-mono text-xs text-ink-primary">span[float]</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">CPython Buffer Protocol / PyBUF_READ view &rarr; LLVM -O2</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">19.52 ms</td>
+                    <td class="px-4 py-3 text-right text-accent font-semibold">1.0&times;</td>
+                    <td class="px-4 py-3 text-right text-[#5EEAD4]">raw ptr + len</td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">95.07 MB</td>
+                    <td class="px-5 py-3 text-right text-[#5EEAD4] font-semibold">0 B</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">List Unbox + Copy (<code class="font-mono text-xs">list[float]</code> &rarr; <code class="font-mono text-xs">Vec&lt;f64&gt;</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">C -O2 PyFloat_AsDouble unbox into malloc(76.29 MB)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">108.60 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">5.6&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">per-elem unbox</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">481.14 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">76.29 MB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Seq Unbox + Copy (buffer &rarr; <code class="font-mono text-xs">malloc</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Same 76.29 MiB buffer via PyIter_Next + malloc copy (+76.28 MB RSS)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">273.78 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">14.0&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">iter + unbox</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">171.35 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">76.29 MB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pure Python 3.12</div>
+                      <div class="text-[11px] text-ink-muted font-mono">for x in memoryview (same 76.29 MiB buffer)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">866.98 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">44.4&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">bytecode loop</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">95.04 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-muted">0 B</td>
+                  </tr>
+                  <tr class="bg-canvas/50">
+                    <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
+                      100k &times; 128-Float High-Frequency Stateful Calls &middot; branching if/elif/else filter + running drawdown
+                    </td>
+                  </tr>
+                  <tr class="bg-accent/[0.02]">
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pa (<code class="font-mono text-xs text-accent">--shared</code>, <code class="font-mono text-xs text-ink-primary">span[float]</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Single fused register loop over NumPy ndarray (0 temp arrays)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">88.87 ms</td>
+                    <td class="px-4 py-3 text-right text-accent font-semibold">1.0&times;</td>
+                    <td class="px-4 py-3 text-right text-accent font-semibold">888.7 ns/call</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">&mdash;</td>
+                    <td class="px-5 py-3 text-right text-[#5EEAD4] font-semibold">0 B</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pure Python 3.12</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Direct loop over 128-float Python list</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">1,584.23 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">17.8&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">15,842.3 ns/call</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">&mdash;</td>
+                    <td class="px-5 py-3 text-right text-ink-muted">0 B</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">NumPy 2.5 (vectorized)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">np.where + np.cumsum + np.maximum.accumulate (~7 temp arrays/call)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">3,487.19 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">39.2&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">34,871.9 ns/call</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">&mdash;</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">temp arrays</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+              <span>Reproduce: <code class="text-ink-secondary">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; Isolated <code class="text-ink-secondary">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9.</span>
+              <span>How it works: <a href="architecture.html#memory-flow" class="text-ink-secondary underline hover:text-ink-primary">Three-stage memory flow &rarr;</a></span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>
