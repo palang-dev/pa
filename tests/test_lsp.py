@@ -150,7 +150,8 @@ def test_completion_scopes_and_members(tmp_path):
 
     general = da.completions(16, 10)               # `    x = st|`
     kinds = {label: kind for label, kind, _ in general}
-    assert kinds["def"] == "keyword" and kinds["float64"] == "type" and kinds["zeroize"] == "intrinsic"
+    assert kinds["def"] == "keyword" and kinds["float64"] == "type"
+    assert kinds["zeroize"] == "intrinsic" and kinds["ct_eq"] == "intrinsic" and kinds["parallel"] == "intrinsic"
     assert kinds["sqrt"] == "builtin" and kinds["range"] == "builtin"
     assert kinds["helper"] == "function" and kinds["Sample"] == "struct" and kinds["LIMIT"] == "constant"
     assert kinds["count"] == "variable" and kinds["s"] == "variable"      # locals of enclosing function
@@ -177,7 +178,7 @@ def test_completion_import_and_decorator_contexts(tmp_path):
 
     assert _labels(da.completions(0, 7)) == {"stats", "np_ops"}          # `import |` -> project modules
     assert _labels(da.completions(1, 18)) == {"mean", "median"}          # `from stats import |`
-    assert _labels(da.completions(2, 1)) == {"export", "struct"}         # `@|`
+    assert _labels(da.completions(2, 1)) == {"export", "struct", "parallel", "allow_nan"}         # `@|`
 
 
 def test_completion_recovers_mid_edit_with_half_typed_member(tmp_path):
@@ -302,3 +303,74 @@ def test_hover_demo_example_is_tiny_clean_and_shows_a_memory_card():
     card = da.hover(hit, lines[hit].index("prices"))
     assert "list[float, 16] (list[f64, 16], 128B, stack)" in card
     assert "[16 x double]" in card and "Zero-Heap" in card and "complexity" in card
+
+
+def test_cross_file_definition_and_completion_via_include_dirs_and_pa_path(tmp_path, monkeypatch):
+    inc_dir = tmp_path / "inc"
+    inc_dir.mkdir()
+    ext_mod = inc_dir / "ext_math.pa"
+    ext_mod.write_text("def triple(x):\n    return x * 3\n")
+
+    env_dir = tmp_path / "env_libs"
+    env_dir.mkdir()
+    pkg_dir = env_dir / "my_pkg"
+    pkg_dir.mkdir()
+    pkg_init = pkg_dir / "__init__.pa"
+    pkg_init.write_text("def answer():\n    return 42\n")
+    monkeypatch.setenv("PA_PATH", str(env_dir))
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    main = app_dir / "main.pa"
+    src = (
+        "import ext_math\n"          # 0
+        "import my_pkg\n"            # 1
+        "\n"                         # 2
+        "def main():\n"              # 3
+        "    a = ext_math.triple(2)\n"  # 4
+        "    b = my_pkg.answer()\n"     # 5
+        "    return a + b\n"         # 6
+    )
+    main.write_text(src)
+    da = DocAnalysis(src, str(main), include_dirs=[str(inc_dir)])
+    assert da.diags == []
+    assert da.definition(4, 19) == (str(ext_mod), 0, 4, 0, 10)
+    assert da.definition(5, 17) == (str(pkg_init), 0, 4, 0, 10)
+
+    # Module completion lists both include_dirs and PA_PATH packages
+    da_imp = DocAnalysis("import \n", str(main), include_dirs=[str(inc_dir)])
+    assert {"ext_math", "my_pkg"} <= _labels(da_imp.completions(0, 7))
+    # Member completion works on modules resolved from include_dirs / PA_PATH
+    da_mem = DocAnalysis("import ext_math\ndef main():\n    return ext_math.\n", str(main), include_dirs=[str(inc_dir)])
+    assert _labels(da_mem.completions(2, 20)) == {"triple"}
+
+
+def test_relative_import_definition_and_completion(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.pa").write_text("ROOT_K = 7\n")
+    helper = pkg / "helper.pa"
+    helper.write_text("def bump(n):\n    return n + 1\n")
+    main = pkg / "entry.pa"
+    src = (
+        "from . import helper\n"      # 0
+        "from .helper import bump\n"  # 1
+        "\n"                          # 2
+        "def main():\n"               # 3
+        "    a = helper.bump(1)\n"    # 4
+        "    b = bump(a)\n"           # 5
+        "    return b\n"              # 6
+    )
+    main.write_text(src)
+    da = DocAnalysis(src, str(main))
+    assert da.diags == []
+    assert da.definition(0, 16) == (str(helper), 0, 0, 0, 0)
+    assert da.definition(1, 8) == (str(helper), 0, 0, 0, 0)
+    assert da.definition(1, 22) == (str(helper), 0, 4, 0, 8)
+    assert da.definition(4, 17) == (str(helper), 0, 4, 0, 8)
+    assert da.definition(5, 10) == (str(helper), 0, 4, 0, 8)
+
+    da_rel = DocAnalysis("from . import \nfrom .helper import \n", str(main))
+    assert "helper" in _labels(da_rel.completions(0, 14))
+    assert "ROOT_K" in _labels(da_rel.completions(0, 14))
+    assert _labels(da_rel.completions(1, 20)) == {"bump"}

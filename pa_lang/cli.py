@@ -96,7 +96,7 @@ def cmd_bundle(args) -> int:
 
 def cmd_lsp(args) -> int:
     from .lsp_server import main as lsp_main
-    lsp_main()
+    lsp_main(include_dirs=args.include or None)
     return 0
 
 
@@ -166,6 +166,7 @@ def main(argv=None) -> int:
     bu.add_argument("--with-stdlib", action="store_true", help="also ship a trimmed stdlib as <dest>/python-home")
     bu.set_defaults(fn=cmd_bundle)
     l = sub.add_parser("lsp", help="start the language server (stdio)")
+    l.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     l.set_defaults(fn=cmd_lsp)
     sk = sub.add_parser("skill", help="print or install Pa's AI agent SKILL.md files")
     sk.add_argument("name", nargs="?", default="all",

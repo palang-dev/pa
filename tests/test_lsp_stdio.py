@@ -20,8 +20,8 @@ def main():
 
 
 class Client:
-    def __init__(self):
-        self.p = subprocess.Popen([sys.executable, "-m", "pa_lang.cli", "lsp"], stdin=subprocess.PIPE,
+    def __init__(self, extra_args=()):
+        self.p = subprocess.Popen([sys.executable, "-m", "pa_lang.cli", "lsp", *extra_args], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.q = queue.Queue()
         self.next_id = 0
@@ -227,3 +227,46 @@ def test_server_exits_when_sources_change_and_can_be_disabled(tmp_path):
     finally:
         p.kill()
         q.kill()
+
+
+def test_include_paths_via_initialization_options_and_cli_flag(tmp_path):
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    ext = libs / "ext_math.pa"
+    ext.write_text("def triple(x):\n    return x * 3\n")
+    app = tmp_path / "app"
+    app.mkdir()
+    main = app / "main.pa"
+    src = "import ext_math\n\ndef main():\n    return ext_math.triple(4)\n"
+    main.write_text(src)
+    uri = main.as_uri()
+
+    # 1. Via initializationOptions.includePaths (relative to rootUri)
+    c = Client()
+    try:
+        c.request("initialize", {"processId": None, "rootUri": tmp_path.as_uri(), "capabilities": {},
+                                 "initializationOptions": {"includePaths": ["libs"]}})
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "pa", "version": 1, "text": src}})
+        diag = c.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics")
+        assert diag["params"]["diagnostics"] == []
+        defn = c.request("textDocument/definition", {"textDocument": {"uri": uri},
+                                                     "position": {"line": 3, "character": 22}})["result"]
+        assert defn["uri"] == ext.as_uri() and defn["range"]["start"] == {"line": 0, "character": 4}
+        c.request("shutdown", None)
+        c.notify("exit", None)
+    finally:
+        c.p.kill()
+
+    # 2. Via CLI `-I` flag on `pac lsp`
+    c2 = Client(extra_args=["-I", str(libs)])
+    try:
+        c2.request("initialize", {"processId": None, "rootUri": app.as_uri(), "capabilities": {}})
+        c2.notify("initialized", {})
+        c2.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "pa", "version": 1, "text": src}})
+        diag = c2.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics")
+        assert diag["params"]["diagnostics"] == []
+        c2.request("shutdown", None)
+        c2.notify("exit", None)
+    finally:
+        c2.p.kill()

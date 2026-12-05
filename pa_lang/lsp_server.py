@@ -15,7 +15,7 @@ from urllib.request import url2pathname
 
 from .diagnostics import DiagnosticSink
 from .infer import FuncInfo, ModuleInfo, analyze
-from .modules import find_pa, link_modules
+from .modules import extra_pa_search_dirs, find_pa, link_modules
 from .paw import find_paw
 from .types import (BUILTINS_OK, INTRINSICS, MATH_BINARY, MATH_UNARY, SCALARS, FixedList, Scalar, StackVec,
                     StructT, Vec, display, resolve, simple_display)
@@ -203,14 +203,19 @@ def _is_in_comment(line: str, col: int) -> bool:
 class DocAnalysis:
     """Everything the LSP needs for one document version (pure Python, unit-testable)."""
 
-    def __init__(self, source: str, path: str, detail: str = "simple"):
+    def __init__(self, source: str, path: str, detail: str = "simple", include_dirs: Optional[list[str]] = None):
         self.source, self.path = source, path
         self.detail = "detailed" if detail == "detailed" else "simple"
         self.lines = source.splitlines()
-        self.diags = check_source(source, path)
+        self.search_dirs = default_search_dirs(path)
+        for d in include_dirs or ():
+            if d:
+                ad = os.path.abspath(os.path.expanduser(d))
+                if ad not in self.search_dirs:
+                    self.search_dirs.append(ad)
+        self.diags = check_source(source, path, search_dirs=self.search_dirs)
         self.info: Optional[ModuleInfo] = None
         self.tree = None
-        self.search_dirs = default_search_dirs(path)
         try:
             self.tree = ast.parse(source, path)
         except SyntaxError:
@@ -465,17 +470,31 @@ class DocAnalysis:
                 bad = nxt
         return None
 
-    def _module_names(self) -> list[str]:
+    def _module_names(self, base_dir: Optional[str] = None) -> list[str]:
         names: set[str] = set()
-        for d in self.search_dirs:
+        if base_dir is not None:
+            dirs = [base_dir]
+        else:
+            dirs = list(self.search_dirs)
+            for d in extra_pa_search_dirs():
+                if d not in dirs:
+                    dirs.append(d)
+        self_dir = os.path.dirname(os.path.abspath(self.path)) if self.path and not self.path.startswith("<") else None
+        self_stem = os.path.splitext(os.path.basename(self.path))[0]
+        for d in dirs:
             try:
-                for entry in os.listdir(d):
-                    stem, ext = os.path.splitext(entry)
-                    if ext in (".pa", ".paw") and stem.isidentifier():
-                        names.add(stem)
+                entries = os.listdir(d)
             except OSError:
                 continue
-        names.discard(os.path.splitext(os.path.basename(self.path))[0])
+            for entry in entries:
+                full = os.path.join(d, entry)
+                stem, ext = os.path.splitext(entry)
+                if ext in (".pa", ".paw") and stem.isidentifier():
+                    if stem == self_stem and self_dir and os.path.abspath(d) == self_dir:
+                        continue
+                    names.add(stem)
+                elif entry.isidentifier() and os.path.isfile(os.path.join(full, "__init__.pa")):
+                    names.add(entry)
         return sorted(names)
 
     @staticmethod
@@ -547,16 +566,42 @@ class DocAnalysis:
             return []
         line1 = line0 + 1
 
-        m = re.match(r"\s*from\s+([A-Za-z_][\w.]*)\s+import\s+(?:[\w\s,]*,\s*)?[\w]*$", before)
-        if m:
-            target = _resolve_module_path(m.group(1), self.search_dirs)
-            t_tree, _ = _parse_and_index_file(target) if target else (None, {})
-            return self._defs_items(t_tree, skip_private=True) if t_tree else []
+        m = re.match(r"\s*from\s+(\.*)([A-Za-z_][\w.]*)?\s+import\s+(?:[\w\s,]*,\s*)?[\w]*$", before)
+        if m and (m.group(1) or m.group(2)):
+            level = len(m.group(1))
+            mod_name = m.group(2) or ""
+            items: list[tuple[str, str, str]] = []
+            target = _resolve_module_path(mod_name, self.search_dirs, level=level)
+            if target:
+                t_tree, _ = _parse_and_index_file(target)
+                if t_tree:
+                    items.extend(self._defs_items(t_tree, skip_private=True))
+            if level > 0 and not mod_name and self.search_dirs:
+                base = os.path.abspath(self.search_dirs[0])
+                for _ in range(level - 1):
+                    base = os.path.dirname(base)
+                existing = {lbl for lbl, _, _ in items}
+                for nm in self._module_names(base_dir=base):
+                    if nm not in existing:
+                        items.append((nm, "module", ""))
+            return items
+        m_rel = re.match(r"\s*from\s+(\.+)[\w.]*$", before)
+        if m_rel and self.search_dirs:
+            level = len(m_rel.group(1))
+            base = os.path.abspath(self.search_dirs[0])
+            for _ in range(level - 1):
+                base = os.path.dirname(base)
+            return [(n, "module", "") for n in self._module_names(base_dir=base)]
         if re.match(r"\s*(?:from|import)\s+[\w.]*$", before) or re.match(r"\s*import\s+[\w\s,]*,\s*\w*$", before):
             return [(n, "module", "") for n in self._module_names()]
 
         if re.match(r"\s*@\w*$", before):
-            return [("export", "decorator", "export to C-ABI / Python"), ("struct", "decorator", "flat struct")]
+            return [
+                ("export", "decorator", "export to C-ABI / Python"),
+                ("struct", "decorator", "flat struct"),
+                ("parallel", "decorator", "data-parallel loop / function across pthread pool"),
+                ("allow_nan", "decorator", "allow NaN/Inf across .paw boundary"),
+            ]
 
         attr = re.search(r"([A-Za-z_]\w*)\.\w*$", before)
         if attr:
@@ -596,7 +641,7 @@ class DocAnalysis:
     def semantic_tokens(self) -> list[tuple[int, int, int, int, int]]:
         """Absolute tokens as (line0, utf16_col, utf16_len, type_index, modifier_bits), sorted and de-duplicated.
 
-        Intrinsics (`span`, `mut`, ...) are intentionally left to the TextMate grammar, which paints them orange.
+        Intrinsics (`span`, `mut`, `parallel`, `zeroize`, `ct_eq`, ...) are intentionally left to the TextMate grammar.
         """
         if not self.tree:
             return []
@@ -749,26 +794,58 @@ class DocAnalysis:
 
 
 # ---------------------------------------------------------------------------
-def build_server():
+def build_server(include_dirs: Optional[list[str]] = None):
     from lsprotocol import types
     from pygls.lsp.server import LanguageServer
+    from . import __version__
 
-    server = LanguageServer("pac-lsp", "0.1.0")
+    server = LanguageServer("pac-lsp", __version__)
     cache: dict = {}
-    options = {"detail": "simple"}
+    cli_includes = [os.path.abspath(os.path.expanduser(d)) for d in (include_dirs or ()) if d]
+    options: dict = {"detail": "simple", "include_dirs": list(cli_includes)}
+
+    def _resolve_include_paths(raw_paths, root_dir: Optional[str]) -> list[str]:
+        out: list[str] = list(cli_includes)
+        for item in raw_paths or ():
+            if not isinstance(item, str):
+                continue
+            p = item.strip()
+            if not p:
+                continue
+            if root_dir and "${workspaceFolder}" in p:
+                p = p.replace("${workspaceFolder}", root_dir)
+            p = os.path.expanduser(p)
+            if root_dir and not os.path.isabs(p):
+                p = os.path.join(root_dir, p)
+            ap = os.path.abspath(p)
+            if ap not in out:
+                out.append(ap)
+        return out
 
     @server.feature(types.INITIALIZE)
     def on_initialize(params):
         opts = params.initialization_options or {}
-        if isinstance(opts, dict) and opts.get("hintDetail") in ("off", "simple", "detailed"):
-            options["detail"] = opts["hintDetail"]
+        root_dir: Optional[str] = None
+        if getattr(params, "root_uri", None):
+            root_dir = uri_to_path(params.root_uri)
+        elif getattr(params, "root_path", None):
+            root_dir = params.root_path
+        elif getattr(params, "workspace_folders", None):
+            first = params.workspace_folders[0]
+            if getattr(first, "uri", None):
+                root_dir = uri_to_path(first.uri)
+        if isinstance(opts, dict):
+            if opts.get("hintDetail") in ("off", "simple", "detailed"):
+                options["detail"] = opts["hintDetail"]
+            if isinstance(opts.get("includePaths"), list):
+                options["include_dirs"] = _resolve_include_paths(opts["includePaths"], root_dir)
 
     def analysis(uri: str) -> DocAnalysis:
         doc = server.workspace.get_text_document(uri)
         key = (uri, doc.version)
         if key not in cache:
             cache.clear()
-            cache[key] = DocAnalysis(doc.source, uri_to_path(uri), options["detail"])
+            cache[key] = DocAnalysis(doc.source, uri_to_path(uri), options["detail"], include_dirs=options["include_dirs"])
         return cache[key]
 
     def publish(uri: str) -> None:
@@ -898,7 +975,7 @@ def _exit_for_restart() -> None:
     os._exit(0)
 
 
-def main() -> None:
+def main(include_dirs: Optional[list[str]] = None) -> None:
     """Start the server. Auto-exits when pa_lang sources change (VS Code's client restarts it).
 
     Disable with PA_LSP_AUTORELOAD=0; PA_LSP_WATCH_DIR overrides the watched directory (tests).
@@ -906,7 +983,7 @@ def main() -> None:
     if os.environ.get("PA_LSP_AUTORELOAD", "1") != "0":
         watcher = SourceWatcher(os.environ.get("PA_LSP_WATCH_DIR"))
         threading.Thread(target=watcher.run, args=(_exit_for_restart,), daemon=True).start()
-    build_server().start_io()
+    build_server(include_dirs=include_dirs).start_io()
 
 
 if __name__ == "__main__":
