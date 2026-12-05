@@ -325,9 +325,13 @@
                   <span>Copy</span>
                 </button>
               </div>
-              <div class="px-3.5 py-2 border-t hairline bg-canvas/60 flex items-center justify-between font-mono text-[11px] text-ink-muted">
+              <div class="px-3.5 py-2 border-t hairline bg-canvas/60 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
                 <span>Provides <span class="text-ink-secondary">pac run</span> · build --shared · LSP · doctor</span>
                 <span class="tabular-nums">CPython 3.10–3.14</span>
+              </div>
+              <div class="px-3.5 py-2 border-t hairline bg-canvas flex items-center gap-2 font-mono text-[11px] text-ink-secondary tabular-nums">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#5EEAD4] shrink-0"></span>
+                <span><span class="text-ink-primary">~25 MB</span> wheel <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">Sub-second</span> compile <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">Zero-dependency</span> .so</span>
               </div>
             </div>
 
@@ -1044,6 +1048,144 @@
             <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
               <span>Reproduce: <code class="text-ink-secondary">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; Isolated <code class="text-ink-secondary">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9.</span>
               <span>How it works: <a href="architecture.html#memory-flow" class="text-ink-secondary underline hover:text-ink-primary">Three-stage memory flow &rarr;</a></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Sub-Table: Toolchain & Deployment Footprint -->
+        <div id="toolchain-footprint" class="mt-10">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+                Toolchain &amp; Deployment Footprint
+              </p>
+              <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
+                Tiny wheel. Sub-second AOT. Zero-dependency artifacts.
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                Self-contained native compilation without multi-gigabyte toolchains, slow build graphs, or runtime JIT cold starts.
+              </p>
+            </div>
+            <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
+              ~25 MB wheel &middot; AOT LLVM -O2
+            </span>
+          </div>
+
+          <!-- 4-Column Compact Footprint KPI Strip -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div class="bg-surface border hairline rounded-md p-4">
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">Install Wheel</div>
+              <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-accent">~25 MB</div>
+              <div class="mt-1 text-xs text-ink-secondary">Bundled trimmed LLVM, CLI &amp; LSP</div>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4">
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">Compile Latency</div>
+              <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#5EEAD4]">Sub-second</div>
+              <div class="mt-1 text-xs text-ink-secondary">Incremental AOT to <code class="font-mono text-ink-primary">.so</code> / binary</div>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4">
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">Shipped Artifact</div>
+              <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#5EEAD4]">~50 KB</div>
+              <div class="mt-1 text-xs text-ink-secondary">Self-contained zero-dep <code class="font-mono text-ink-primary">.so</code></div>
+            </div>
+            <div class="bg-surface border hairline rounded-md p-4">
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">Standalone RAM</div>
+              <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-accent">~1.7 MB</div>
+              <div class="mt-1 text-xs text-ink-secondary">Peak RSS, 0 <code class="font-mono text-ink-primary">libpython</code>, 0 GC</div>
+            </div>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+                    <th class="px-5 py-3 font-medium">Dimension</th>
+                    <th class="px-4 py-3 font-medium text-accent">Pa (<code class="font-mono text-[11px]">pac</code>)</th>
+                    <th class="px-4 py-3 font-medium">Heavy Compiled Toolchains</th>
+                    <th class="px-5 py-3 font-medium">Runtime JIT Frameworks</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/[0.08]">
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Install Footprint</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Dev &amp; CI download size</div>
+                    </td>
+                    <td class="px-4 py-3.5 bg-accent/[0.02]">
+                      <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">~25 MB wheel</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">Self-contained trimmed LLVM + CLI + LSP via <code class="font-mono text-ink-primary">pip</code></div>
+                    </td>
+                    <td class="px-4 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">500 MB &ndash; 2+ GB</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Separate toolchain manager, full SDK &amp; package cache</div>
+                    </td>
+                    <td class="px-5 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">200 MB &ndash; 1+ GB</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Full JIT compiler &amp; LLVM runtime libraries</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Single-Module Build / Cold Start</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Edit &rarr; native execution loop</div>
+                    </td>
+                    <td class="px-4 py-3.5 bg-accent/[0.02]">
+                      <div class="font-mono font-semibold text-accent tabular-nums">Sub-second AOT</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">Milliseconds to &lt;1 s incremental <code class="font-mono text-ink-primary">.so</code>; zero runtime warmup</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">Several s &ndash; 30+ s</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Dependency graph resolution, macros &amp; LTO link passes</div>
+                    </td>
+                    <td class="px-5 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">Seconds of JIT cold start</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">First-call compilation tax on every cold worker / container</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Production Artifact</div>
+                      <div class="text-[11px] text-ink-muted font-mono">What actually ships to prod</div>
+                    </td>
+                    <td class="px-4 py-3.5 bg-accent/[0.02]">
+                      <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">Tens of KB (~50 KB <code class="font-mono">.so</code>)</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">Self-contained C-ABI extension; zero compiler in prod</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">Hundreds of KB &ndash; MBs</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Binding glue &amp; runtime overhead unless aggressively stripped</div>
+                    </td>
+                    <td class="px-5 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">Full JIT runtime in prod</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Production container must retain compiler &amp; backend packages</div>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Standalone Runtime RAM</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Baseline Peak RSS</div>
+                    </td>
+                    <td class="px-4 py-3.5 bg-accent/[0.02]">
+                      <div class="font-mono font-semibold text-accent tabular-nums">~1.7 MB Peak RSS</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">Pure-native RAII binary; zero <code class="font-mono text-ink-primary">libpython</code> or GC</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">~2 &ndash; 5 MB Peak RSS</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Compact native baseline; depends on runtime &amp; allocator</div>
+                    </td>
+                    <td class="px-5 py-3.5 text-ink-secondary">
+                      <div class="font-mono tabular-nums text-ink-primary">80 &ndash; 250+ MB Peak RSS</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">Resident interpreter + JIT compiler heap &amp; code cache</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+              <span>Compile in milliseconds on dev; deploy tens-of-KB zero-dependency <code class="text-ink-secondary">.so</code>/<code class="text-ink-secondary">.pyd</code> modules to slim containers.</span>
+              <span>Try it in 60s: <a href="quickstart.html" class="text-ink-secondary underline hover:text-ink-primary">Quickstart &rarr;</a></span>
             </div>
           </div>
         </div>

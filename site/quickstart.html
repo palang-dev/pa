@@ -255,10 +255,10 @@
             <div class="p-5">
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-accent font-semibold">STEP 01 · INSTALL &amp; VERIFY</span>
-                <span class="font-mono text-[11px] text-ink-muted">~15s</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4] tabular-nums">~25 MB wheel &middot; ~15s</span>
               </div>
               <p class="text-xs leading-relaxed text-ink-secondary mb-4">
-                Install the compiler CLI, LSP server, and bundled skills from PyPI (platform wheels bundle a trimmed host-only LLVM toolchain for zero-dependency setup), then verify with <code class="font-mono text-ink-primary">pac doctor</code>.
+                A single <strong class="text-ink-primary font-medium">~25 MB</strong> download installs the self-contained trimmed LLVM compiler, <code class="font-mono text-ink-primary">pac</code> CLI, LSP server, and bundled skills&mdash;no separate toolchain managers (<code class="font-mono text-ink-primary">rustup</code>/<code class="font-mono text-ink-primary">cargo</code>), heavy compiler SDKs, or multi-GB JIT runtimes to configure. Verify with <code class="font-mono text-ink-primary">pac doctor</code>.
               </p>
               <div class="bg-canvas border hairline rounded-md overflow-hidden">
                 <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
@@ -538,6 +538,10 @@
                 functions with <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code>.
               </p>
 
+              <div class="mt-4 px-3.5 py-2.5 rounded-md border border-[#5EEAD4]/25 bg-[#5EEAD4]/[0.06] font-mono text-[11.5px] leading-relaxed text-[#5EEAD4]">
+                Compile in milliseconds on dev, ship a ~50 KB zero-dependency <code class="text-ink-primary">.so</code> to prod&mdash;direct <code class="text-ink-primary">import</code> with zero compiler or JIT runtime on production hosts.
+              </div>
+
               <!-- Code: Fast Lane -->
               <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
                 <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
@@ -573,10 +577,10 @@
                     <span>Copy</span>
                   </button>
                 </div>
-                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac build --shared --mode prod pa_kernel.pa -o pa_kernel.so</span>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac build --shared --mode prod pa_kernel.pa -o pa_kernel.so</span>  <span class="tok-cm"># sub-second AOT -&gt; ~50 KB .so</span>
 
 <span class="tok-kw">import</span> <span class="tok-id">pa_kernel</span>
-<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">))</span>   <span class="tok-cm"># hardened Py_buffer ABI</span></code></pre>
+<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">))</span>   <span class="tok-cm"># zero compiler in prod · hardened Py_buffer ABI</span></code></pre>
               </div>
             </div>
 

@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Python syntax. Native C++ speed. Zero-copy Python interop.</strong><br/>
-  An AI-native LLVM compiler for ultra-fast, memory-safe Python acceleration (<code>--shared</code> self-contained <code>.so</code>/<code>.pyd</code> extensions, up to <strong>530&times;</strong> faster) and standalone native binaries (<code>pac run</code>, <strong>1.7 MB</strong> peak RSS).
+  An AI-native LLVM compiler (<strong>~25 MB</strong> self-contained wheel, <strong>sub-second</strong> AOT compile) for ultra-fast, memory-safe Python acceleration (<code>--shared</code> zero-dependency <code>~50 KB</code> <code>.so</code>/<code>.pyd</code> extensions, up to <strong>530&times;</strong> faster) and standalone native binaries (<code>pac run</code>, <strong>1.7 MB</strong> peak RSS).
 </p>
 
 <p align="center">
@@ -59,6 +59,15 @@ Reproducible via [`python benchmarks/zero_copy_bench.py --mode prod --runs 3`](b
 | 100k &times; 128-Float Stateful Calls — Pure Python 3.12 (`list`) | 1,584.23 ms | 17.8&times; slower | 15,842.3 ns/call | — | 0 B |
 | 100k &times; 128-Float Stateful Calls — NumPy 2.5 (vectorized) | 3,487.19 ms | 39.2&times; slower | 34,871.9 ns/call | — | ~7 temp arrays/call |
 
+### Toolchain & Deployment Footprint
+
+| Dimension | **Pa (`pac`)** | Heavy Compiled Toolchains | Runtime JIT Frameworks |
+| :--- | :--- | :--- | :--- |
+| **Install Footprint** | **~25 MB wheel** (self-contained trimmed LLVM + CLI + LSP via `pip`) | 500 MB – 2+ GB (separate toolchain manager, SDK & package cache) | 200 MB – 1+ GB (full JIT compiler & LLVM runtime libraries) |
+| **Single-Module Compile / Cold Start** | **Sub-second AOT** (milliseconds to <1 s incremental `.so`; 0 runtime warmup) | Several s – 30+ s (dependency graph, macros & LTO link passes) | Seconds of JIT cold start on every cold worker / container |
+| **Production Artifact** | **Tens of KB (~50 KB `.so`)** — self-contained C-ABI, zero compiler in prod | Hundreds of KB – MBs (binding glue & runtime unless stripped) | Full JIT compiler & runtime required in production image |
+| **Standalone Runtime RAM** | **~1.7 MB Peak RSS** (pure-native RAII, 0 `libpython`, 0 GC) | ~2 – 5 MB Peak RSS | 80 – 250+ MB Peak RSS (interpreter + JIT heap & code cache) |
+
 ### Three-Stage Memory Flow Across the Boundary
 
 | Compute Stage | Dynamic Containers / Conventional FFI (`Vec<T>`) | Vectorized & External Array Bridges | **Pa (`.pa` + `.paw` / `@export`)** |
@@ -92,10 +101,10 @@ Different tools optimize for different layers of the Python native stack. Pa is 
 
 ## Installation & Quickstart
 
-Requires Linux x86-64, macOS (arm64 / x86-64), or Windows x64, and CPython 3.10–3.14. Platform wheels bundle a trimmed, host-only LLVM toolchain (`clang` + `lld` multicall binary, < 100 MB PyPI limit) with zero `llvmlite` or system LLVM dependency out of the box (source installs automatically fall back to system `clang` or optional `llvmlite`).
+Requires Linux x86-64, macOS (arm64 / x86-64), or Windows x64, and CPython 3.10–3.14. A single **~25 MB** platform wheel download installs the complete self-contained trimmed LLVM compiler (`clang` + `lld` multicall binary), `pac` CLI, and LSP server—no separate toolchain managers (`rustup`/`cargo`), heavy compiler SDKs, or multi-GB JIT runtimes required (source installs automatically fall back to system `clang` or optional `llvmlite`).
 
 ```bash
-pip install pa-compiler        # installs `pac` (bundles host-only LLVM toolchain on platform wheels)
+pip install pa-compiler        # ~25 MB wheel: self-contained trimmed LLVM compiler + CLI + LSP
 pac doctor                     # verify bundled/system LLVM, linker, and Python headers
 pac skill --install claude     # optional: install AI skills (also: cursor, codex, copilot, antigravity)
 ```
@@ -138,10 +147,10 @@ hits = pa.filter(lambda x: x > 0.0, buf)
 total = pa.reduce(lambda acc, x: acc + x * x, buf, 0.0)
 ```
 
-3. **Custom batch loops (`loop-template/`) & `@export` modules** — for stateful, multi-array, or early-exit loops, compile `@export` `.pa` functions with `--shared` (add `--bounds-check` for untrusted production inputs):
+3. **Custom batch loops (`loop-template/`) & `@export` modules** — for stateful, multi-array, or early-exit loops, compile `@export` `.pa` functions with `--shared` (add `--bounds-check` for untrusted production inputs). **Compile in milliseconds on dev, ship a ~50 KB zero-dependency `.so` to prod** — direct `import` in production with zero compiler or JIT runtime needed:
 
 ```bash
-pac build --shared --mode prod kernel.pa -o pa_kernel.so   # or pa_kernel.pyd on Windows
+pac build --shared --mode prod kernel.pa -o pa_kernel.so   # sub-second AOT -> ~50 KB self-contained .so/.pyd
 ```
 
 For `.paw` Python bridges, `--relocatable` bundles, `pac doctor`, and the full AI workflow, see <https://palang.dev/quickstart.html>.
