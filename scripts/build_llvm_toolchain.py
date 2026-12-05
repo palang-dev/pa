@@ -151,18 +151,27 @@ def download_llvm_source(version: str, cache_dir: Path) -> Path:
     return src_dir
 
 
+def _find_tool(name: str) -> Optional[str]:
+    """Locate a build tool (cmake/ninja), preferring the active Python's Scripts/bin dir."""
+    ext = ".exe" if sys.platform == "win32" else ""
+    cand = Path(sys.executable).resolve().parent / f"{name}{ext}"
+    if cand.is_file():
+        return str(cand)
+    return shutil.which(name)
+
+
 def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) -> Path:
     build_dir.mkdir(parents=True, exist_ok=True)
-    cmake = shutil.which("cmake")
+    cmake = _find_tool("cmake")
     if not cmake:
         raise SystemExit("cmake not found on PATH")
-    ninja = shutil.which("ninja")
+    ninja = _find_tool("ninja")
 
     cfg = [
         cmake,
         "-S", str(src_dir / "llvm"),
         "-B", str(build_dir),
-        *(["-G", "Ninja"] if ninja else []),
+        *(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"] if ninja else []),
         "-DCMAKE_BUILD_TYPE=MinSizeRel",
         f"-DLLVM_TARGETS_TO_BUILD={target}",
         "-DLLVM_ENABLE_PROJECTS=clang;lld",
@@ -174,7 +183,6 @@ def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) 
         "-DLLVM_ENABLE_ZLIB=OFF",
         "-DLLVM_ENABLE_ZSTD=OFF",
         "-DLLVM_ENABLE_LIBXML2=OFF",
-        "-DLLVM_ENABLE_TERMINFO=OFF",
         "-DLLVM_ENABLE_LIBEDIT=OFF",
         "-DLLVM_ENABLE_LIBPFM=OFF",
         "-DLLVM_ENABLE_PLUGINS=OFF",
@@ -186,14 +194,49 @@ def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) 
         "-DLLVM_INCLUDE_BENCHMARKS=OFF",
         "-DLLVM_INCLUDE_DOCS=OFF",
         "-DLLVM_INCLUDE_UTILS=OFF",
-        "-DLLVM_BUILD_TOOLS=OFF",
+        "-DLLVM_BUILD_TOOLS=ON",
         "-DLLVM_BUILD_UTILS=OFF",
+        "-DLLD_BUILD_TOOLS=ON",
+        # Trim heavy standalone LLVM/Clang tools not needed by `pa-compiler` (keeps llvm-driver tiny)
+        "-DLLVM_TOOL_BUGPOINT_BUILD=OFF",
+        "-DLLVM_TOOL_DSYMUTIL_BUILD=OFF",
+        "-DLLVM_TOOL_LLC_BUILD=OFF",
+        "-DLLVM_TOOL_LLI_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_COV_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_DEBUGINFO_ANALYZER_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_DWARFDUMP_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_GSYMUTIL_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_JITLINK_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_LTO_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_LTO2_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_MCA_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_OBJDUMP_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_PDBUTIL_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_PROFDATA_BUILD=OFF",
+        "-DLLVM_TOOL_LLVM_REDUCE_BUILD=OFF",
+        "-DLLVM_TOOL_OPT_BUILD=OFF",
+        "-DLLVM_TOOL_SANCOV_BUILD=OFF",
         "-DCLANG_ENABLE_ARCMT=OFF",
         "-DCLANG_ENABLE_STATIC_ANALYZER=OFF",
         "-DCLANG_ENABLE_OBJC_REWRITER=OFF",
         "-DCLANG_INCLUDE_TESTS=OFF",
         "-DCLANG_INCLUDE_DOCS=OFF",
-        "-DLLD_BUILD_TOOLS=OFF",
+        "-DCLANG_TOOL_CLANG_CHECK_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_EXTDEF_MAPPING_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_FORMAT_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_FUZZER_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_IMPORT_TEST_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_LINKER_WRAPPER_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_NVLINK_WRAPPER_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_OFFLOAD_BUNDLER_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_OFFLOAD_PACKAGER_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_REFACTOR_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_RENAME_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_REPL_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_SCAN_DEPS_BUILD=OFF",
+        "-DCLANG_TOOL_CLANG_SHLIB_BUILD=OFF",
+        "-DCLANG_TOOL_DIAGTOOL_BUILD=OFF",
+        "-DCLANG_TOOL_LIBCLANG_BUILD=OFF",
     ]
     if sys.platform == "linux":
         cfg += [
@@ -219,12 +262,16 @@ def configure_and_build(src_dir: Path, build_dir: Path, target: str, jobs: int) 
         ]
 
     run(cfg)
-    run([cmake, "--build", str(build_dir), "--target", "llvm", "clang-resource-headers", f"-j{jobs}"])
-    exe = build_dir / "bin" / ("llvm.exe" if sys.platform == "win32" else "llvm")
-    if not exe.is_file():
-        # Multi-config generators (e.g. Visual Studio) place binaries under bin/MinSizeRel/
-        exe = build_dir / "bin" / "MinSizeRel" / ("llvm.exe" if sys.platform == "win32" else "llvm")
-    if not exe.is_file():
+    run([cmake, "--build", str(build_dir), "--target", "llvm-driver", "clang-resource-headers", f"-j{jobs}"])
+    ext = ".exe" if sys.platform == "win32" else ""
+    candidates = [
+        build_dir / "bin" / f"llvm{ext}",
+        build_dir / "bin" / f"llvm-driver{ext}",
+        build_dir / "bin" / "MinSizeRel" / f"llvm{ext}",
+        build_dir / "bin" / "MinSizeRel" / f"llvm-driver{ext}",
+    ]
+    exe = next((p for p in candidates if p.is_file()), None)
+    if exe is None:
         raise SystemExit(f"Expected multicall binary not found under {build_dir / 'bin'}")
     return exe
 

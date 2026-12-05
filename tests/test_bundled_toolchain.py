@@ -167,3 +167,31 @@ def test_platform_wheel_bundles_toolchain_and_size_gate(tmp_path):
         text=True,
     )
     assert chk_fail.returncode != 0
+
+
+def test_doctor_treats_python_dev_headers_as_optional_with_bundled_toolchain(tmp_path, monkeypatch):
+    from pa_lang import build, doctor
+
+    tc_root = tmp_path / "tc"
+    (tc_root / "bin").mkdir(parents=True)
+    ext = ".exe" if sys.platform == "win32" else ""
+    (tc_root / "bin" / f"llvm{ext}").write_bytes(b"fake")
+    (tc_root / "bin" / f"clang{ext}").write_bytes(b"fake")
+    (tc_root / "manifest.json").write_text('{"llvm_version":"19.1.7","target":"X86","multicall":true}', encoding="utf-8")
+
+    monkeypatch.setenv("PA_TOOLCHAIN_DIR", str(tc_root))
+    monkeypatch.delenv("PA_DISABLE_BUNDLED_TOOLCHAIN", raising=False)
+    monkeypatch.setattr(
+        build,
+        "python_link_info",
+        lambda: {"include": str(tmp_path / "missing_inc"), "libdir": str(tmp_path / "missing_lib"),
+                 "lib_file": "", "lib_name": "python312", "dll_dir": str(tmp_path / "missing_dll")},
+    )
+
+    rep = doctor.check_environment()
+    text = rep.text()
+    assert rep.ok is True, text
+    assert "bundled LLVM/Clang 19.1.7" in text
+    assert "note   : Python.h" in text
+    assert "optional (only needed for --shared / .paw)" in text
+    assert "OK for pure .pa" in text

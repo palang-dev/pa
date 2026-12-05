@@ -398,12 +398,19 @@ def check_environment() -> Report:
     rep = Report()
     v = python_version()
 
-    def item(ok: bool, text: str, fix: str = "") -> None:
-        rep.lines.append(("ok     : " if ok else "MISSING: ") + text)
-        if not ok:
+    def item(ok: bool, text: str, fix: str = "", *, optional: bool = False) -> bool:
+        if ok:
+            rep.lines.append("ok     : " + text)
+        elif optional:
+            rep.lines.append(f"note   : {text} — optional (only needed for --shared / .paw)")
+            if fix:
+                rep.fixes.append(f"for --shared / .paw: {fix}")
+        else:
+            rep.lines.append("MISSING: " + text)
             rep.ok = False
             if fix:
                 rep.fixes.append(fix)
+        return ok
 
     tc = find_bundled_toolchain()
     if tc is not None:
@@ -437,31 +444,40 @@ def check_environment() -> Report:
             item(False, "LLVM backend (bundled toolchain, clang, or llvmlite)",
                  "install a platform wheel of `pa-compiler`, install `clang`, or `pip install llvmlite`")
 
+    # With a bundled zero-dependency LLVM toolchain, pure .pa builds (`pac run` / `pac build`)
+    # work out of the box without Python dev headers; treat Python.h / libpython as optional for --shared / .paw.
+    py_optional = tc is not None
     pyinfo = python_link_info()
     inc = pyinfo["include"] or ""
     inc_fix = {
         "win32": f"reinstall Python {v} with development headers/libs (python.org or `uv python install {v}`)",
         "darwin": f"install Python {v} headers (`uv python install {v}` or `brew install python@{v}`)",
     }.get(sys.platform, f"install Python headers: apt install python{v}-dev | uv python install {v} | conda install python={v}")
-    item(os.path.isfile(os.path.join(inc, "Python.h")), f"Python.h ({inc})", inc_fix)
+    has_inc = item(os.path.isfile(os.path.join(inc, "Python.h")), f"Python.h ({inc})", inc_fix, optional=py_optional)
 
     ver = sysconfig.get_config_var("LDVERSION") or sysconfig.get_config_var("VERSION") or v
     if sys.platform == "win32":
         has_lib = bool(pyinfo["lib_file"] and os.path.isfile(pyinfo["lib_file"]))
         has_dll = os.path.isfile(os.path.join(pyinfo["dll_dir"], f"{pyinfo['lib_name']}.dll"))
-        item(has_lib and has_dll, f"shared {pyinfo['lib_name']} ({pyinfo['lib_file'] or pyinfo['libdir']})",
-             f"install Python {v} with python{v.replace('.', '')}.lib and .dll")
+        has_pylib = item(has_lib and has_dll, f"shared {pyinfo['lib_name']} ({pyinfo['lib_file'] or pyinfo['libdir']})",
+                         f"install Python {v} with python{v.replace('.', '')}.lib and .dll", optional=py_optional)
     elif sys.platform == "darwin":
         lf = pyinfo["lib_file"]
-        item(bool(lf and os.path.isfile(lf)), f"shared libpython{ver} ({lf or pyinfo['libdir']})",
-             f"this Python has no shared libpython: `uv python install {v}` | `brew install python@{v}`")
+        has_pylib = item(bool(lf and os.path.isfile(lf)), f"shared libpython{ver} ({lf or pyinfo['libdir']})",
+                         f"this Python has no shared libpython: `uv python install {v}` | `brew install python@{v}`", optional=py_optional)
     else:
         libdir = pyinfo["libdir"] or ""
         shared = glob.glob(os.path.join(libdir, f"libpython{ver}.so*"))
-        item(bool(shared), f"shared libpython{ver} ({shared[0] if shared else libdir})",
-             f"this Python has no shared libpython: apt install libpython{v}-dev | use `uv python install {v}` | conda install python={v}")
+        has_pylib = item(bool(shared), f"shared libpython{ver} ({shared[0] if shared else libdir})",
+                         f"this Python has no shared libpython: apt install libpython{v}-dev | use `uv python install {v}` | conda install python={v}",
+                         optional=py_optional)
 
     item(True, f"python {sys.version.split()[0]} at {sys.executable}")
+    if rep.ok:
+        if has_inc and has_pylib:
+            rep.lines.append("status : OK (pure .pa, --shared, and .paw ready)")
+        else:
+            rep.lines.append("status : OK for pure .pa (install Python dev headers/libpython only for --shared / .paw)")
     return rep
 
 

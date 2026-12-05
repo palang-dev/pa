@@ -43,7 +43,7 @@ jobs:
             plat_tag: manylinux_2_28_x86_64
             python_bin: /opt/python/cp312-cp312/bin/python
             bundle_sysroot: "true"
-          - os: macos-14
+          - os: macos-15
             container: ""
             plat_tag: macosx_11_0_arm64
             python_bin: python3
