@@ -284,6 +284,19 @@ def stencil(src, dst):                 # inline parallel sub-loop
       mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
     }
+    const syncLangLinks = () => {
+      try {
+        const lang = localStorage.getItem('pa_lang');
+        document.querySelectorAll('a[href]').forEach((a) => {
+          const orig = a.dataset.origHref || a.getAttribute('href');
+          if (!/^(index|quickstart|libpa)\.html(#.*)?$/.test(orig)) return;
+          a.dataset.origHref = orig;
+          a.setAttribute('href', (lang === 'zh' || lang === 'ja') ? (lang + '/' + orig) : orig);
+        });
+      } catch {}
+    };
+    syncLangLinks();
+    window.addEventListener('pageshow', syncLangLinks);
   </script>
 </body>
 </html>
