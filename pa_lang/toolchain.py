@@ -10,8 +10,10 @@ to system `clang`/`gcc`/`cl` and optional `llvmlite`.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -48,6 +50,67 @@ def _macos_sdk_path() -> Optional[str]:
         if os.path.isdir(fallback):
             return fallback
     return None
+
+
+def _find_linux_runtime_lib(names: tuple[str, ...]) -> Optional[Path]:
+    arch = platform.machine()
+    search_dirs = (
+        Path(f"/lib/{arch}-linux-gnu"),
+        Path(f"/usr/lib/{arch}-linux-gnu"),
+        Path("/lib64"),
+        Path("/usr/lib64"),
+        Path("/lib"),
+        Path("/usr/lib"),
+    )
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        for name in names:
+            cand = d / name
+            if cand.is_file():
+                return cand
+    return None
+
+
+@lru_cache(maxsize=4)
+def _linux_runtime_stub_dir(sysroot_lib_str: str) -> Optional[Path]:
+    """Create tiny linker scripts bridging -lc/-lm/-lpthread/-ldl/-lrt to host runtime .so.N on bare Linux."""
+    if sys.platform != "linux":
+        return None
+    libc = _find_linux_runtime_lib(("libc.so.6",))
+    if libc is None:
+        return None
+    libm = _find_linux_runtime_lib(("libm.so.6",)) or libc
+    libpthread = _find_linux_runtime_lib(("libpthread.so.0",)) or libc
+    libdl = _find_linux_runtime_lib(("libdl.so.2",)) or libc
+    librt = _find_linux_runtime_lib(("librt.so.1",)) or libc
+    ld_linux = _find_linux_runtime_lib(("ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"))
+
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    key = hashlib.sha256(f"{sysroot_lib_str}:{libc}:{libm}".encode()).hexdigest()[:12]
+    stub_dir = Path(tempfile.gettempdir()) / f"pa_linux_rt_{uid}_{key}"
+    try:
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        nonshared = Path(sysroot_lib_str) / "libc_nonshared.a"
+        libc_parts = [str(libc)]
+        if nonshared.is_file():
+            libc_parts.append(str(nonshared))
+        if ld_linux is not None:
+            libc_parts.append(f"AS_NEEDED ( {ld_linux} )")
+        scripts = {
+            "libc.so": f"GROUP ( {' '.join(libc_parts)} )\n",
+            "libm.so": f"GROUP ( {libm} )\n",
+            "libpthread.so": f"GROUP ( {libpthread} )\n",
+            "libdl.so": f"GROUP ( {libdl} )\n",
+            "librt.so": f"GROUP ( {librt} )\n",
+        }
+        for fname, content in scripts.items():
+            p = stub_dir / fname
+            if not p.is_file() or p.read_text(encoding="utf-8") != content:
+                p.write_text(content, encoding="utf-8")
+        return stub_dir
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -119,6 +182,11 @@ class BundledToolchain:
             lib_dir = self.sysroot_dir / "lib"
             if lib_dir.is_dir():
                 flags += ["-B", str(lib_dir), f"-L{lib_dir}"]
+                if sys.platform == "linux":
+                    flags += ["-static-libgcc"]
+                    stub_dir = _linux_runtime_stub_dir(str(lib_dir))
+                    if stub_dir is not None:
+                        flags += [f"-L{stub_dir}"]
         return flags
 
     def ir_flags(self) -> list[str]:

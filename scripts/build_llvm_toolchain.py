@@ -313,7 +313,7 @@ def install_shims(bin_dir: Path) -> None:
         lld_name = "ld64.lld" if sys.platform == "darwin" else "ld.lld"
         for name in ("clang", lld_name, "ld.lld"):
             shim = bin_dir / name
-            shim.write_text(f'#!/bin/sh\nexec "$(dirname "$0")/llvm" {name} "$@"\n', encoding="utf-8")
+            shim.write_text(f'#!/bin/sh\nexec "${{0%/*}}/llvm" {name} "$@"\n', encoding="utf-8")
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -372,10 +372,17 @@ def bundle_linux_sysroot(out_root: Path) -> bool:
             sp = Path(base) / sub
             if sp.is_dir():
                 shutil.copytree(sp, sr_inc / sub, dirs_exist_ok=True)
-    linux_limits = Path("/usr/include/linux/limits.h")
-    if linux_limits.is_file():
-        (sr_inc / "linux").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(linux_limits, sr_inc / "linux" / "limits.h")
+    linux_headers = (
+        "linux/errno.h", "linux/falloc.h", "linux/limits.h", "linux/param.h",
+        "linux/posix_types.h", "linux/stddef.h", "linux/types.h", "linux/sockios.h",
+        "linux/sched/types.h",
+    )
+    for rel in linux_headers:
+        src_h = Path("/usr/include") / rel
+        if src_h.is_file():
+            dst_h = sr_inc / rel
+            dst_h.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_h, dst_h)
 
     lib_search = [
         Path(f"/usr/lib/{platform.machine()}-linux-gnu"),

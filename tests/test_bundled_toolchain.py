@@ -200,3 +200,33 @@ def test_doctor_treats_python_dev_headers_as_optional_with_bundled_toolchain(tmp
     assert "note   : Python.h" in text
     assert "optional (only needed for --shared / .paw)" in text
     assert "OK for pure .pa" in text
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux glibc runtime stub bridge")
+def test_linux_bundled_sysroot_link_flags_bridge_runtime_libs(tmp_path, monkeypatch):
+    from pa_lang.toolchain import find_bundled_toolchain
+
+    tc_root = tmp_path / "tc"
+    (tc_root / "bin").mkdir(parents=True)
+    (tc_root / "sysroot" / "include").mkdir(parents=True)
+    (tc_root / "sysroot" / "lib").mkdir(parents=True)
+    (tc_root / "bin" / "llvm").write_bytes(b"fake")
+    (tc_root / "bin" / "clang").write_bytes(b"fake")
+    (tc_root / "sysroot" / "lib" / "libc_nonshared.a").write_bytes(b"fake")
+    (tc_root / "manifest.json").write_text('{"llvm_version":"19.1.7","target":"X86","multicall":true}', encoding="utf-8")
+
+    monkeypatch.setenv("PA_TOOLCHAIN_DIR", str(tc_root))
+    monkeypatch.setenv("PA_USE_BUNDLED_SYSROOT", "1")
+    monkeypatch.delenv("PA_DISABLE_BUNDLED_TOOLCHAIN", raising=False)
+
+    tc = find_bundled_toolchain()
+    assert tc is not None and tc.use_bundled_sysroot() is True
+    flags = tc.link_flags()
+    assert "-static-libgcc" in flags
+    assert f"-L{tc_root / 'sysroot' / 'lib'}" in flags
+    stub_flags = [f[2:] for f in flags if f.startswith("-L") and "pa_linux_rt_" in f]
+    assert len(stub_flags) == 1, flags
+    stub_dir = Path(stub_flags[0])
+    assert "libc.so.6" in (stub_dir / "libc.so").read_text(encoding="utf-8")
+    assert "libc_nonshared.a" in (stub_dir / "libc.so").read_text(encoding="utf-8")
+    assert "libm.so" in [p.name for p in stub_dir.iterdir()]
