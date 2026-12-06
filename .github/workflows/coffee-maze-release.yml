@@ -1,0 +1,87 @@
+name: Coffee Maze Release
+
+on:
+  push:
+    tags: ["coffee-maze-*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: coffee_maze-linux-x86_64
+            is_macos: false
+          - os: macos-15
+            artifact: coffee_maze-macos-arm64
+            is_macos: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install clang on Linux
+        if: ${{ !matrix.is_macos }}
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+
+      - name: Install Pa compiler from repo
+        run: python -m pip install -e .
+
+      - name: Verify strict check and build prod binary
+        run: |
+          mkdir -p out
+          pac check --strict challenges/coffee_maze/challenge.pa
+          pac build --mode prod challenges/coffee_maze/challenge.pa -o "out/${{ matrix.artifact }}"
+          strip "out/${{ matrix.artifact }}"
+          if [ "${{ matrix.is_macos }}" = "true" ]; then
+            codesign --force --sign - "out/${{ matrix.artifact }}"
+          fi
+          chmod +x "out/${{ matrix.artifact }}"
+          ls -lh "out/${{ matrix.artifact }}"
+
+      - name: Smoke test binary
+        run: |
+          BIN="./out/${{ matrix.artifact }}"
+          "$BIN" --help
+          LINES=$("$BIN" --diag | grep -v '^#' | wc -l | tr -d ' ')
+          test "$LINES" -eq 2880
+          "$BIN" --p2-spec | grep -q '^p2_target_u64:'
+          "$BIN" --p3-spec | grep -q '^p3_target_u64:'
+          "$BIN" --p4-spec | grep -q '^p4_target_u64:'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/${{ matrix.artifact }}
+
+  release:
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/coffee-maze-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coffee_maze-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Prepare release assets and SHA256SUMS
+        run: |
+          chmod +x release-assets/coffee_maze-*
+          cp challenges/coffee_maze/challenge.pa release-assets/challenge.pa
+          (cd release-assets && sha256sum coffee_maze-* challenge.pa > SHA256SUMS)
+          cat release-assets/SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: "Pa Coffee Maze CrackMe (${{ github.ref_name }})"
+          body_path: challenges/coffee_maze/README.md
+          files: release-assets/*

@@ -12,3 +12,6 @@ examples/kdtree/kdtree_voronoi.png
 dist/
 build/
 pa_lang/_toolchain/
+challenges/coffee_maze/gen_vault.pa
+challenges/coffee_maze/OPERATOR_NOTES.md
+challenges/coffee_maze/dist/
