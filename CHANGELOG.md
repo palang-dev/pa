@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [Unreleased]
+
+### Added
+- **Bundled `libpa` Tier-1 Native Stdlib Extensions (19 modules total)**:
+  - **Streaming File I/O, Directory Listing, Atomic Rename & Path/Glob (`libpa.io`, `libpa.path`)**: RAII streaming `File` (`file_open_read`/`write`/`append`, `file_read_line`, `file_read_bytes`, `file_write`, `file_flush`, `file_close`), sorted RAII `DirList` (`fs_list_dir`, `dir_list_name`/`is_dir`), `fs_is_dir`/`fs_is_file`, sandboxed atomic `fs_rename`, scoped `FsDir` extensions (`fs_dir_list`/`rename`/`open_read`/`open_write`), and pure-Pa `libpa.path` (`path_join`, `path_basename`, `path_dirname`, `path_ext`, `path_stem`, `path_is_abs`, ReDoS-safe linear-time `glob_match`).
+  - **Growable String Builder & Structured Serialization (`libpa.string`, `libpa.json`, `libpa.csv`)**: RAII `StrBuf` (`sb_new`/`push`/`push_int`/`push_float`/`push_bool`/`view`/`to_str`/`clear` with compile-time `PA_E041` view invalidation), RFC 8259 `JsonWriter` (`jw_*` with automatic comma/nesting/escaping and non-finite float → `null`), and RFC 4180 `CsvWriter` (`cw_*` with automatic quoting and `""` escaping).
+  - **Web/API Codecs & Lightweight Compression (`libpa.bytes`, `libpa.http`, `libpa.compress`)**: RFC 4648 `base64_encode`/`decode` & `base64url_encode`/`decode`, RFC 3986 `url_encode`/`decode`, and `libpa.compress` (`gzip_compress`/`decompress`, `zlib_compress`/`decompress` via runtime `dlopen` `libz` with zip-bomb `max_bytes` guard).
+  - **Pure-UTC ISO-8601 / RFC 3339 Timestamps (`libpa.time`)**: zero-tzdata `unix_to_iso8601`/`_ms`/`_ns`, `iso8601_to_unix_ns` (supporting `Z` and `±HH:MM` offsets + leap-year validation), and `@struct DateTime` (`unix_to_datetime` / `datetime_to_unix_ns`).
+
 ## [0.1.5] - 2026-12-06
 
 ### Fixed

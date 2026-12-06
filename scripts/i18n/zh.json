@@ -1267,8 +1267,8 @@
         "02 / 内置原生标准库（零 Python 依赖）"
       ],
       [
-        "17 built-in modules for standalone native binaries.",
-        "17 个内置模块，支撑零 Python 独立原生闭环。"
+        "19 built-in modules for standalone native binaries.",
+        "19 个内置模块，支撑零 Python 独立原生闭环。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1287,8 +1287,8 @@
         "Bytes、String、Vec、Map 与 Arena"
       ],
       [
-        "              Zero-copy <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> slices, endian <code class=\"font-mono text-ink-primary\">ByteReader</code>, UTF-8/Hex codecs, HashDoS-resistant compact <code class=\"font-mono text-ink-primary\">Map[K, V]</code>, and chained-chunk bump <code class=\"font-mono text-ink-primary\">Arena</code> with compile-time lifetime safety (<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>).",
-        "              零拷贝 <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> 切片、大小端 <code class=\"font-mono text-ink-primary\">ByteReader</code>、UTF-8/Hex 编解码、抗 HashDoS 紧凑 <code class=\"font-mono text-ink-primary\">Map[K, V]</code> 与链式块 <code class=\"font-mono text-ink-primary\">Arena</code>，编译期生命周期护栏全覆盖（<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>）。"
+        "              Zero-copy <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> slices, endian <code class=\"font-mono text-ink-primary\">ByteReader</code>, UTF-8/Hex/Base64/URL codecs, growable <code class=\"font-mono text-ink-primary\">StrBuf</code>, HashDoS-resistant compact <code class=\"font-mono text-ink-primary\">Map[K, V]</code>, bump <code class=\"font-mono text-ink-primary\">Arena</code>, and zip-bomb-guarded gzip/zlib compression with compile-time lifetime safety (<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>).",
+        "              零拷贝 <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> 切片、大小端 <code class=\"font-mono text-ink-primary\">ByteReader</code>、UTF-8/Hex/Base64/URL 编解码、增量 <code class=\"font-mono text-ink-primary\">StrBuf</code>、抗 HashDoS 紧凑 <code class=\"font-mono text-ink-primary\">Map[K, V]</code>、链式块 <code class=\"font-mono text-ink-primary\">Arena</code> 与防解压炸弹 gzip/zlib 压缩，编译期生命周期护栏全覆盖（<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>）。"
       ],
       [
         "02 · PARSING &amp; CAPABILITY I/O",
@@ -1303,8 +1303,8 @@
         "零拷贝 JSON / CSV、文件、环境变量与 CLI"
       ],
       [
-        "              RFC 8259 flat-tape JSON and RFC 4180 CSV parsers with O(1) indexing, plus capability-sandboxed file/env/net I/O (<code class=\"font-mono text-ink-primary\">PA_SANDBOX</code>, <code class=\"font-mono text-ink-primary\">io_lock_policy()</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code> traversal defense) and zero-copy CLI args.",
-        "              RFC 8259 扁平 Tape JSON 与 RFC 4180 CSV 解析器（O(1) 索引），配合能力沙箱文件/环境/网络 I/O（<code class=\"font-mono text-ink-primary\">PA_SANDBOX</code>、<code class=\"font-mono text-ink-primary\">io_lock_policy()</code>、防越界 <code class=\"font-mono text-ink-primary\">FsDir</code>）与零拷贝 CLI 参数。"
+        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, env &amp; CLI args.",
+        "              RFC 8259 JSON 解析与 <code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV 解析与 <code class=\"font-mono text-ink-primary\">CsvWriter</code>，配合能力沙箱流式 <code class=\"font-mono text-ink-primary\">File</code>、有序 <code class=\"font-mono text-ink-primary\">DirList</code>、原子 <code class=\"font-mono text-ink-primary\">fs_rename</code>、防越界 <code class=\"font-mono text-ink-primary\">FsDir</code>、路径/Glob、环境变量与 CLI 参数。"
       ],
       [
         "03 · MATH, STATS, CRYPTO &amp; TIMERS",
@@ -1319,8 +1319,8 @@
         "LLVM 数学、统计、随机数、SHA-256 / BLAKE3 与纳秒时钟"
       ],
       [
-        "              Hardware <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> intrinsics (<code class=\"font-mono text-ink-primary\">sqrt</code>, <code class=\"font-mono text-ink-primary\">sin</code>, <code class=\"font-mono text-ink-primary\">cos</code>, <code class=\"font-mono text-ink-primary\">fma</code>), descriptive stats (<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>), <code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG, official-vector SHA-256 / BLAKE3, and monotonic ns timers.",
-        "              硬件级 <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> 内建指令（<code class=\"font-mono text-ink-primary\">sqrt</code>、<code class=\"font-mono text-ink-primary\">sin</code>、<code class=\"font-mono text-ink-primary\">cos</code>、<code class=\"font-mono text-ink-primary\">fma</code>）、统计原语（<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>）、<code class=\"font-mono text-ink-primary\">Xoshiro256**</code> 与系统 CSPRNG、标准向量核验 SHA-256 / BLAKE3 以及单调纳秒计时器。"
+        "              Hardware <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> intrinsics (<code class=\"font-mono text-ink-primary\">sqrt</code>, <code class=\"font-mono text-ink-primary\">sin</code>, <code class=\"font-mono text-ink-primary\">cos</code>, <code class=\"font-mono text-ink-primary\">fma</code>), descriptive stats (<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>), <code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG, official-vector SHA-256 / BLAKE3, monotonic ns timers, and pure-UTC ISO-8601 / RFC 3339 timestamps.",
+        "              硬件级 <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> 内建指令（<code class=\"font-mono text-ink-primary\">sqrt</code>、<code class=\"font-mono text-ink-primary\">sin</code>、<code class=\"font-mono text-ink-primary\">cos</code>、<code class=\"font-mono text-ink-primary\">fma</code>）、统计原语（<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>）、<code class=\"font-mono text-ink-primary\">Xoshiro256**</code> 与系统 CSPRNG、标准向量核验 SHA-256 / BLAKE3、单调纳秒计时器以及纯 UTC ISO-8601 / RFC 3339 时间戳。"
       ],
       [
         "04 · LIGHTWEIGHT SECURE NETWORKING",

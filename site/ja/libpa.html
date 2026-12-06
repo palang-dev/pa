@@ -375,7 +375,7 @@
             02 / 同梱ネイティブ標準ライブラリ（Python 不要）
           </p>
           <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-            単体ネイティブバイナリ向け 17 標準モジュール。
+            単体ネイティブバイナリ向け 19 標準モジュール。
           </h2>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
             <code class="font-mono text-xs text-ink-primary">pa-compiler</code> に標準同梱。<code class="font-mono text-xs text-ink-primary">-I</code> 指定も <code class="font-mono text-xs text-ink-primary">libpython</code> リンクも不要。<code class="font-mono text-xs text-ink-primary">from libpa.&lt;mod&gt; import ...</code> で即導入、<code class="font-mono text-xs text-ink-primary">pac sig libpa.json</code> でシグネチャ確認。
@@ -392,10 +392,10 @@
               Bytes・String・Vec・Map・Arena
             </h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              ゼロコピーの <code class="font-mono text-ink-primary">bytes_view</code> / <code class="font-mono text-ink-primary">str_view</code> スライス、エンディアン対応 <code class="font-mono text-ink-primary">ByteReader</code>、UTF-8/Hex 変換、HashDoS 耐性コンパクト <code class="font-mono text-ink-primary">Map[K, V]</code>、チェーンチャンク式 <code class="font-mono text-ink-primary">Arena</code> を静的ライフタイム検証付きで提供（<code class="font-mono text-ink-primary">PA_E040</code>/<code class="font-mono text-ink-primary">PA_E041</code>/<code class="font-mono text-ink-primary">PA_E070</code>）。
+              ゼロコピーの <code class="font-mono text-ink-primary">bytes_view</code> / <code class="font-mono text-ink-primary">str_view</code> スライス、エンディアン対応 <code class="font-mono text-ink-primary">ByteReader</code>、UTF-8/Hex/Base64/URL 変換、拡張可能な <code class="font-mono text-ink-primary">StrBuf</code>、HashDoS 耐性 <code class="font-mono text-ink-primary">Map[K, V]</code>、<code class="font-mono text-ink-primary">Arena</code>、zip-bomb 防御付き gzip/zlib 圧縮を静的ライフタイム検証付きで提供（<code class="font-mono text-ink-primary">PA_E040</code>/<code class="font-mono text-ink-primary">PA_E041</code>/<code class="font-mono text-ink-primary">PA_E070</code>）。
             </p>
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
-              <span class="text-ink-secondary">libpa.bytes</span> · <span class="text-ink-secondary">libpa.string</span> · <span class="text-ink-secondary">libpa.vec</span> · <span class="text-ink-secondary">libpa.map</span> · <span class="text-ink-secondary">libpa.arena</span>
+              <span class="text-ink-secondary">libpa.bytes</span> · <span class="text-ink-secondary">libpa.string</span> · <span class="text-ink-secondary">libpa.vec</span> · <span class="text-ink-secondary">libpa.map</span> · <span class="text-ink-secondary">libpa.arena</span> · <span class="text-ink-secondary">libpa.compress</span>
             </div>
           </article>
 
@@ -408,10 +408,10 @@
               ゼロコピー JSON / CSV・ファイル・環境変数・CLI
             </h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              O(1) 参照の RFC 8259 フラットテープ JSON / RFC 4180 CSV パーサ、ケイパビリティ制御 I/O（<code class="font-mono text-ink-primary">PA_SANDBOX</code>・<code class="font-mono text-ink-primary">io_lock_policy()</code>・ディレクトリトラバーサル防御付き <code class="font-mono text-ink-primary">FsDir</code>）、ゼロコピー CLI 引数。
+              RFC 8259 JSON パーサ・<code class="font-mono text-ink-primary">JsonWriter</code>、RFC 4180 CSV パーサ・<code class="font-mono text-ink-primary">CsvWriter</code>、ケイパビリティ制御のストリーム <code class="font-mono text-ink-primary">File</code>・ソート済み <code class="font-mono text-ink-primary">DirList</code>・アトミック <code class="font-mono text-ink-primary">fs_rename</code>・<code class="font-mono text-ink-primary">FsDir</code>・パス/Glob・環境変数・CLI 引数。
             </p>
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
-              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
+              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.path</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
             </div>
           </article>
 
@@ -424,7 +424,7 @@
               LLVM 数学・統計・乱数・SHA-256 / BLAKE3・ナノ秒時計
             </h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              ハードウェア <code class="font-mono text-ink-primary">llvm.*.f64</code> 組み込み命令（<code class="font-mono text-ink-primary">sqrt</code>、<code class="font-mono text-ink-primary">sin</code>、<code class="font-mono text-ink-primary">cos</code>、<code class="font-mono text-ink-primary">fma</code>）、統計プリミティブ（<code class="font-mono text-ink-primary">mean</code>/<code class="font-mono text-ink-primary">stddev</code>/<code class="font-mono text-ink-primary">percentile</code>/<code class="font-mono text-ink-primary">softmax</code>）、<code class="font-mono text-ink-primary">Xoshiro256**</code> + OS CSPRNG、公式ベクタ検証済み SHA-256 / BLAKE3、単調ナノ秒タイマー。
+              ハードウェア <code class="font-mono text-ink-primary">llvm.*.f64</code> 組み込み命令（<code class="font-mono text-ink-primary">sqrt</code>、<code class="font-mono text-ink-primary">sin</code>、<code class="font-mono text-ink-primary">cos</code>、<code class="font-mono text-ink-primary">fma</code>）、統計プリミティブ（<code class="font-mono text-ink-primary">mean</code>/<code class="font-mono text-ink-primary">stddev</code>/<code class="font-mono text-ink-primary">percentile</code>/<code class="font-mono text-ink-primary">softmax</code>）、<code class="font-mono text-ink-primary">Xoshiro256**</code> + OS CSPRNG、公式ベクタ検証済み SHA-256 / BLAKE3、単調ナノ秒タイマー、純粋 UTC ISO-8601 / RFC 3339 タイムスタンプ。
             </p>
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
               <span class="text-ink-secondary">libpa.math</span> · <span class="text-ink-secondary">libpa.stats</span> · <span class="text-ink-secondary">libpa.rand</span> · <span class="text-ink-secondary">libpa.hash</span> · <span class="text-ink-secondary">libpa.time</span>

@@ -1248,8 +1248,8 @@
         "02 / 同梱ネイティブ標準ライブラリ（Python 不要）"
       ],
       [
-        "17 built-in modules for standalone native binaries.",
-        "単体ネイティブバイナリ向け 17 標準モジュール。"
+        "19 built-in modules for standalone native binaries.",
+        "単体ネイティブバイナリ向け 19 標準モジュール。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1268,8 +1268,8 @@
         "Bytes・String・Vec・Map・Arena"
       ],
       [
-        "              Zero-copy <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> slices, endian <code class=\"font-mono text-ink-primary\">ByteReader</code>, UTF-8/Hex codecs, HashDoS-resistant compact <code class=\"font-mono text-ink-primary\">Map[K, V]</code>, and chained-chunk bump <code class=\"font-mono text-ink-primary\">Arena</code> with compile-time lifetime safety (<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>).",
-        "              ゼロコピーの <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> スライス、エンディアン対応 <code class=\"font-mono text-ink-primary\">ByteReader</code>、UTF-8/Hex 変換、HashDoS 耐性コンパクト <code class=\"font-mono text-ink-primary\">Map[K, V]</code>、チェーンチャンク式 <code class=\"font-mono text-ink-primary\">Arena</code> を静的ライフタイム検証付きで提供（<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>）。"
+        "              Zero-copy <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> slices, endian <code class=\"font-mono text-ink-primary\">ByteReader</code>, UTF-8/Hex/Base64/URL codecs, growable <code class=\"font-mono text-ink-primary\">StrBuf</code>, HashDoS-resistant compact <code class=\"font-mono text-ink-primary\">Map[K, V]</code>, bump <code class=\"font-mono text-ink-primary\">Arena</code>, and zip-bomb-guarded gzip/zlib compression with compile-time lifetime safety (<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>).",
+        "              ゼロコピーの <code class=\"font-mono text-ink-primary\">bytes_view</code> / <code class=\"font-mono text-ink-primary\">str_view</code> スライス、エンディアン対応 <code class=\"font-mono text-ink-primary\">ByteReader</code>、UTF-8/Hex/Base64/URL 変換、拡張可能な <code class=\"font-mono text-ink-primary\">StrBuf</code>、HashDoS 耐性 <code class=\"font-mono text-ink-primary\">Map[K, V]</code>、<code class=\"font-mono text-ink-primary\">Arena</code>、zip-bomb 防御付き gzip/zlib 圧縮を静的ライフタイム検証付きで提供（<code class=\"font-mono text-ink-primary\">PA_E040</code>/<code class=\"font-mono text-ink-primary\">PA_E041</code>/<code class=\"font-mono text-ink-primary\">PA_E070</code>）。"
       ],
       [
         "02 · PARSING &amp; CAPABILITY I/O",
@@ -1284,8 +1284,8 @@
         "ゼロコピー JSON / CSV・ファイル・環境変数・CLI"
       ],
       [
-        "              RFC 8259 flat-tape JSON and RFC 4180 CSV parsers with O(1) indexing, plus capability-sandboxed file/env/net I/O (<code class=\"font-mono text-ink-primary\">PA_SANDBOX</code>, <code class=\"font-mono text-ink-primary\">io_lock_policy()</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code> traversal defense) and zero-copy CLI args.",
-        "              O(1) 参照の RFC 8259 フラットテープ JSON / RFC 4180 CSV パーサ、ケイパビリティ制御 I/O（<code class=\"font-mono text-ink-primary\">PA_SANDBOX</code>・<code class=\"font-mono text-ink-primary\">io_lock_policy()</code>・ディレクトリトラバーサル防御付き <code class=\"font-mono text-ink-primary\">FsDir</code>）、ゼロコピー CLI 引数。"
+        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, env &amp; CLI args.",
+        "              RFC 8259 JSON パーサ・<code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV パーサ・<code class=\"font-mono text-ink-primary\">CsvWriter</code>、ケイパビリティ制御のストリーム <code class=\"font-mono text-ink-primary\">File</code>・ソート済み <code class=\"font-mono text-ink-primary\">DirList</code>・アトミック <code class=\"font-mono text-ink-primary\">fs_rename</code>・<code class=\"font-mono text-ink-primary\">FsDir</code>・パス/Glob・環境変数・CLI 引数。"
       ],
       [
         "03 · MATH, STATS, CRYPTO &amp; TIMERS",
@@ -1300,8 +1300,8 @@
         "LLVM 数学・統計・乱数・SHA-256 / BLAKE3・ナノ秒時計"
       ],
       [
-        "              Hardware <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> intrinsics (<code class=\"font-mono text-ink-primary\">sqrt</code>, <code class=\"font-mono text-ink-primary\">sin</code>, <code class=\"font-mono text-ink-primary\">cos</code>, <code class=\"font-mono text-ink-primary\">fma</code>), descriptive stats (<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>), <code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG, official-vector SHA-256 / BLAKE3, and monotonic ns timers.",
-        "              ハードウェア <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> 組み込み命令（<code class=\"font-mono text-ink-primary\">sqrt</code>、<code class=\"font-mono text-ink-primary\">sin</code>、<code class=\"font-mono text-ink-primary\">cos</code>、<code class=\"font-mono text-ink-primary\">fma</code>）、統計プリミティブ（<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>）、<code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG、公式ベクタ検証済み SHA-256 / BLAKE3、単調ナノ秒タイマー。"
+        "              Hardware <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> intrinsics (<code class=\"font-mono text-ink-primary\">sqrt</code>, <code class=\"font-mono text-ink-primary\">sin</code>, <code class=\"font-mono text-ink-primary\">cos</code>, <code class=\"font-mono text-ink-primary\">fma</code>), descriptive stats (<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>), <code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG, official-vector SHA-256 / BLAKE3, monotonic ns timers, and pure-UTC ISO-8601 / RFC 3339 timestamps.",
+        "              ハードウェア <code class=\"font-mono text-ink-primary\">llvm.*.f64</code> 組み込み命令（<code class=\"font-mono text-ink-primary\">sqrt</code>、<code class=\"font-mono text-ink-primary\">sin</code>、<code class=\"font-mono text-ink-primary\">cos</code>、<code class=\"font-mono text-ink-primary\">fma</code>）、統計プリミティブ（<code class=\"font-mono text-ink-primary\">mean</code>/<code class=\"font-mono text-ink-primary\">stddev</code>/<code class=\"font-mono text-ink-primary\">percentile</code>/<code class=\"font-mono text-ink-primary\">softmax</code>）、<code class=\"font-mono text-ink-primary\">Xoshiro256**</code> + OS CSPRNG、公式ベクタ検証済み SHA-256 / BLAKE3、単調ナノ秒タイマー、純粋 UTC ISO-8601 / RFC 3339 タイムスタンプ。"
       ],
       [
         "04 · LIGHTWEIGHT SECURE NETWORKING",

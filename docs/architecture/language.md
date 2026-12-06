@@ -113,17 +113,17 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
 | `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
 | `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`, supports nested structs & fixed-list fields. |
-| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
+| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
 
 ### Bundled `libpa` native standard library {#types-stdlib}
 
 Standalone `.pa` programs can import the bundled zero-Python standard library (`from libpa.<mod> import ...`, inspectable via `pac sig libpa.<mod>`) with zero `-I` flags and zero `libpython` linkage:
 
-- **Containers & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex), `libpa.string`, `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator).
-- **Zero-copy parsing & capability I/O:** `libpa.json` (RFC 8259 tape), `libpa.csv` (RFC 4180), `libpa.io` (sandboxed file I/O + scoped `FsDir`), `libpa.env`, `libpa.cli`.
-- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns).
-- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
+- **Containers, codecs & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex/Base64/Base64URL/URL codecs), `libpa.string` (zero-copy split/trim + RAII `StrBuf`), `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator), `libpa.compress` (gzip/zlib via runtime `libz` with zip-bomb `max_bytes` guard).
+- **Zero-copy parsing, serialization & capability I/O:** `libpa.json` (RFC 8259 tape + `JsonWriter`), `libpa.csv` (RFC 4180 + `CsvWriter`), `libpa.io` (sandboxed whole & streaming `File`, sorted `DirList`, atomic `fs_rename`, scoped `FsDir`), `libpa.path` (`path_join`/`basename`/`dirname`/`ext`/`glob_match`), `libpa.env`, `libpa.cli`.
+- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns + pure-UTC ISO-8601 / RFC 3339 & `DateTime`).
+- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification, `url_encode`/`url_decode` & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
 
 ### Bidirectional fixed-point inference {#types-inference}
 
