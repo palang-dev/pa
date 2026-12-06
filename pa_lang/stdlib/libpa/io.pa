@@ -21,6 +21,10 @@ def io_allow_net(host) -> int:
     return __pa_io_allow_net(host)
 
 
+def io_allow_exec(program) -> int:
+    return __pa_io_allow_exec(program)
+
+
 def io_lock_policy() -> void:
     __pa_io_lock_policy()
 

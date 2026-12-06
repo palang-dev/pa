@@ -5,7 +5,7 @@ Draft natural `.pa`: thin `@export`, split helpers (cap 90L/cx18; never count ma
 
 ## Bans, Built-ins & Stdlib
 - NEVER import math (PA_E001). Built-ins: sin cos tan asin acos atan atan2 sinh cosh tanh sqrt exp log log1p hypot fma floor ceil pow abs min max isfinite isnan isinf; SIMD vector reductions: `dot(a, b)`, `l2_sq(a, b)`.
-- Bundled `libpa.*` (zero-Python): bytes string vec map arena compress json csv io path env cli math stats rand hash time http net.
+- Bundled `libpa.*` (zero-Python): bytes string vec map arena compress json csv io path process env cli math stats rand hash time http net.
 - Forbidden: lambda, closures, nested def, try/except, yield, async, *args/**kwargs, dict, set, tuple, third-party imports (use `<tool>.paw`).
 
 ## Types, Memory & @export

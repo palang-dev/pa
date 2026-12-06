@@ -201,6 +201,8 @@ JSON_WRITER_T = HandleT("JsonWriter", "pa_jw_free", reallocatable=True)
 CSV_WRITER_T = HandleT("CsvWriter", "pa_cw_free", reallocatable=True)
 HTTP_RESP_T = HandleT("HttpResponse", "pa_http_resp_free", reallocatable=False)
 TCP_STREAM_T = HandleT("TcpStream", "pa_tcp_free", reallocatable=False)
+PROC_CMD_T = HandleT("ProcCmd", "pa_proc_cmd_free", reallocatable=True)
+PROC_RES_T = HandleT("ProcResult", "pa_proc_res_free", reallocatable=False)
 
 MAP_STR_I64 = MapT(key=STR_VIEW, val=I64)
 MAP_STR_F64 = MapT(key=STR_VIEW, val=F64)
@@ -354,6 +356,8 @@ SCALARS["JsonWriter"] = JSON_WRITER_T
 SCALARS["CsvWriter"] = CSV_WRITER_T
 SCALARS["HttpResponse"] = HTTP_RESP_T
 SCALARS["TcpStream"] = TCP_STREAM_T
+SCALARS["ProcCmd"] = PROC_CMD_T
+SCALARS["ProcResult"] = PROC_RES_T
 SCALARS["int"] = I64          # Python/NumPy-flavoured defaults and explicit widths
 SCALARS["uint"] = U64
 SCALARS["float"] = F64
