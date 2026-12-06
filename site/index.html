@@ -563,7 +563,7 @@
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary">
-            Zero-copy <code class="text-ink-primary">PyBUF_READ</code> in · Guarded C-ABI <code class="text-ink-primary">--shared</code> out
+            Two-way zero-copy: <code class="text-ink-primary">Buffer Protocol</code> · <code class="text-ink-primary">__array_interface__</code> · <code class="text-ink-primary">DLPack</code>
           </p>
         </div>
 
@@ -574,7 +574,7 @@
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-accent">PA &rarr; PYTHON · .PAW BRIDGE</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  read-only memoryview
+                  Buffer · __array_interface__ · DLPack
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
@@ -583,9 +583,10 @@
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
                 Call any Python library directly from <code class="font-mono text-xs text-ink-primary">.pa</code>
                 through locked <code class="font-mono text-xs text-ink-primary">.paw</code> headers.
-                Arrays cross inbound as read-only zero-copy
-                <code class="font-mono text-xs text-ink-primary">memoryview</code>
-                (<code class="font-mono text-xs text-ink-primary">PyBUF_READ</code>), while outbound
+                Arrays cross inbound as zero-copy read-only
+                <code class="font-mono text-xs text-ink-primary">PaBuffer</code> views
+                (Buffer Protocol, <code class="font-mono text-xs text-ink-primary">__array_interface__</code>,
+                and <code class="font-mono text-xs text-ink-primary">DLPack</code>), while outbound
                 <code class="font-mono text-xs text-ink-primary">None</code>,
                 <code class="font-mono text-xs text-ink-primary">NaN</code>, or type drift traps cleanly
                 into <code class="font-mono text-xs text-ink-primary">pa_boundary_fault.json</code>.
@@ -597,11 +598,11 @@
                 <span>bridge.paw &rarr; numpy / torch / sqlite3</span>
                 <span class="text-[#5EEAD4]">locked In &rarr; Out</span>
               </div>
-              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">sqlite3</span><span class="tok-op">,</span> <span class="tok-id">zlib</span><span class="tok-op">,</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
+              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
 
 <span class="tok-kw">def</span> <span class="tok-id">score_and_store</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">:</span> <span class="tok-id">span</span><span class="tok-op">[</span><span class="tok-id">float</span><span class="tok-op">]) -&gt;</span> <span class="tok-id">float</span><span class="tok-op">:</span>
-    <span class="tok-cm"># Zero-copy read-only view over Pa's contiguous Vec&lt;float&gt;</span>
-    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">frombuffer</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">,</span> <span class="tok-id">dtype</span><span class="tok-op">=</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">float64</span><span class="tok-op">)</span>
+    <span class="tok-cm"># Zero-copy read-only view (Buffer Protocol / __array_interface__ / DLPack)</span>
+    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">from_dlpack</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">)</span>
     <span class="tok-kw">return</span> <span class="tok-id">float</span><span class="tok-op">(</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">percentile</span><span class="tok-op">(</span><span class="tok-id">arr</span><span class="tok-op">,</span> <span class="tok-id">95.0</span><span class="tok-op">))</span></code></pre>
             </div>
           </article>
@@ -620,12 +621,15 @@
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
                 Use the in-place fast lane (<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>) to
-                auto-compile non-capturing <code class="font-mono text-xs text-ink-primary">lambda</code> transforms
-                (<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>)
-                into private <code class="font-mono text-xs text-ink-primary">0700</code>-cached native kernels, or compile stateful
-                <code class="font-mono text-xs text-ink-primary">@export</code> <code class="font-mono text-xs text-ink-primary">.pa</code>
-                kernels with <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code>&mdash;complete with
-                writable/dtype/overlap buffer checks, narrow-int overflow guards, and leak-free RAII unwinds.
+                auto-compile <code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>,
+                or compile <code class="font-mono text-xs text-ink-primary">@export</code> kernels with
+                <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code>: take over contiguous
+                <code class="font-mono text-xs text-ink-primary">ndarray</code>/DLPack memory in-place via
+                <code class="font-mono text-xs text-ink-primary">span[T]</code>, and return flat
+                <code class="font-mono text-xs text-ink-primary">Vec[T]</code> or CSR
+                <code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code> zero-copy as
+                <code class="font-mono text-xs text-ink-primary">PaBuffer</code>/<code class="font-mono text-xs text-ink-primary">PaCSR</code>
+                directly to NumPy, PyTorch, or JAX.
               </p>
             </div>
 

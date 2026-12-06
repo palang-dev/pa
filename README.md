@@ -110,6 +110,7 @@ pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
+- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (17 modules: `bytes`, `string`, `vec`, `map`, `arena`, `json`, `csv`, `io`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
 - **Enable AI coding skills & structured self-healing**:
   ```bash
   pac skill --install claude     # also: cursor, codex, copilot, antigravity
@@ -133,6 +134,8 @@ pa/
 │   ├── paw.py, diagnostics.py, autofix.py # .paw linter, AI JSON repair tickets & AST --fix passes
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/), bundled host LLVM / llvmlite, @export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core, pthread/Win32 pool & embedded CPython .paw bridge
+│   ├── runtime_interop.h                  # Bidirectional zero-copy Buffer Protocol, __array_interface__ v3 & DLPack (PaBuffer/PaCSR)
+│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (17 .pa modules + runtime/std_*.c)
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + 0700 cache)
@@ -168,7 +171,7 @@ pytest -q                          # run full compiler, runtime, parallel, LSP, 
 
 **Current (`v0.1.2` alpha + `main`):**
 - **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, bundled host-only trimmed LLVM toolchain (`clang` + `lld`) in platform wheels with automatic fallback to `llvmlite` / system `clang` / `gcc` / MSVC `cl`.
-- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `@parallel` / `parallel()` data-parallel loops with compile-time race check `PA_E042` & native pthread/Win32 thread pool, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), hardened `--shared` / `--abi3` C-ABI libraries, `--bounds-check` / `--allow-unsafe`, `pac check --fix` / `--ai-diagnostic --compact`, `pac sig`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
+- **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `@parallel` / `parallel()` data-parallel loops with compile-time race check `PA_E042` & native pthread/Win32 thread pool, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), bidirectional zero-copy `--shared` / `--abi3` NumPy/AI interop (Python Buffer Protocol, `__array_interface__` v3, DLPack v0.8/v1.0, `PaBuffer` / `PaCSR`, in-place contiguous `ndarray` takeover), `--bounds-check` / `--allow-unsafe`, `pac check --fix` / `--ai-diagnostic --compact`, `pac sig`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 
 **Planned:**
 - Growing the [`libpa`](https://github.com/palang-dev/libpa) ecosystem (`levenshtein-pa`, `utm-pa`, `kdtree-pa`, `bm25-pa`) for pre-compiled Python acceleration wheels and pure `.pa` libraries.

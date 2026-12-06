@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pa Programming Language (palang) — Python 语法、LLVM 原生速度的 AI 原生系统编程语言</title>
+  <title>Pa Programming Language (palang) — Python 语法、LLVM 原生速度的 AI 原生系统语言</title>
   <link rel="icon" type="image/png" href="../pa-icon-128.png" />
   <link rel="apple-touch-icon" href="../pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Programming Language (palang) — AI 原生编译型系统编程语言：100% Python 语法、LLVM 原生 C++ 速度、零拷贝 Python 互操作、确定性 JSON 诊断与扁平 RAII 内存布局。"
+    content="Pa Programming Language (palang) — AI 原生系统语言：标准 Python 语法直出 LLVM 原生机器码，兼顾零拷贝 Python 加速、独立部署、扁平 RAII 内存与确定性 JSON 诊断。"
   />
   <link rel="canonical" href="https://palang.dev/zh/" />
   <link rel="alternate" hreflang="en" href="https://palang.dev/" />
@@ -21,16 +21,16 @@
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
-  <meta property="og:title" content="Pa Programming Language (palang) — AI 原生系统编程语言" />
-  <meta property="og:description" content="Pa Programming Language (palang)：100% Python 语法经由 LLVM 编译为原生机器码，具备零拷贝 Python 互操作、扁平 RAII 内存与确定性 JSON 诊断。" />
+  <meta property="og:title" content="Pa Programming Language (palang) — AI 原生系统语言" />
+  <meta property="og:description" content="Pa Programming Language (palang)：标准 Python 语法直出 LLVM 原生机器码，兼顾零拷贝 Python 加速、扁平 RAII 内存与确定性 JSON 诊断。" />
   <meta property="og:url" content="https://palang.dev/zh/" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Pa Programming Language (palang) — AI 原生系统编程语言" />
-  <meta name="twitter:description" content="Pa Programming Language (palang)：Python 语法经由 LLVM 编译为原生速度，提供零拷贝 Python 互操作与结构化 JSON 诊断。" />
+  <meta name="twitter:title" content="Pa Programming Language (palang) — AI 原生系统语言" />
+  <meta name="twitter:description" content="Pa Programming Language (palang)：标准 Python 语法直出 LLVM 原生速度，支持零拷贝 Python 互操作与确定性 JSON 诊断。" />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <meta name="twitter:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <script type="application/ld+json">
@@ -128,7 +128,7 @@
     body {
       background-color: #09090B;
       color: #FAFAFA;
-      font-family: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
     }
@@ -194,6 +194,15 @@
       background: rgba(255, 255, 255, 0.12);
       border-radius: 3px;
     }
+    /* Chinese typography: clean CJK/Latin balance + compact mobile headings */
+    :lang(zh-CN) h1 {
+      font-size: clamp(1.75rem, 5.5vw, 2.5rem);
+      line-height: 1.22;
+    }
+    :lang(zh-CN) h2,
+    :lang(zh-CN) h3 {
+      line-height: 1.3;
+    }
   </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
@@ -222,13 +231,13 @@
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">
-          快速开始
+          快速上手
         </a>
         <a href="libpa.html" class="hover:text-ink-primary transition-colors">
           libpa
         </a>
         <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
-          架构文档
+          架构规范
         </a>
         <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
           诊断参考
@@ -275,9 +284,9 @@
     </div>
 
     <nav id="mobile-menu" aria-label="移动端导航" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
-      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">快速开始</a>
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">快速上手</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
-      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">架构文档</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">架构规范</a>
         <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">诊断参考</a>
       <a href="#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">性能基准</a>
       <a
@@ -316,12 +325,12 @@
             </div>
 
             <h1 class="text-4xl sm:text-[42px] font-semibold tracking-tight leading-[1.08] text-ink-primary">
-              Pa Programming Language —<br />
-              <span class="text-ink-secondary">AI 原生系统编程语言。</span>
+              Pa —<br />
+              <span class="text-ink-secondary">AI 原生系统语言</span>
             </h1>
 
             <p class="mt-5 text-[15px] leading-relaxed text-ink-secondary max-w-md">
-              <strong class="text-ink-primary font-medium">palang</strong> 将标准 Python 语法经由 LLVM 编译为 C++ 级原生机器码，用于零拷贝 Python 加速与开箱即用的独立执行。确定性 JSON 诊断彻底终结 Agent 盲目重试循环。
+              标准 Python 语法，直出 LLVM 原生机器码。兼顾零拷贝 Python 加速与独立部署，确定性 JSON 诊断让 Agent 一次写对、告别无效重试。
             </p>
 
             <!-- Interactive Terminal Install Box -->
@@ -357,7 +366,7 @@
                 href="quickstart.html"
                 class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
               >
-                <span>快速开始</span>
+                <span>快速上手</span>
                 <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
               </a>
               <a
@@ -373,14 +382,14 @@
                 href="../architecture.html"
                 class="inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary font-mono text-xs px-2 py-2.5 transition-colors"
               >
-                <span>架构文档</span>
+                <span>架构规范</span>
                 <i data-lucide="arrow-right" class="w-3.5 h-3.5 text-ink-muted"></i>
               </a>
             </div>
 
             <p class="mt-5 text-xs text-ink-muted leading-relaxed">
-              想要零编译配置、开箱即用的预编译 Python 原生 wheel？
-              <a href="libpa.html" class="text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors">浏览 libpa &rarr;</a>
+              免编译预构建 wheel &rarr;
+              <a href="libpa.html" class="text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors">浏览 libpa</a>
             </p>
           </div>
 
@@ -415,13 +424,13 @@
       <div class="max-w-6xl mx-auto px-6 py-20">
         <div class="mb-10 max-w-3xl">
           <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-            01 / 为 AI 原生而设计
+            01 / AI 原生设计
           </p>
           <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
             更少的代码意味着更少的账单。
           </h2>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
-            零函数体注解语法配合单轮确定性自愈闭环，即使在零预训练语料前提下，依然让 LLM Token 消耗低于传统编译型语言。
+            零函数体注解叠加单轮自愈闭环。即使零预训练语料，LLM Token 消耗依然低于传统编译型语言。
           </p>
         </div>
 
@@ -431,7 +440,7 @@
             <!-- Stage 1: Prompt & Skill Trigger -->
             <div class="flex flex-col">
               <div class="px-4 py-2.5 border-b hairline bg-canvas flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                <span class="text-ink-primary font-semibold">01 · 提示词与 SKILL 触发</span>
+                <span class="text-ink-primary font-semibold">01 · 提示词与 SKILL</span>
                 <span class="hidden lg:inline text-ink-muted">&rarr;</span>
                 <span class="lg:hidden text-accent">从 0 到 1 编写</span>
               </div>
@@ -474,7 +483,7 @@
   <span class="tok-op">}]</span>
 <span class="tok-op">}]</span></code></pre>
               <div class="px-4 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
-                单步精确补丁 &mdash; 告别自然语言报错猜测与多轮重试损耗。
+                单步精准补丁 &mdash; 告别报错猜测与多轮重试损耗。
               </div>
             </div>
 
@@ -506,9 +515,9 @@
               <i data-lucide="zap" class="w-3.5 h-3.5"></i>
               <span>节省 TOKEN 与算力开销</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">告别自然语言报错的盲目重试循环</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">单轮精准修复，告别盲目试错</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              传统编译器输出的自然语言诊断常常让编码 Agent 陷入多轮试错。Pa 的结构化因果链与确定性补丁支持<strong class="text-ink-primary">单轮精确修复</strong>，显著降低 LLM Token 消耗、API 账单与端到端等待时间。
+              传统编译器输出自然语言报错，常让编码 Agent 陷入多轮试错。Pa 输出结构化因果链与确定性补丁，支持<strong class="text-ink-primary">单轮精准修复</strong>，直接压低 Token 消耗、API 账单与等待耗时。
             </p>
           </div>
 
@@ -517,9 +526,9 @@
               <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
               <span>内置 AGENT SKILLS</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">一条命令安装全套技能包</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">一条命令安装全套技能</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              随包内置 <code class="font-mono text-ink-primary">pa-coder</code>、<code class="font-mono text-ink-primary">pa-py</code>、<code class="font-mono text-ink-primary">py-to-pa</code> 与 <code class="font-mono text-ink-primary">cpp-to-pa</code>。一条 <code class="font-mono text-ink-primary">pac skill --install</code> 即可安装到 Claude、Cursor、Codex 或 Copilot。
+              内置 <code class="font-mono text-ink-primary">pa-coder</code>、<code class="font-mono text-ink-primary">pa-py</code>、<code class="font-mono text-ink-primary">py-to-pa</code> 与 <code class="font-mono text-ink-primary">cpp-to-pa</code>。一行 <code class="font-mono text-ink-primary">pac skill --install</code> 即可装入 Claude、Cursor、Codex 或 Copilot。
             </p>
           </div>
 
@@ -528,9 +537,9 @@
               <i data-lucide="file-code-2" class="w-3.5 h-3.5"></i>
               <span>加固边界与故障审计</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">确定性且安全的跨界故障排查</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">确定性跨界排障与默认脱敏</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              任何 <code class="font-mono text-ink-primary">.paw</code> 边界上的 <code class="font-mono text-ink-primary">None</code>、<code class="font-mono text-ink-primary">NaN</code> 或类型漂移都会写入 <code class="font-mono text-ink-primary">pa_boundary_fault.json</code>（<code class="font-mono text-ink-primary">dev</code> 模式记录可回放快照，<code class="font-mono text-ink-primary">prod</code> 模式默认脱敏）；同时 <code class="font-mono text-ink-primary">PA_E091</code> 静态拦截 <code class="font-mono text-ink-primary">.paw</code> 中的危险 <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code>/shell 调用。
+              <code class="font-mono text-ink-primary">.paw</code> 边界拦截 <code class="font-mono text-ink-primary">None</code>、<code class="font-mono text-ink-primary">NaN</code> 与类型漂移，自动写入 <code class="font-mono text-ink-primary">pa_boundary_fault.json</code>（<code class="font-mono text-ink-primary">dev</code> 留存可回放快照，<code class="font-mono text-ink-primary">prod</code> 默认脱敏）；<code class="font-mono text-ink-primary">PA_E091</code> 静态拦截 <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code>/shell 危险调用。
             </p>
           </div>
         </div>
@@ -543,14 +552,14 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-              02 / 双向无缝 Python 互操作
+              02 / 双向 Python 互操作
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              零冷启动。直接调用 Python 生态，或向 Python 输出原生 <code class="font-mono text-accent">.so</code>。
+              零冷启动。直调 Python 生态，或向 Python 交付原生 <code class="font-mono text-accent">.so</code>。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary">
-            入站零拷贝 <code class="text-ink-primary">PyBUF_READ</code> · 出站加固 C-ABI <code class="text-ink-primary">--shared</code>
+            双向零拷贝：<code class="text-ink-primary">Buffer Protocol</code> · <code class="text-ink-primary">__array_interface__</code> · <code class="text-ink-primary">DLPack</code>
           </p>
         </div>
 
@@ -561,14 +570,14 @@
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-accent">PA &rarr; PYTHON · .PAW 隔离桥接</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  只读 memoryview
+                  Buffer · __array_interface__ · DLPack
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
                 直接复用 NumPy、PyTorch 与 SQLite，无需重写技术栈
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                通过类型锁定的 <code class="font-mono text-xs text-ink-primary">.paw</code> 头文件，在 <code class="font-mono text-xs text-ink-primary">.pa</code> 中直接调用任意 Python 库。数组以只读零拷贝 <code class="font-mono text-xs text-ink-primary">memoryview</code>（<code class="font-mono text-xs text-ink-primary">PyBUF_READ</code>）跨界传入，出站 <code class="font-mono text-xs text-ink-primary">None</code>、<code class="font-mono text-xs text-ink-primary">NaN</code> 或类型异常自动落盘至 <code class="font-mono text-xs text-ink-primary">pa_boundary_fault.json</code>。
+                借助类型锁定的 <code class="font-mono text-xs text-ink-primary">.paw</code> 头文件，在 <code class="font-mono text-xs text-ink-primary">.pa</code> 中直调任意 Python 库。数组以零拷贝只读 <code class="font-mono text-xs text-ink-primary">PaBuffer</code> 视图跨界传入（兼容 Buffer Protocol、<code class="font-mono text-xs text-ink-primary">__array_interface__</code> 与 <code class="font-mono text-xs text-ink-primary">DLPack</code>），出站 <code class="font-mono text-xs text-ink-primary">None</code>、<code class="font-mono text-xs text-ink-primary">NaN</code> 或类型异常自动落盘 <code class="font-mono text-xs text-ink-primary">pa_boundary_fault.json</code>。
               </p>
             </div>
 
@@ -577,11 +586,11 @@
                 <span>bridge.paw &rarr; numpy / torch / sqlite3</span>
                 <span class="text-[#5EEAD4]">locked In &rarr; Out</span>
               </div>
-              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">sqlite3</span><span class="tok-op">,</span> <span class="tok-id">zlib</span><span class="tok-op">,</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
+              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
 
 <span class="tok-kw">def</span> <span class="tok-id">score_and_store</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">:</span> <span class="tok-id">span</span><span class="tok-op">[</span><span class="tok-id">float</span><span class="tok-op">]) -&gt;</span> <span class="tok-id">float</span><span class="tok-op">:</span>
-    <span class="tok-cm"># Zero-copy read-only view over Pa's contiguous Vec&lt;float&gt;</span>
-    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">frombuffer</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">,</span> <span class="tok-id">dtype</span><span class="tok-op">=</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">float64</span><span class="tok-op">)</span>
+    <span class="tok-cm"># Zero-copy read-only view (Buffer Protocol / __array_interface__ / DLPack)</span>
+    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">from_dlpack</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">)</span>
     <span class="tok-kw">return</span> <span class="tok-id">float</span><span class="tok-op">(</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">percentile</span><span class="tok-op">(</span><span class="tok-id">arr</span><span class="tok-op">,</span> <span class="tok-id">95.0</span><span class="tok-op">))</span></code></pre>
             </div>
           </article>
@@ -596,10 +605,10 @@
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                原地加速 Python 热循环，或编译 <code class="font-mono text-base">--shared</code> 原生扩展
+                原地加速 Python 热循环，或直出 <code class="font-mono text-base">--shared</code> 原生扩展
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                使用原地快车道（<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>）将无捕获 <code class="font-mono text-xs text-ink-primary">lambda</code>（<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>）自动编译并缓存至 <code class="font-mono text-xs text-ink-primary">0700</code> 私有目录；或使用 <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> 编译带状态的 <code class="font-mono text-xs text-ink-primary">@export</code> 内核——内置可写性/dtype/重叠缓冲区校验、窄整数溢出守卫与零泄漏 RAII 栈展开。
+                通过原地快车道（<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>）自动编译 <code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>，或用 <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> 导出 <code class="font-mono text-xs text-ink-primary">@export</code> 内核：以 <code class="font-mono text-xs text-ink-primary">span[T]</code> 原地接管连续 <code class="font-mono text-xs text-ink-primary">ndarray</code>/DLPack 内存，并将扁平 <code class="font-mono text-xs text-ink-primary">Vec[T]</code> 或 CSR <code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code> 以零拷贝 <code class="font-mono text-xs text-ink-primary">PaBuffer</code>/<code class="font-mono text-xs text-ink-primary">PaCSR</code> 直返 NumPy、PyTorch 或 JAX。
               </p>
             </div>
 
@@ -615,8 +624,8 @@
 <span class="tok-id">tot</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">reduce</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">acc</span><span class="tok-op">,</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">acc</span> <span class="tok-op">+</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span><span class="tok-op">,</span> <span class="tok-id">out</span><span class="tok-op">,</span> <span class="tok-id">0.0</span><span class="tok-op">)</span></code></pre>
             </div>
             <p class="mt-3 text-[11px] text-ink-muted">
-              需要预编译 wheel 或可定制的 <code class="font-mono text-ink-secondary">loop-template/</code> 批处理模板？
-              <a href="libpa.html" class="text-ink-secondary underline hover:text-ink-primary transition-colors">浏览 libpa 生态包</a>。
+              免编译预构建 wheel 与可定制 <code class="font-mono text-ink-secondary">loop-template/</code> 模板 &rarr;
+              <a href="libpa.html" class="text-ink-secondary underline hover:text-ink-primary transition-colors">浏览 libpa</a>
             </p>
           </article>
         </div>
@@ -629,14 +638,14 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-2">
-              03 / 人类秒级白盒可审计性
+              03 / 秒级白盒审计
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              Python 级可读性，拍扁的 C++ 内存布局。
+              Python 级可读性，C++ 级扁平内存。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary">
-            函数体零注解 · 零 GC RAII · 隔离式 <code class="text-ink-primary">.paw</code> 安全边界
+            函数体零注解 · 零 GC RAII · 隔离 <code class="text-ink-primary">.paw</code> 安全墙
           </p>
         </div>
 
@@ -647,14 +656,14 @@
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-ink-muted">函数体零类型注解</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  精简函数长度 · 低圈复杂度护栏
+                  精简函数体 · 低复杂度护栏
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
                 纯净 Python 语法，零生命周期与泛型噪音
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                每个 <code class="font-mono text-xs text-ink-primary">.pa</code> 文件都兼容标准 <code class="font-mono text-xs text-ink-primary">ast.parse</code>。审查者一眼看清业务逻辑与数据流——没有生命周期标注或模板噪音——同时在 VS Code 中悬停变量即可按需查看精确的 LLVM 布局、字节大小、步长与 RAII 所有权。
+                全量 <code class="font-mono text-xs text-ink-primary">.pa</code> 代码兼容标准 <code class="font-mono text-xs text-ink-primary">ast.parse</code>，无生命周期符号、无模板噪音。审查者一眼看清逻辑与数据流，VS Code 悬停即显 LLVM 布局、字节大小、步长与 RAII 所有权。
               </p>
             </div>
 
@@ -690,10 +699,10 @@
                   </span>
                 </div>
                 <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                  确定性内存管理、安全守卫与可审计边界
+                  确定性内存、安全守卫与可审计边界
                 </h3>
                 <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                  双向类型推导自动将容器分配到栈（<code class="font-mono text-xs text-ink-primary">[N x T]</code>）、RAII 堆（<code class="font-mono text-xs text-ink-primary">Vec[T]</code>）或扁平 CSR（<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>），全链路自带分配溢出保护、强制边界校验的 <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>、静态切片失效检测（<code class="font-mono text-xs text-ink-primary">PA_E041</code>）、编译期无数据竞争的 <code class="font-mono text-xs text-ink-primary">@parallel</code> 多核并行（<code class="font-mono text-xs text-ink-primary">PA_E042</code>，原生 <code class="font-mono text-xs text-ink-primary">pthread</code>/Win32 线程池）、默认禁用的裸指针（<code class="font-mono text-xs text-ink-primary">PA_E006</code>）、生产模式可选 <code class="font-mono text-xs text-ink-primary">--bounds-check</code>，以及面向敏感字节缓冲区的内置 <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> 与 <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code>。
+                  双向类型推导自动落位栈数组（<code class="font-mono text-xs text-ink-primary">[N x T]</code>）、RAII 堆（<code class="font-mono text-xs text-ink-primary">Vec[T]</code>）与扁平 CSR（<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>）；内置分配溢出守卫、强制越界校验 <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>、静态切片失效拦截（<code class="font-mono text-xs text-ink-primary">PA_E041</code>）、无数据竞争 <code class="font-mono text-xs text-ink-primary">@parallel</code> 多核并行（<code class="font-mono text-xs text-ink-primary">PA_E042</code>，原生 <code class="font-mono text-xs text-ink-primary">pthread</code>/Win32 线程池）、默认禁用裸指针（<code class="font-mono text-xs text-ink-primary">PA_E006</code>）、生产可选 <code class="font-mono text-xs text-ink-primary">--bounds-check</code>，以及针对敏感字节的 <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> 与 <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code>。
                 </p>
               </div>
             </div>
@@ -760,11 +769,11 @@
               04 / 原生性能与内存占用
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              C++ 级执行速度，仅占 Python 零头的内存。
+              C++ 级速度，极低内存占用。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary tabular-nums">
-            纯原生 <code class="text-ink-primary">--mode prod</code> · Linux x86-64 · 差分精度校验通过
+            纯原生 <code class="text-ink-primary">--mode prod</code> · Linux x86-64 · 差分校验通过
           </p>
         </div>
 
@@ -778,7 +787,7 @@
           <div class="bg-surface border hairline rounded-md p-5">
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">独立二进制峰值 RSS</div>
             <div class="mt-2 font-mono text-2xl sm:text-3xl font-semibold tabular-nums text-accent">1.7 MB</div>
-            <div class="mt-1 text-xs text-ink-secondary">纯 Pa 原生二进制（比 CPython 的 <span class="font-mono">17.7 MB</span> 小 <span class="font-mono text-ink-primary">10.4&times;</span>）</div>
+            <div class="mt-1 text-xs text-ink-secondary">纯 Pa 原生二进制（较 CPython <span class="font-mono">17.7 MB</span> 省 <span class="font-mono text-ink-primary">10.4&times;</span>）</div>
           </div>
           <div class="bg-surface border hairline rounded-md p-5">
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">内存低于 g++ -O2</div>
@@ -792,10 +801,10 @@
           <div class="px-5 py-3.5 border-b hairline bg-canvas flex flex-wrap items-center justify-between gap-2">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-ink-primary font-semibold">
-                原生速度与内存占用（--mode prod · 3 次中位数 · Linux x86-64）
+                原生速度与内存实测（--mode prod · 3 次中位数 · Linux x86-64）
               </p>
               <p class="text-xs text-ink-secondary mt-1">
-                零 <code class="font-mono text-ink-primary">PyObject*</code> 装箱、零 GC 开销与连续 C 布局缓冲区（每个 <code class="font-mono text-ink-primary">float64</code> 仅占 <span class="font-mono text-ink-primary">8 B</span>，Python <code class="font-mono text-ink-primary">list</code> 需 ~32–40 B）。
+                零 <code class="font-mono text-ink-primary">PyObject*</code> 装箱、零 GC 开销、连续 C 内存布局（每个 <code class="font-mono text-ink-primary">float64</code> 仅占 <span class="font-mono text-ink-primary">8 B</span>，Python <code class="font-mono text-ink-primary">list</code> 需 ~32–40 B）。
               </p>
             </div>
             <span class="font-mono text-[11px] text-accent border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -894,8 +903,8 @@
           </div>
 
           <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-            <span>纯原生 <span class="text-ink-secondary">pac build --mode prod</span>（经 <span class="text-ink-secondary">ldd</span> 验证零 <span class="text-ink-secondary">libpython</span> 依赖）；差分精度校验通过（&Delta; &lt; 1e-9 / 整数精确一致）。</span>
-            <span><code class="text-ink-secondary">.paw</code> 桥接模式 RSS 开销详见 <a href="../architecture-paw.html#paw" class="text-ink-secondary underline hover:text-ink-primary">架构文档 §07 (EN)</a>。</span>
+            <span>纯原生 <span class="text-ink-secondary">pac build --mode prod</span>（<span class="text-ink-secondary">ldd</span> 验证零 <span class="text-ink-secondary">libpython</span> 依赖）；差分校验通过（&Delta; &lt; 1e-9 / 整数精确一致）。</span>
+            <span><code class="text-ink-secondary">.paw</code> 桥接模式 RSS 详见 <a href="../architecture-paw.html#paw" class="text-ink-secondary underline hover:text-ink-primary">架构规范 §07 (EN)</a>。</span>
           </div>
         </div>
 
@@ -904,13 +913,13 @@
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-                零拷贝边界与高频跨界调用开销
+                零拷贝边界与高频跨界开销
               </p>
               <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
-                跨界零拷贝，循环内零装箱。
+                跨界零拷贝，循环零装箱。
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                基于 <code class="font-mono text-ink-primary">PyBUF_READ</code> 的零拷贝指针绑定（入站拷贝 <span class="font-mono text-ink-primary">0 B</span>）对比逐元素拆箱拷贝与动态分发开销。
+                <code class="font-mono text-ink-primary">PyBUF_READ</code> 零拷贝指针直连（入站 <span class="font-mono text-ink-primary">0 B</span> 拷贝），对比逐元素拆箱与动态分发开销。
               </p>
             </div>
             <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -1035,13 +1044,13 @@
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-                工具链体积与生产部署开销
+                工具链体积与部署开销
               </p>
               <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
-                轻量安装包，亚秒级 AOT，零依赖产物体积。
+                轻量安装包，亚秒级 AOT，零依赖产物。
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                自包含原生编译体验——无需数 GB 级工具链、漫长依赖图链接或容器冷启动 JIT 预热。
+                自包含原生编译：告别数 GB 工具链、漫长依赖链接与容器 JIT 冷启动。
               </p>
             </div>
             <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -1059,7 +1068,7 @@
             <div class="bg-surface border hairline rounded-md p-4">
               <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">编译耗时</div>
               <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#5EEAD4]">亚秒级</div>
-              <div class="mt-1 text-xs text-ink-secondary">增量 AOT 编译为 <code class="font-mono text-ink-primary">.so</code> / 二进制</div>
+              <div class="mt-1 text-xs text-ink-secondary">增量 AOT 直出 <code class="font-mono text-ink-primary">.so</code> / 二进制</div>
             </div>
             <div class="bg-surface border hairline rounded-md p-4">
               <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">交付产物</div>
@@ -1080,7 +1089,7 @@
                   <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
                     <th class="px-5 py-3 font-medium">对比维度</th>
                     <th class="px-4 py-3 font-medium text-accent">Pa (<code class="font-mono text-[11px]">pac</code>)</th>
-                    <th class="px-4 py-3 font-medium">重型编译型工具链</th>
+                    <th class="px-4 py-3 font-medium">重型编译工具链</th>
                     <th class="px-5 py-3 font-medium">运行时 JIT 框架</th>
                   </tr>
                 </thead>
@@ -1088,15 +1097,15 @@
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
                       <div class="font-medium text-ink-primary">安装体积</div>
-                      <div class="text-[11px] text-ink-muted font-mono">开发与 CI 环境下载体积</div>
+                      <div class="text-[11px] text-ink-muted font-mono">开发与 CI 下载体积</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">~25 MB wheel</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">通过 <code class="font-mono text-ink-primary">pip</code> 一次性安装裁剪 LLVM + CLI + LSP</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5"><code class="font-mono text-ink-primary">pip</code> 一步装齐裁剪 LLVM + CLI + LSP</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">500 MB &ndash; 2+ GB</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">需独立工具链管理器、完整 SDK 与依赖包缓存</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">需独立工具链管理器、完整 SDK 与依赖缓存</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">200 MB &ndash; 1+ GB</div>
@@ -1106,11 +1115,11 @@
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
                       <div class="font-medium text-ink-primary">单模块编译 / 冷启动</div>
-                      <div class="text-[11px] text-ink-muted font-mono">修改 &rarr; 原生执行迭代耗时</div>
+                      <div class="text-[11px] text-ink-muted font-mono">修改 &rarr; 原生执行耗时</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-accent tabular-nums">亚秒级 AOT</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">毫秒至 &lt;1 秒增量产出 <code class="font-mono text-ink-primary">.so</code>；零运行时预热</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">毫秒至 &lt;1 秒增量直出 <code class="font-mono text-ink-primary">.so</code>，零运行时预热</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数秒 &ndash; 30+ 秒</div>
@@ -1118,39 +1127,39 @@
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数秒级 JIT 冷启动</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">每个冷启动 Worker / 容器均需支付首次编译税</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">每次 Worker / 容器冷启动均需首次编译预热</div>
                     </td>
                   </tr>
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
                       <div class="font-medium text-ink-primary">生产部署产物</div>
-                      <div class="text-[11px] text-ink-muted font-mono">实际打包进生产镜像的内容</div>
+                      <div class="text-[11px] text-ink-muted font-mono">生产镜像实际交付物</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
-                      <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">数十 KB（约 ~50 KB <code class="font-mono">.so</code>）</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">自包含 C-ABI 扩展；生产环境无需携带任何编译器</div>
+                      <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">数十 KB（约 50 KB <code class="font-mono">.so</code>）</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">自包含 C-ABI 扩展，生产零编译器依赖</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数百 KB &ndash; 数 MB</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">含绑定胶水与运行时开销（需额外激进裁剪）</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">含绑定胶水与运行时开销，需激进裁剪</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
-                      <div class="font-mono tabular-nums text-ink-primary">生产镜像携带完整 JIT 运行时</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">生产容器必须保留编译器与后端依赖包</div>
+                      <div class="font-mono tabular-nums text-ink-primary">生产常驻完整 JIT 运行时</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">生产镜像须保留编译器与后端依赖</div>
                     </td>
                   </tr>
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
-                      <div class="font-medium text-ink-primary">独立进程运行内存</div>
+                      <div class="font-medium text-ink-primary">独立进程内存</div>
                       <div class="text-[11px] text-ink-muted font-mono">基础峰值 RSS</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-accent tabular-nums">~1.7 MB Peak RSS</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">纯原生 RAII 二进制；零 <code class="font-mono text-ink-primary">libpython</code> 与 GC 开销</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">纯原生 RAII 二进制，零 <code class="font-mono text-ink-primary">libpython</code> 与 GC 开销</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">~2 &ndash; 5 MB Peak RSS</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">紧凑原生基线；取决于具体运行时与分配器</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">紧凑原生基线，取决于运行时与分配器</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">80 &ndash; 250+ MB Peak RSS</div>
@@ -1162,8 +1171,8 @@
             </div>
 
             <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-              <span>开发机毫秒级编译；向精简生产容器交付数十 KB 零依赖 <code class="text-ink-secondary">.so</code>/<code class="text-ink-secondary">.pyd</code> 模块。</span>
-              <span>60 秒上手：<a href="quickstart.html" class="text-ink-secondary underline hover:text-ink-primary">快速开始 &rarr;</a></span>
+              <span>开发机毫秒级编译，精简生产镜像仅需数十 KB 零依赖 <code class="text-ink-secondary">.so</code>/<code class="text-ink-secondary">.pyd</code> 模块。</span>
+              <span>60 秒体验：<a href="quickstart.html" class="text-ink-secondary underline hover:text-ink-primary">快速上手 &rarr;</a></span>
             </div>
           </div>
         </div>
@@ -1199,7 +1208,7 @@
           href="../architecture.html"
           class="hover:text-ink-primary transition-colors"
         >
-          架构文档
+          架构规范
         </a>
         <a
           href="../llms.txt"

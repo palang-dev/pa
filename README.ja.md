@@ -8,11 +8,11 @@
   <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="72" height="72" />
 </p>
 
-<h1 align="center">Pa — AIネイティブ・システムプログラミング言語</h1>
+<h1 align="center">Pa — AIネイティブ・システム言語</h1>
 
 <p align="center">
-  <strong>Python構文。LLVMネイティブ速度。ゼロコピーPython連携。コードが少ないほど、APIコストも下がる。</strong><br/>
-  <strong>Pa Programming Language (<code>palang</code>)</strong> は <strong>約25 MB</strong> の自己完結型 wheel として配布され、サブ秒 AOT コンパイル、依存ゼロの Python 拡張（<code>.so</code>/<code>.pyd</code>）、およびスタンドアロン・ネイティブバイナリを提供します。
+  <strong>Python 構文。LLVM ネイティブ速度。ゼロコピー Python 連携。コードが少ないほど、APIコストも下がる。</strong><br/>
+  <strong>Pa Programming Language (<code>palang</code>)</strong> — 約 <strong>25 MB</strong> の自己完結型 wheel、サブ秒 AOT コンパイル、依存ゼロの Python 拡張（<code>.so</code>/<code>.pyd</code>）、単体ネイティブバイナリ。
 </p>
 
 <p align="center">
@@ -23,12 +23,12 @@
 </p>
 
 <p align="center">
-  <a href="https://palang.dev/ja/">公式サイト</a> ·
-  <a href="https://palang.dev/ja/quickstart.html">クイックスタート</a> ·
+  <a href="https://palang.dev/ja/">Website</a> ·
+  <a href="https://palang.dev/ja/quickstart.html">Quickstart</a> ·
   <a href="https://palang.dev/ja/libpa.html">libpa</a> ·
-  <a href="https://palang.dev/architecture.html">アーキテクチャ (EN)</a> ·
-  <a href="https://palang.dev/diagnostics.html">診断リファレンス (EN)</a> ·
-  <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md">変更履歴</a>
+  <a href="https://palang.dev/architecture.html">Architecture (EN)</a> ·
+  <a href="https://palang.dev/diagnostics.html">Diagnostics (EN)</a> ·
+  <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
 ---
@@ -110,6 +110,7 @@ pac run --mode prod hello.pa   # prod モード（AOT LLVM -O2 最適化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
+- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（17 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`json`/`csv`/`io`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
 - **AI コーディングスキル導入と構造化自己修復チェック**：
   ```bash
   pac skill --install claude     # cursor, codex, copilot, antigravity にも対応
@@ -133,6 +134,8 @@ pa/
 │   ├── paw.py, diagnostics.py, autofix.py # .paw リンタ、AI JSON 修復チケット、AST --fix パス
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/)、同梱軽量 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 障害/出力コア、pthread/Win32 プール、組込み CPython .paw ブリッジ
+│   ├── runtime_interop.h                  # 双方向ゼロコピー Buffer Protocol・__array_interface__ v3・DLPack（PaBuffer/PaCSR）
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 同梱 Python 不要ネイティブ標準ライブラリ（17 .pa モジュール + runtime/std_*.c）
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # 自動リロード対応 LSP サーバー（インレイヒント、ホバーメモリ監査カード）
 │   ├── pa/                                # Python Fast Lane（`from pa_lang import pa` + 0700 隔離キャッシュ）
@@ -168,7 +171,7 @@ pytest -q                          # コンパイラ、ランタイム、並列�
 
 **現在（`v0.1.2` alpha + `main`）：**
 - **対応環境**：Linux x86-64、macOS（arm64 / x86-64）、Windows x64、CPython 3.10–3.14。プラットフォーム wheel にホスト向け軽量 LLVM ツールチェイン（`clang` + `lld`）を同梱し、ソースインストール時は `llvmlite` / システム `clang` / `gcc` / MSVC `cl` へ自動フォールバックします。
-- **実装済み機能**：アノテーションレス `.pa` コンパイラ（`int`/`uint`/`float`/`bool`、明示幅 `int32`/`uint8`/`uint32`/`uint64`/`float32` および短縮エイリアス `i32`/`u8`/`u32`/`u64`/`f32`、`**`、ゼロコピー `str_view` スライス、`@struct`、スタック／RAII `Vec`、フラット CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` データ並列ループと静的競合検査 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、マルチファイル `.pa` モジュールインポート）、Python Fast Lane（`from pa_lang import pa`）、双方向境界検査・静的セキュリティ監査（`PA_E091`）付き `.paw` ゼロコピー CPython ブリッジ、堅牢化 `--shared` / `--abi3` C-ABI ライブラリ、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp`、VS Code 拡張。
+- **実装済み機能**：アノテーションレス `.pa` コンパイラ（`int`/`uint`/`float`/`bool`、明示幅 `int32`/`uint8`/`uint32`/`uint64`/`float32` および短縮エイリアス `i32`/`u8`/`u32`/`u64`/`f32`、`**`、ゼロコピー `str_view` スライス、`@struct`、スタック／RAII `Vec`、フラット CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` データ並列ループと静的競合検査 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、マルチファイル `.pa` モジュールインポート）、Python Fast Lane（`from pa_lang import pa`）、双方向境界検査・静的セキュリティ監査（`PA_E091`）付き `.paw` ゼロコピー CPython ブリッジ、Python Buffer Protocol・`__array_interface__` v3・DLPack v0.8/v1.0 による `--shared` / `--abi3` 双方向ゼロコピー NumPy/AI 連携（`PaBuffer` / `PaCSR` 返却および連続 `ndarray` のインプレース処理）、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp`、VS Code 拡張。
 
 **予定：**
 - [`libpa`](https://github.com/palang-dev/libpa) エコシステム（`levenshtein-pa`、`utm-pa`、`kdtree-pa`、`bm25-pa`）の拡充（ビルド済み Python 高速化 wheel および純粋 `.pa` ライブラリ）。

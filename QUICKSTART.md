@@ -59,6 +59,38 @@ Because `hello.pa` imports no `.paw` modules, it compiles to pure native machine
 
 ---
 
+## 2.3 Standalone Native Standard Library (`libpa.*`, Zero Python)
+
+For standalone CLI tools, parsers, and data pipelines with **zero `libpython` dependency**, import the 17 bundled `libpa.*` modules directly (no `-I` flags required; inspect any module's signatures with `pac sig libpa.<mod>`):
+
+- **Containers & streams:** `libpa.bytes` (`Bytes`, `bytes_view`, `b"..."`, `ByteReader`), `libpa.string`, `libpa.vec`, `libpa.map` (`Map[K, V]`), `libpa.arena` (`Arena`)
+- **Zero-copy parsing & capability I/O:** `libpa.json`, `libpa.csv`, `libpa.io` (`PA_SANDBOX` / `io_lock_policy()` / `FsDir`), `libpa.env`, `libpa.cli`
+- **Math, stats, RNG, crypto & timers:** LLVM math intrinsics + `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256 / BLAKE3), `libpa.time` (ns clocks)
+- **Networking:** `libpa.http` (sync GET/POST via `libcurl` + HTTP/1.1 socket fallback, TLS verification & `PA_ALLOW_NET`), `libpa.net` (`TcpStream`)
+
+```python
+from libpa.io import io_allow_net, io_allow_write, io_lock_policy, fs_write_text
+from libpa.http import http_get, http_ok, http_text
+from libpa.json import json_parse, json_root, json_get, json_str
+from libpa.hash import blake3_hex
+
+def main() -> int:
+    io_allow_net("api.example.com:443")
+    io_allow_write("./out")
+    io_lock_policy()
+    resp = http_get("https://api.example.com/status")
+    if http_ok(resp):
+        body = http_text(resp)
+        doc = json_parse(body)
+        name = json_str(doc, json_get(doc, json_root(doc), "service"))
+        digest = blake3_hex(body)
+        line = name + ":" + digest + "\n"
+        fs_write_text("./out/digest.txt", line)
+    return 0
+```
+
+---
+
 ## 2.5 In-Place Python Acceleration (`libpa` & `from pa_lang import pa`)
 
 Accelerate existing Python scripts without rewriting your project by climbing the 4-tier **`pa-py`** ladder:
@@ -175,7 +207,7 @@ pac build main.pa -o app && ./app
 ```
 
 How the boundary works:
-- `span[float]` crosses as a read-only `PyMemoryView_FromMemory` (**zero copy**—`np.frombuffer` reads Pa memory directly).
+- `span[float]` crosses as a read-only zero-copy `PaBuffer` exposing Python Buffer Protocol, `__array_interface__` v3, and DLPack v1.0 (`np.asarray(arr)`, `np.from_dlpack(arr)`, and `np.frombuffer(arr, dtype=np.float64)` all read Pa memory directly with zero copy).
 - **Batching rule (`PA_E002`):** calling a `.paw` function inside a `for`/`while` loop is a compile error. Pack inputs on the Pa side and cross once.
 - `.paw` sources are embedded inside the compiled binary at build time. Set `PA_PATH=dir1:dir2` to hot-override them during development.
 
@@ -228,7 +260,9 @@ pac build lib.pa --shared --mode prod -o lib.so          # or lib.pyd on Windows
 pac build lib.pa --shared --abi3 --mode prod -o lib.so   # Python 3.11+ Limited API
 ```
 
-The generated CPython wrapper enforces `PyBUF_WRITABLE` on mutated `span[T]` params, strict `dtype`/`itemsize`/endianness checks, overlapping-buffer alias rejection, and narrow-integer `OverflowError` guards. Runtime faults inside `@export` functions automatically unwind local RAII `Vec`/`String` buffers before `longjmp` and raise Python `RuntimeError` instead of terminating the host process.
+The generated CPython wrapper (`runtime_interop.h`, both standard and `--abi3`) provides bidirectional zero-copy memory interop via **Python Buffer Protocol**, **`__array_interface__` v3**, and **DLPack v0.8/v1.0**:
+- **Inbound (`ndarray` / PyTorch / JAX → Pa `span[T]`):** binds 1D/N-D C-contiguous buffers in-place (read-only or mutable) with writable-buffer checks, strict `dtype`/endianness/C-contiguity checks, cross-protocol overlapping-buffer alias rejection, and narrow-integer `OverflowError` guards.
+- **Outbound (Pa `@export -> Vec[T]` & CSR `Vec[Vec[T]]` → NumPy / AI):** moves Pa's flat heap buffer directly into a refcount-pinned `PaBuffer` (or `PaCSR` exposing `.data` and `.offsets`/`.indptr`) so `np.asarray(res)`, `np.from_dlpack(res)`, `torch.from_dlpack(res)`, `memoryview(res)`, and `res.to_numpy(shape=...)` share the exact raw pointer with zero copy. Runtime faults automatically unwind local RAII `Vec`/`String` buffers before `longjmp` and raise Python `RuntimeError`.
 
 ---
 

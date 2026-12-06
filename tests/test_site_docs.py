@@ -227,6 +227,23 @@ def test_i18n_pages_are_up_to_date_and_preserve_code_and_taglines():
             assert re.findall(r'data-copy="[^"]*"', loc_txt) == re.findall(r'data-copy="[^"]*"', en_txt), (locale, page)
         assert taglines[locale] in (SITE / locale / "index.html").read_text(encoding="utf-8")
 
+    # Chinese & Japanese typography and anti-translationese invariants
+    zh_index = (SITE / "zh" / "index.html").read_text(encoding="utf-8")
+    assert '"Noto Sans SC"' in zh_index and "AI 原生系统语言" in zh_index
+    for page in ("index.html", "quickstart.html", "libpa.html"):
+        zh_txt = (SITE / "zh" / page).read_text(encoding="utf-8")
+        for cliché in ("经由", "彻底终结", "想要", "吗？"):
+            assert cliché not in zh_txt, (page, cliché)
+
+    ja_index = (SITE / "ja" / "index.html").read_text(encoding="utf-8")
+    assert '"Noto Sans JP"' in ja_index and 'font-feature-settings: "palt"' in ja_index
+    assert "word-break: keep-all;" in ja_index and "overflow-wrap: anywhere;" in ja_index
+    assert "clamp(1.65rem, 5.5vw," in ja_index
+    for page in ("index.html", "quickstart.html", "libpa.html"):
+        ja_txt = (SITE / "ja" / page).read_text(encoding="utf-8")
+        for cliché in ("実現します", "提供します", "お探しですか"):
+            assert cliché not in ja_txt, (page, cliché)
+
 
 def test_trilingual_readmes_exist_and_cross_link():
     for fname in ("README.md", "README.zh-CN.md", "README.ja.md"):

@@ -19,7 +19,7 @@
 
 ## 12 · Repository layout & verification
 
-> **TL;DR:** The compiler, pure-Python LLVM IR emitter, C runtimes, bundled skills, LSP server, VS Code extension, and 228+ differential & hardening tests live in a single monorepo.
+> **TL;DR:** The compiler, pure-Python LLVM IR emitter, C runtimes, bundled `libpa` native stdlib, bundled skills, LSP server, VS Code extension, and 330+ differential & hardening tests live in a single monorepo.
 
 ### Project directory tree
 
@@ -28,17 +28,17 @@
 ```text
 pa/
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
+├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes, bundled stdlib/libpa/ (17 modules), pa/ fast lane, LSP, bundled skills
 ├── docs/architecture/        single-source Markdown specification (generates site/architecture*.html, site/spec/*.md, site/llms-full.txt)
-├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (< 100 MB), site doc generators
+├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (< 100 MB), site doc & i18n generators
 ├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt)
+├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt, zh/, ja/)
 ├── examples/
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
+├── tests/                    330+ pytest tests (infer, validator, codegen, libpa stdlib, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release
 ```
 
@@ -55,6 +55,6 @@ pa/
 
 ### Roadmap & non-goals
 
-- **Ecosystem packages:** Prebuilt [libpa](https://palang.dev/libpa.html) packages built on multi-file `.pa` module imports (`-I` / `PA_PATH` / `pa_lang.libs`).
+- **Bundled `libpa` native stdlib (shipped):** Zero-Python standard library (`libpa.bytes`, `string`, `vec`, `map`, `arena`, `json`, `csv`, `io`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net`) for standalone native binaries, alongside prebuilt [libpa](https://palang.dev/libpa.html) ecosystem wheels (`-I` / `PA_PATH` / `pa_lang.libs`).
 - **Low priority:** Nested `Vec` fields inside `@struct` with recursive RAII destructors (flat SoA arrays and CSR `Vec[Vec[T]]` are preferred).
 - **Non-goal:** Static `libpython` single-file binaries (incompatible with Windows/macOS CPython distributions and third-party `.pyd`/`.so` C extensions; use `pac build --bundle --with-stdlib` instead).

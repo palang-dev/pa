@@ -29,9 +29,9 @@ Zero-copy pointer binding at the boundary and flat register/stack execution insi
 
 | Compute Stage | Dynamic Containers / Conventional FFI (`Vec<T>`) | Vectorized & External Array Bridges | **Pa (`.pa` + `.paw` / `@export`)** |
 | :--- | :--- | :--- | :--- |
-| **1. Inbound** | **Full deep copy & unboxing:** unboxes each `PyObject*` element-by-element and `malloc`s a fresh native buffer | **Conditional zero-copy:** non-contiguous slices or string/object lists fall back to copying, with per-call dynamic guard & dispatch overhead | **Zero-copy physical view (`span[T]`):** contiguous buffers bind raw pointer + length via `PyBUF_READ` / `memoryview` (`0 B` copy); jagged data flattens statically to CSR (`Vec[Vec[T]]`) |
+| **1. Inbound** | **Full deep copy & unboxing:** unboxes each `PyObject*` element-by-element and `malloc`s a fresh native buffer | **Conditional zero-copy:** non-contiguous slices or string/object lists fall back to copying, with per-call dynamic guard & dispatch overhead | **Zero-copy physical view (`span[T]`):** binds contiguous `ndarray` / tensor pointers in-place (read-only or mutable) via Python Buffer Protocol, DLPack, or `__array_interface__` (`0 B` copy); jagged data flattens statically to CSR (`Vec[Vec[T]]`) |
 | **2. Compute** | **Pointer chasing & object bloat:** every element carries a `PyObject*` header and reference count | **Intermediate array round-trip tax:** branch-heavy `if`/`else` filters or state machines materialize multiple temporary arrays | **In-place register & stack compute:** loop state lives in registers, bounded containers stay on the stack (`[N x T]` / `StackVec`), zero `malloc`, zero GC |
-| **3. Outbound** | **Full re-boxing:** allocates new `PyObject*` wrappers per element into a Python list | **Framework wrapper construction:** builds tensor / ndarray metadata wrappers on every return | **Single `memcpy` into an independent RAII buffer:** cleanly isolates Python GC with zero dangling-pointer risk |
+| **3. Outbound** | **Full re-boxing:** allocates new `PyObject*` wrappers per element into a Python list | **Framework wrapper construction:** builds tensor / ndarray metadata wrappers on every return | **Zero-copy ownership move (`@export -> Vec[T]` / `Vec[Vec[T]]`):** exposes `PaBuffer` / `PaCSR` directly to NumPy/PyTorch/JAX via Buffer Protocol, `__array_interface__` v3, and DLPack v0.8/v1.0 (refcount-pinned, `0 B` copy); `.paw` returns copy once into an independent RAII `Vec[T]` |
 
 - **10M-element contiguous buffers straight into native loops:** `span[float]` binds the underlying buffer pointer with zero inbound copy (`0 B`), feeding data in-place directly into LLVM `-O2` register loops.
 - **Branch-heavy and stateful hot loops:** Complex `if`/`else` filters and state machines execute in a single flat stack/register loop with zero intermediate array allocations or dispatch tax.
@@ -81,7 +81,7 @@ def main() -> int:
 
 | Suffix | Zone | Rules & Role |
 | :--- | :--- | :--- |
-| `*.pa` | Native zone (LLVM) | 100% compiled to native machine code. May import only `pa`, `pa_lang`, and project-local `.paw` modules (`PA_E001` otherwise). |
+| `*.pa` | Native zone (LLVM) | 100% compiled to native machine code. May import `pa`, `pa_lang`, bundled `libpa.*` stdlib, project `.pa`, and `.paw` modules (`PA_E001` otherwise). |
 | `*.paw` | Crossing zone (CPython) | Standard Python (NumPy, Pandas, PIL, requests, …). Every public function requires a locked static `In -> Out` signature acting like a C header. |
 | `*.py` | Thin shell (optional) | For frameworks owning the event loop (FastAPI, Flask, Streamlit). Calls `@export` functions in a compiled `.so`/`.pyd`; holds no business logic. |
 
@@ -99,10 +99,10 @@ def main() -> int:
 | Aspect | Allowed | Rejected (Diagnostic) |
 | :--- | :--- | :--- |
 | Annotations | `@struct` fields; `@export` & `.paw` signatures; `-> T` return type on any function | Body or non-export param annotations (`PA_E005`); `Any`/`Union`/`Optional`; return mismatch (`PA_E085`) |
-| Data | Scalars, `str`, homogeneous lists, `@struct` | Heterogeneous lists (`PA_E030`), `dict` / `set` / `tuple` (`PA_E031`) |
+| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / `tuple` literals (`PA_E031`) |
 | Control flow | `if/elif/else`, `for … in range/list`, `while`, `break`, `continue`, guard returns | `try/except`, `with`, `yield`, `await`, `global`, `nonlocal`, `del` (`PA_E003`) |
-| Functions | Top-level functions, keyword calls, `libm` math builtins (`sin`, `cos`, `sqrt`, `atan2`, `exp`, `log`, `floor`, `ceil`) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
-| Views & slicing | `s[i]`, `span(arr, start, len)` | `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
+| Functions | Top-level functions, keyword calls, LLVM-intrinsic & `libm` math builtins (`sin`, `cos`, `sqrt`, `fma`, `log2`, `hypot`, `isnan`, `isfinite`, …) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
+| Views & slicing | `s[i]`, `s[a:b]`, `b[a:b]`, `span(arr, start, len)` | List slices `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
 
 ### Static readability & safety guardrails
 
@@ -146,10 +146,21 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `uint8`, `uint32` | `uint8(x)`, `uint32(x)` (`u8`, `u32`) | 1 / 4 B | Explicit narrow unsigned integers (matches NumPy `uint8`/`uint32`; short `u8`/`u32` aliases also supported). |
 | `bool` | `bool` / `bool(x)` | 1 B | Boolean scalar. |
 | `str_view` / `String` | `str` | 16 / 24 B | Read-only `{u8*, len}` view vs RAII-owned `{u8*, len, cap}` string from `+` / `+=`. |
+| `bytes_view` / `Bytes` | `b"..."` / `Bytes` | 16 / 24 B | Zero-copy byte slice (`b[a:b]`) vs RAII-owned mutable byte buffer (`Vec[u8]` layout). |
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
-| `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` — stack-backed if bounded & non-escaping (<= 64 KB), else RAII heap. |
+| `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
 | `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`, supports nested structs & fixed-list fields. |
+| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
+
+### Bundled `libpa` native standard library
+
+Standalone `.pa` programs can import the bundled zero-Python standard library (`from libpa.<mod> import ...`, inspectable via `pac sig libpa.<mod>`) with zero `-I` flags and zero `libpython` linkage:
+
+- **Containers & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex), `libpa.string`, `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator).
+- **Zero-copy parsing & capability I/O:** `libpa.json` (RFC 8259 tape), `libpa.csv` (RFC 4180), `libpa.io` (sandboxed file I/O + scoped `FsDir`), `libpa.env`, `libpa.cli`.
+- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns).
+- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
 
 ### Bidirectional fixed-point inference
 
@@ -191,12 +202,12 @@ def main() -> int:
 | Storage Tier | Condition | Compiled Representation |
 | :--- | :--- | :--- |
 | Tier 1 · Stack | Scalars, structs, constant lists (<= 64 KB), or non-escaping dynamic lists with a known constant append bound | `[N x T]` or stack-backed `StackVec`: zero `malloc`, O(1) stack pointer release. |
-| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, or > 64 KB | `Vec[T]` allocated via overflow/OOM-checked `pa_alloc_checked`/`pa_realloc_checked`; compiler frees on every exit and unwinds via TLS RAII stack on `--shared` `longjmp` faults. |
-| Tier 3 · Hard Error | Heterogeneous list (`PA_E030`), uninferable `[]` (`PA_E011`), escaping/invalidated `span` (`PA_E040`/`PA_E041`), raw `alloc`/`free` (`PA_E006` unless `--allow-unsafe`; leak/UAF `PA_E004`) | Compilation stops with a structured JSON repair ticket. |
+| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, or `libpa` RAII handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | `Vec[T]` / `HandleT` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
+| Tier 3 · Hard Error | Heterogeneous list (`PA_E030`), uninferable `[]` (`PA_E011`), escaping/invalidated `span` or borrowed view (`PA_E040`/`PA_E041`), bare handle/ptr alias (`PA_E070`), unbound owned temp (`PA_E072`), raw `alloc`/`free` (`PA_E006` unless `--allow-unsafe`; leak/UAF `PA_E004`) | Compilation stops with a structured JSON repair ticket. |
 
-### Strings & sensitive buffers
+### Strings, bytes & RAII handles
 
-Strings are UTF-8 byte slices (`len("héllo") == 6`, `s[i]` is `u8`). Concatenation (`a + b`, `s += x`) allocates an RAII-owned `String`; temporary strings must be bound to a local (`PA_E072`) so RAII owns and frees them. For secrets and keys in mutable byte buffers, use built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte comparison).
+Strings (`str_view`/`String`) and byte streams (`bytes_view`/`Bytes`) are contiguous UTF-8 / raw-byte slices (`s[i]` is `u8`, zero-copy `s[a:b]` and `b[a:b]`). Concatenation (`a + b`, `s += x`) and `libpa` constructors allocate RAII-owned heap resources; unbound owned temporaries are rejected (`PA_E072`), bare handle copies are forbidden (`PA_E070`), and views borrowed from local `Arena`/`Map`/`JsonDoc`/`CsvDoc`/`HttpResponse` owners are tracked statically across wrapper functions (`PA_E040`/`PA_E041`). For secrets and keys in mutable byte buffers, use built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte comparison).
 
 ## 06 · Runtime semantics, modes & parallelism
 
@@ -252,7 +263,7 @@ def stencil(src, dst):                 # inline parallel sub-loop
 
 ## 07 · The `.paw` boundary
 
-> **TL;DR:** `.paw` modules let native `.pa` code call any Python library (NumPy, Pandas, PIL, requests) through a static C-like header: buffers enter Python as zero-copy read-only `memoryview`s and return as RAII-owned `Vec[T]` copies, guarded by bidirectional customs and static security audits.
+> **TL;DR:** Pa provides bidirectional zero-copy memory interop with NumPy and the Python/AI ecosystem via **Python Buffer Protocol**, **`__array_interface__` v3**, and **DLPack v0.8/v1.0** (`runtime_interop.h`): `--shared` `@export` modules take over contiguous `ndarray`/tensor pointers in-place via `span[T]` and hand computed flat `Vec[T]` / CSR `Vec[Vec[T]]` buffers back zero-copy as refcount-pinned `PaBuffer` / `PaCSR` objects, while `.paw` bridges let standalone `.pa` binaries call any Python library through typed, audited headers.
 
 **data_fetcher.paw (Crossing zone · CPython)**
 
@@ -261,30 +272,57 @@ import numpy as np
 
 def fetch_series(n: i32, seed: i32) -> Vec[f64]:
     rng = np.random.default_rng(seed)
-    return np.cumsum(rng.normal(0.0, 1.0, int(n)))    # fast-path C-buffer -> RAII Vec
+    return np.cumsum(rng.normal(0.0, 1.0, int(n)))    # C-buffer / DLPack -> RAII Vec
 
 def percentile(arr: span[f64], q: f64) -> f64:
-    view = np.frombuffer(arr, dtype=np.float64)       # zero-copy read-only view
+    view = np.asarray(arr)                            # zero-copy read-only view (Buffer / __array_interface__ / DLPack)
     return float(np.percentile(view, q))
 ```
 
-### At-a-glance data flow
+### Bidirectional zero-copy interop (`--shared` / `@export` & `runtime_interop.h`)
+
+Compiled `--shared` (and `--abi3`, `Py_LIMITED_API >= 0x030B0000`) extensions link `runtime_interop.h` for zero-copy two-way memory exchange with NumPy, PyTorch, JAX, and standard Python buffers:
+
+| Direction | Pa Signature | Python / AI Side | Protocol & Ownership |
+| :--- | :--- | :--- | :--- |
+| Python -> Pa (read or in-place write) | `span[T]` (`f64`, `f32`, `i64`, `i32`, `u8`, `u32`, `u64`, `bool`) | 1D/N-D C-contiguous `np.ndarray`, `PaBuffer`, `memoryview`, `array`, PyTorch/JAX CPU tensor | **Zero-copy borrow / in-place takeover**: tries Buffer Protocol first, then **DLPack** (`kDLCPU`), then **`__array_interface__` v3**. Enforces writable checks for mutated spans, dtype/endianness/C-contiguity, and cross-protocol overlap rejection. |
+| Pa -> Python (flat 1D array) | `@export ... -> Vec[T]` | `PaBuffer` (`np.asarray(b)`, `np.from_dlpack(b)`, `memoryview(b)`, `b.to_numpy(shape=...)`) | **Zero-copy ownership move**: moves Pa's `malloc` pointer directly into `PaBuffer`; implements Buffer Protocol, `__array_interface__` v3, and DLPack v0.8/v1.0 (GIL-safe `deleter`). Memory stays pinned while any view/tensor lives and frees on GC. |
+| Pa -> Python (flattened ragged 2D) | `@export ... -> Vec[Vec[T]]` | `PaCSR` (`.data: PaBuffer[T]`, `.offsets`/`.indptr: PaBuffer[i64]`, `csr[i]`, `.to_numpy()`) | **Zero-copy CSR move**: hands Pa's statically flattened CSR `data` and `offsets` pointers straight to NumPy/SciPy/PyG without copying or re-boxing. |
+
+**zero_copy_kernel.pa (@export --shared)**
+
+```pa
+@export
+def scale_inplace(xs: span[f64], factor: f64) -> void:
+    for i in range(len(xs)):
+        xs[i] = xs[i] * factor
+
+@export
+@parallel
+def transform_out(xs: span[f64], bias: f64) -> Vec[f64]:
+    out = [0.0] * len(xs)
+    for i in range(len(xs)):
+        out[i] = xs[i] * 2.0 + bias
+    return out
+```
+
+### At-a-glance `.paw` data flow
 
 | Direction | Pa Type | Python Side | Copy & Ownership | Boundary Customs |
 | :--- | :--- | :--- | :--- | :--- |
 | In (`.pa` -> `.paw`) | `int`, `uint`, `float`, `bool`, `int32`, `uint8`, `uint32`, `float32` | `int` / `float` / `bool` | Boxed value copy | Rejects `NaN`/`Inf` (unless `@allow_nan`); narrow int `OverflowError` guard |
 | In (`.pa` -> `.paw`) | `str_view` / `String` | `str` | Strict UTF-8 decode copy | `len >= 0`, non-NULL pointer, strict UTF-8 |
-| In (`.pa` -> `.paw`) | `span[T]`, `Vec[T]`, `list[T, N]` | read-only `memoryview` | **Zero-copy** (borrows Pa memory) | `len >= 0`, non-NULL; **dev**: element-wise `NaN`/`Inf` scan on floats |
+| In (`.pa` -> `.paw`) | `span[T]`, `Vec[T]`, `list[T, N]` | read-only `PaBuffer` (Buffer / `__array_interface__` / DLPack) | **Zero-copy** (borrows Pa memory; invalidated on return) | `len >= 0`, non-NULL; **dev**: element-wise `NaN`/`Inf` scan on floats |
 | Out (`.paw` -> `.pa`) | `void` | `None` | — | Must return `None` (any other object faults) |
 | Out (`.paw` -> `.pa`) | `int`, `uint`, `float`, `bool`, `int32`, `uint8`, `uint32`, `float32` | `int` / `float` / `bool` / `np.bool_` | Unboxed value copy | Rejects `None`, type drift (`bool` != `int` != `float`), width overflow, `NaN`/`Inf` |
-| Out (`.paw` -> `.pa`) | `Vec[T]` (text via `Vec[uint8]`) | `ndarray` / `array` / `bytes` / `list` | **RAII-owned copy** (`malloc` + `memcpy`) | Buffer format & `itemsize` check (or sequence element checks); **dev**: float `NaN`/`Inf` scan |
+| Out (`.paw` -> `.pa`) | `Vec[T]` (text via `Vec[uint8]`) | `ndarray` / DLPack / `__array_interface__` / `array` / `bytes` / `list` | **RAII-owned copy** (`malloc` + `memcpy`) | 3-protocol buffer format & `itemsize` check (or sequence checks); **dev**: float `NaN`/`Inf` scan |
 
-### Inbound & outbound marshaling (`runtime_bridge.c`)
+### Inbound & outbound marshaling (`runtime_bridge.c` & `runtime_interop.h`)
 
 When `infer.py` sees `import x` and `x.paw` exists, it parses only the public function signatures as a static header. At codegen time, each call emits a marshaling stub into `pa_call_paw()` in `runtime_bridge.c`:
 
-- **Inbound (`PA_TO_PY_IN` · `.pa` -> `.paw`)** — Pre-flight customs (`check_out`) verify finite floats (unless `@allow_nan`), non-negative lengths, and non-NULL pointers (plus element-wise `NaN`/`Inf` scan in `--mode dev`). Contiguous containers wrap via `PyMemoryView_FromMemory(..., PyBUF_READ)` + `.cast()` (`i/q/B/I/Q/f/d/?`) so `np.frombuffer(arr, ...)` reads Pa memory with zero copy. Strings decode as strict UTF-8; scalars box directly.
-- **Outbound (`PY_TO_PA_OUT` · `.paw` -> `.pa`)** — Strict unboxing catches Python exceptions, rejects `None` for non-`void`, blocks `bool`/`int`/`float` drift, enforces width bounds, and blocks `NaN`/`Inf`. C-contiguous buffers (`ndarray`, `array.array`, `bytes`, `memoryview`) validate format & `itemsize` via `PyObject_GetBuffer` and copy once (`malloc` + `memcpy`) into an RAII-owned `Vec[T]`. Plain `list`/`tuple` falls back to `PySequence_Fast` with per-element validation.
+- **Inbound (`PA_TO_PY_IN` · `.pa` -> `.paw`)** — Pre-flight customs (`check_out`) verify finite floats (unless `@allow_nan`), non-negative lengths, and non-NULL pointers (plus element-wise `NaN`/`Inf` scan in `--mode dev`). Contiguous containers wrap in a borrowed read-only `PaBuffer` exposing Buffer Protocol, `__array_interface__` v3, and DLPack v1.0 (`READ_ONLY`) so `np.asarray(arr)`, `np.frombuffer(arr, ...)`, and `np.from_dlpack(arr)` read Pa memory with zero copy; the view is invalidated on return.
+- **Outbound (`PY_TO_PA_OUT` · `.paw` -> `.pa`)** — Strict unboxing catches Python exceptions, rejects `None` for non-`void`, blocks `bool`/`int`/`float` drift, enforces width bounds, and blocks `NaN`/`Inf`. C-contiguous buffers (`ndarray`, `PaBuffer`, `array.array`, `bytes`, `memoryview`), DLPack tensors, and `__array_interface__` objects validate via `_pa_acquire_span` and copy once (`malloc` + `memcpy`) into an RAII-owned `Vec[T]`. Plain `list`/`tuple` falls back to `PySequence_Fast`.
 
 ### Fault isolation, security audit & embedding
 
@@ -324,15 +362,16 @@ Pure-native `.pa` binaries link zero `libpython` and run in a **2–3 MB** resid
 
 | Module | Responsibility |
 | :--- | :--- |
-| `pa_lang/types.py` | Contiguous memory type system (`i32`/`i64`/`u8`/`u32`/`u64`/`f32`/`f64`/`bool`, structs, vecs, spans), intrinsics (`parallel`, `zeroize`, `ct_eq`) & math registry. |
+| `pa_lang/types.py` & `stdlib_spec.py` | Contiguous memory type system (`i32`/`i64`/`u8`/`u32`/`u64`/`f32`/`f64`/`bool`, `Bytes`, structs, vecs, spans, RAII `HandleT`/`MapT`), LLVM math intrinsics & native stdlib primitive specs. |
 | `pa_lang/validator.py` | Subset rules, `.paw` import isolation, loop batching, `@parallel` data-race checks (`PA_E042`), `mut()` checks, definite assignment, readability limits. |
-| `pa_lang/infer.py` | Fixed-point bidirectional type inference, stack-bound escape analysis, `Vec` promotion, span-invalidation (`PA_E041`), alias & temp-string checks, LSP hints. |
+| `pa_lang/infer.py` | Fixed-point bidirectional type inference, stack-bound escape analysis, `Vec` promotion, cross-function borrow & invalidation tracking (`PA_E040`/`PA_E041`), handle alias & temp-resource checks (`PA_E070`/`PA_E072`), LSP hints. |
 | `pa_lang/paw.py` | `.paw` signature header parser, static security audit (`PA_E091`, `PA_W002`), and dev-mode deep static lint (`PA_E083`, `PA_E084`). |
 | `pa_lang/diagnostics.py` | Structured JSON repair tickets and `PA_E030` `@struct` surgery engine. |
-| `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup, `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
-| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers with buffer & overflow checks. |
+| `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, LLVM math intrinsics (`llvm.*.f64`), `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup (`pa_raii_push_dtor`), `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
+| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, on-demand `runtime_stdlib.c` linking, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers. |
+| `pa_lang/stdlib/libpa/` & `runtime_stdlib.c` | Bundled zero-Python native standard library (17 `.pa` modules + modular C runtime `runtime/std_*.c`: `Bytes`/`Map`/`Arena`, zero-copy JSON/CSV, capability-sandboxed I/O, RNG/SHA-256/BLAKE3/timers, sync HTTP/TCP client). |
 | `pa_lang/pa/` | Python fast lane (`from pa_lang import pa`): non-capturing `lambda` `map`/`filter`/`reduce`, contiguous buffer validator, private `0700` `.so`/`.pyd` cache. |
-| `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + RAII unwind, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge with prod snapshot redaction. |
+| `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + typed RAII unwind, CLI argv init, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge. |
 | `doctor.py` / `skills_cmd.py` / `lsp_server.py` | Pure-Python ELF / Mach-O / PE inspector (`pac doctor`/`bundle`), `pac skill` installer, and `pygls` LSP server. |
 
 ## 09 · Diagnostics for AI agents
@@ -404,7 +443,7 @@ The **VS Code extension (`vscode-pa/`)** registers `pa` and `paw` languages with
 
 ## 12 · Repository layout & verification
 
-> **TL;DR:** The compiler, pure-Python LLVM IR emitter, C runtimes, bundled skills, LSP server, VS Code extension, and 228+ differential & hardening tests live in a single monorepo.
+> **TL;DR:** The compiler, pure-Python LLVM IR emitter, C runtimes, bundled `libpa` native stdlib, bundled skills, LSP server, VS Code extension, and 330+ differential & hardening tests live in a single monorepo.
 
 ### Project directory tree
 
@@ -413,17 +452,17 @@ The **VS Code extension (`vscode-pa/`)** registers `pa` and `paw` languages with
 ```text
 pa/
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
+├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes, bundled stdlib/libpa/ (17 modules), pa/ fast lane, LSP, bundled skills
 ├── docs/architecture/        single-source Markdown specification (generates site/architecture*.html, site/spec/*.md, site/llms-full.txt)
-├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (< 100 MB), site doc generators
+├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (< 100 MB), site doc & i18n generators
 ├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt)
+├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt, zh/, ja/)
 ├── examples/
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
+├── tests/                    330+ pytest tests (infer, validator, codegen, libpa stdlib, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release
 ```
 
@@ -440,7 +479,7 @@ pa/
 
 ### Roadmap & non-goals
 
-- **Ecosystem packages:** Prebuilt [libpa](https://palang.dev/libpa.html) packages built on multi-file `.pa` module imports (`-I` / `PA_PATH` / `pa_lang.libs`).
+- **Bundled `libpa` native stdlib (shipped):** Zero-Python standard library (`libpa.bytes`, `string`, `vec`, `map`, `arena`, `json`, `csv`, `io`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net`) for standalone native binaries, alongside prebuilt [libpa](https://palang.dev/libpa.html) ecosystem wheels (`-I` / `PA_PATH` / `pa_lang.libs`).
 - **Low priority:** Nested `Vec` fields inside `@struct` with recursive RAII destructors (flat SoA arrays and CSR `Vec[Vec[T]]` are preferred).
 - **Non-goal:** Static `libpython` single-file binaries (incompatible with Windows/macOS CPython distributions and third-party `.pyd`/`.so` C extensions; use `pac build --bundle --with-stdlib` instead).
 

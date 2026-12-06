@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [Unreleased]
+
+### Added
+- **Bidirectional zero-copy NumPy / AI memory interop (`runtime_interop.h`, Buffer Protocol + `__array_interface__` v3 + DLPack v0.8/v1.0, standard & `--abi3`)**:
+  - **Pa → Python/NumPy/AI (`PaBuffer` & `PaCSR`)**: `@export` functions can now return flat `Vec[T]` (all 8 scalar dtypes) as zero-copy owned `PaBuffer` and flattened ragged CSR `Vec[Vec[T]]` as `PaCSR` (`.data`, `.offsets`/`.indptr`, row views, `.to_numpy()`), implementing Python Buffer Protocol, `__array_interface__` v3, and DLPack v0.8/v1.0 (`__dlpack__` / `__dlpack_device__` with GIL-safe deleters and refcount-pinned lifetime) so `np.asarray()`, `np.from_dlpack()`, `torch.from_dlpack()`, and `memoryview()` share Pa's raw pointer with 0 B copy.
+  - **NumPy/AI → Pa (`PaSpanLease` 3-protocol zero-copy takeover)**: `@export` `span[T]` parameters accept 1D/N-D C-contiguous `ndarray` / Buffer Protocol objects, DLPack CPU tensors (v1.0 `READ_ONLY` checked & legacy v0.8), and `__array_interface__` v3 objects zero-copy (read-only or in-place mutable) with cross-protocol alias/overlap rejection; `.paw` bridges and `from pa_lang import pa` fast lane adopt the same 3-protocol interop.
+  - **Fault-safe RAII return move**: all local heap `Vec`s register on the TLS RAII stack and move out on `return` by nulling the local slot, preventing leaks on early `--shared` `longjmp` faults and multi-branch returns.
+- **Bundled `libpa` Minimal Native Standard Library (17 zero-Python modules)**: auto-discovered via `from libpa.<mod> import ...` and `pac sig libpa.<mod>`, linking `runtime_stdlib.c` on demand with zero `libpython` dependency:
+  - **Containers & zero-copy byte streams**: `b"..."` literals, `bytes_view` / `Bytes`, `Vec` `.pop()`/`.clear()`/`.reserve()`, `libpa.bytes` (`ByteReader` endian readers, zero-copy `read_slice`, strict UTF-8 & Hex), `libpa.string` (zero-copy trim/split ranges, parse/format), `libpa.vec`, `libpa.map` (HashDoS-resistant compact RAII `Map[K, V]`), `libpa.arena` (chained-chunk bump `Arena` with compile-time `PA_E040`/`PA_E041` safety).
+  - **Zero-copy parsing & capability-sandboxed I/O**: `libpa.json` (RFC 8259 flat tape, O(1) indexing, 256-depth guard, `json_unescape`/`json_escape`), `libpa.csv` (RFC 4180), `libpa.io` (`PA_SANDBOX` / `PA_ALLOW_*` / irreversible `io_lock_policy()`, canonical path traversal defense, scoped `FsDir`), `libpa.env`, `libpa.cli` (`cli_argc`/`cli_arg`/`cli_has_flag`/`cli_get_opt`).
+  - **Math, stats, RNG, crypto & timers**: LLVM `llvm.*.f64` intrinsics (`sqrt`, `sin`, `cos`, `fma`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `isnan`/`isinf`/`isfinite`), `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (FIPS 180-4 SHA-256, HMAC-SHA256, official-vector BLAKE3 & keyed BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns clocks).
+  - **Lightweight secure HTTP & TCP client**: `libpa.http` (sync GET/POST via runtime `dlopen` `libcurl` + built-in HTTP/1.1 socket fallback with TLS verification, timeouts, response size limits, CRLF injection blocking, and `PA_ALLOW_NET`), `libpa.net` (RAII `TcpStream`).
+- **Generalized RAII handle support (`HandleT` / `pa_raii_push_dtor`)**: deterministic cleanup on normal exit and `--shared` `longjmp` unwinds, with static checks for handle aliasing (`PA_E070`), temporary resource leaks (`PA_E072`), and cross-function borrow/invalidation (`PA_E040`/`PA_E041`).
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

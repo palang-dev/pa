@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>libpa — Python と Pa Programming Language (palang) 向けビルド済みネイティブパッケージ</title>
+  <title>libpa — Python &amp; Pa Programming Language (palang) 向けビルド済みネイティブライブラリ</title>
   <link rel="icon" type="image/png" href="../pa-icon-128.png" />
   <link rel="apple-touch-icon" href="../pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Programming Language (palang) の libpa — Python 3.10–3.14+ 向けに事前コンパイルされた LLVM ネイティブパッケージ。コンパイラ不要の pip install に加え、静的 .pa インポートとカスタマイズ可能なループテンプレートを提供。"
+    content="Pa Programming Language (palang) の libpa — Python 3.10–3.14+ 向けビルド済み LLVM ネイティブパッケージ。コンパイラ不要の pip install、静的 .pa インポート、カスタムループテンプレート対応。"
   />
   <link rel="canonical" href="https://palang.dev/ja/libpa.html" />
   <link rel="alternate" hreflang="en" href="https://palang.dev/libpa.html" />
@@ -19,16 +19,16 @@
   <meta property="og:type" content="article" />
   <meta property="og:locale" content="ja_JP" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
-  <meta property="og:title" content="libpa — Python と Pa Programming Language (palang) 向けビルド済みネイティブパッケージ" />
-  <meta property="og:description" content="Pa Programming Language (palang) と LLVM でビルドされたコンパイラ不要 PyPI wheel。純 Python 比最大530倍高速、単体 Peak RSS 1.7 MB。" />
+  <meta property="og:title" content="libpa — Python &amp; Pa Programming Language (palang) 向けビルド済みネイティブライブラリ" />
+  <meta property="og:description" content="Pa Programming Language (palang) × LLVM 製のコンパイラ不要 PyPI wheel。純 Python 比最大530倍高速、単体 Peak RSS 1.7 MB。" />
   <meta property="og:url" content="https://palang.dev/ja/libpa.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="libpa — Python と Pa Programming Language (palang) 向けビルド済みネイティブパッケージ" />
-  <meta name="twitter:description" content="Pa Programming Language (palang) と LLVM でビルドされたコンパイラ不要 PyPI wheel。純 Python 比最大530倍高速、単体 Peak RSS 1.7 MB。" />
+  <meta name="twitter:title" content="libpa — Python &amp; Pa Programming Language (palang) 向けビルド済みネイティブライブラリ" />
+  <meta name="twitter:description" content="Pa Programming Language (palang) × LLVM 製のコンパイラ不要 PyPI wheel。純 Python 比最大530倍高速、単体 Peak RSS 1.7 MB。" />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <meta name="twitter:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
   <script type="application/ld+json">
@@ -58,7 +58,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
 
@@ -76,7 +76,7 @@
     body {
       background-color: #09090B;
       color: #FAFAFA;
-      font-family: 'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
     }
@@ -109,6 +109,27 @@
       background: rgba(255, 255, 255, 0.12);
       border-radius: 3px;
     }
+    /* Japanese typography: proportional kerning + clean phrase wrapping */
+    :lang(ja) body {
+      font-feature-settings: "palt";
+      line-break: strict;
+    }
+    :lang(ja) h1 {
+      font-size: clamp(1.65rem, 5.5vw, 2.35rem);
+      line-height: 1.25;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    :lang(ja) h2,
+    :lang(ja) h3 {
+      line-height: 1.3;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    :lang(ja) p {
+      word-break: auto-phrase;
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
@@ -137,19 +158,19 @@
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">
-          クイックスタート
+          Quickstart
         </a>
         <a href="libpa.html" class="text-ink-primary">
           libpa
         </a>
         <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
-          アーキテクチャ
+          Architecture
         </a>
         <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
-          診断リファレンス
+          Diagnostics
         </a>
         <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">
-          ベンチマーク
+          Benchmarks
         </a>
         <a
           href="https://github.com/palang-dev/pa"
@@ -172,7 +193,7 @@
       <button
         id="mobile-menu-btn"
         type="button"
-        aria-label="ナビゲーションを切り替え"
+        aria-label="ナビゲーション切替"
         aria-expanded="false"
         aria-controls="mobile-menu"
         class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
@@ -190,11 +211,11 @@
     </div>
 
     <nav id="mobile-menu" aria-label="モバイルナビゲーション" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
-      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">クイックスタート</a>
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 text-ink-primary">libpa</a>
-      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">アーキテクチャ</a>
-        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">診断リファレンス</a>
-      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">ベンチマーク</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">Architecture</a>
+        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">Diagnostics</a>
+      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
       <a
         href="https://github.com/palang-dev/pa"
         target="_blank"
@@ -228,10 +249,10 @@
           </div>
           <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.1] text-ink-primary">
             libpa —<br />
-            <span class="text-ink-secondary">ビルド済みネイティブライブラリを <code class="font-mono text-2xl sm:text-3xl text-ink-primary">pip install</code> で即導入。</span>
+            <span class="text-ink-secondary">ビルド済みネイティブ拡張、<wbr><code class="font-mono text-2xl sm:text-3xl text-ink-primary">pip install</code> で即導入。</span>
           </h1>
           <p class="mt-4 text-sm sm:text-[15px] leading-relaxed text-ink-secondary">
-            <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> で実装し LLVM&nbsp;<code class="font-mono text-xs text-ink-primary">-O2</code> で事前コンパイルしたアルゴリズム・科学計算パッケージ群。コンパイラ構築なしで即 import でき、純 <code class="font-mono text-xs text-ink-primary">.pa</code> ソースの静的リンクにも対応します。
+            <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> 実装・LLVM&nbsp;<code class="font-mono text-xs text-ink-primary">-O2</code> ビルド済みのアルゴリズム＆数値計算パッケージ群。コンパイラ導入なしで即 import、純 <code class="font-mono text-xs text-ink-primary">.pa</code> ソースの静的リンクにも対応。
           </p>
 
           <div class="mt-6 flex flex-wrap items-center gap-3">
@@ -239,8 +260,14 @@
               href="#packages"
               class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
             >
-              <span>パッケージを選択</span>
+              <span>パッケージ選択</span>
               <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+            </a>
+            <a
+              href="#stdlib"
+              class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
+            >
+              <span>ネイティブ標準ライブラリ</span>
             </a>
             <a
               href="#usage"
@@ -269,10 +296,10 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-              01 / パッケージカタログ &amp; インストールコマンド生成
+              01 / パッケージカタログ &amp; インストール生成
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              必要なものを選んで、コマンドを1回コピーするだけ。
+              必要なパッケージを選び、<wbr>1コマンドで導入。
             </h2>
           </div>
           <div class="flex items-center gap-2 font-mono text-[11px]">
@@ -281,7 +308,7 @@
               type="button"
               class="px-2.5 py-1.5 rounded border hairline bg-surface text-ink-secondary hover:text-ink-primary hover:bg-white/[0.04] transition-colors cursor-pointer"
             >
-              すべて選択
+              全選択
             </button>
             <button
               id="btn-clear-all"
@@ -302,7 +329,7 @@
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <span id="selected-count" class="font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded tabular-nums">
-                1件選択中
+                1件選択
               </span>
               <button
                 id="btn-copy-combined"
@@ -310,7 +337,7 @@
                 class="inline-flex items-center gap-1.5 font-mono text-[11px] bg-accent text-canvas hover:bg-[#D4C8FE] font-medium px-3 py-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <i data-lucide="copy" class="w-3.5 h-3.5"></i>
-                <span>コマンドをコピー</span>
+                <span>Copy Command</span>
               </button>
             </div>
           </div>
@@ -327,7 +354,7 @@
         <div class="mt-12">
           <div class="flex items-center justify-between gap-2 mb-4">
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-              <code class="text-ink-secondary">libpa</code> で公開予定
+              <code class="text-ink-secondary">libpa</code> ロードマップ
             </p>
             <a
               href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
@@ -335,7 +362,7 @@
               rel="noopener noreferrer"
               class="font-mono text-[11px] text-ink-secondary hover:text-ink-primary inline-flex items-center gap-1 transition-colors"
             >
-              <span>libpa-pkg skill で新パッケージを雛形生成</span>
+              <span>libpa-pkg skill でパッケージ雛形を生成</span>
               <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
             </a>
           </div>
@@ -367,7 +394,7 @@
                 <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">予定</span>
               </div>
               <p class="text-xs leading-relaxed text-ink-muted">
-                フラット CSR トークンコーパス上で動作する事前確保 Top-K バッファ付き Okapi BM25 スコアリング。
+                フラット CSR トークンコーパス上で動く事前確保 Top-K バッファ付き Okapi BM25 スコアリング。
               </p>
             </div>
           </div>
@@ -375,15 +402,132 @@
       </div>
     </section>
 
-    <!-- 4. SECTION 02: THREE USAGE MODES -->
+    <!-- 4. SECTION 02: BUNDLED ZERO-PYTHON NATIVE STDLIB -->
+    <section id="stdlib" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-16 lg:py-20">
+        <div class="mb-8 max-w-3xl">
+          <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+            02 / 同梱ネイティブ標準ライブラリ（Python 不要）
+          </p>
+          <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
+            単体ネイティブバイナリ向け 17 標準モジュール。
+          </h2>
+          <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
+            <code class="font-mono text-xs text-ink-primary">pa-compiler</code> に標準同梱。<code class="font-mono text-xs text-ink-primary">-I</code> 指定も <code class="font-mono text-xs text-ink-primary">libpython</code> リンクも不要。<code class="font-mono text-xs text-ink-primary">from libpa.&lt;mod&gt; import ...</code> で即導入、<code class="font-mono text-xs text-ink-primary">pac sig libpa.json</code> でシグネチャ確認。
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-accent font-semibold">01 · 安全コンテナ・ゼロコピーバイト列</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">RAII · ゼロコピー</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              Bytes・String・Vec・Map・Arena
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              ゼロコピーの <code class="font-mono text-ink-primary">bytes_view</code> / <code class="font-mono text-ink-primary">str_view</code> スライス、エンディアン対応 <code class="font-mono text-ink-primary">ByteReader</code>、UTF-8/Hex 変換、HashDoS 耐性コンパクト <code class="font-mono text-ink-primary">Map[K, V]</code>、チェーンチャンク式 <code class="font-mono text-ink-primary">Arena</code> を静的ライフタイム検証付きで提供（<code class="font-mono text-ink-primary">PA_E040</code>/<code class="font-mono text-ink-primary">PA_E041</code>/<code class="font-mono text-ink-primary">PA_E070</code>）。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.bytes</span> · <span class="text-ink-secondary">libpa.string</span> · <span class="text-ink-secondary">libpa.vec</span> · <span class="text-ink-secondary">libpa.map</span> · <span class="text-ink-secondary">libpa.arena</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-accent font-semibold">02 · ゼロコピー解析・権限制御 I/O</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">サンドボックス</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              ゼロコピー JSON / CSV・ファイル・環境変数・CLI
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              O(1) 参照の RFC 8259 フラットテープ JSON / RFC 4180 CSV パーサ、ケイパビリティ制御 I/O（<code class="font-mono text-ink-primary">PA_SANDBOX</code>・<code class="font-mono text-ink-primary">io_lock_policy()</code>・ディレクトリトラバーサル防御付き <code class="font-mono text-ink-primary">FsDir</code>）、ゼロコピー CLI 引数。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">03 · 数学統計・暗号ハッシュ・タイマー</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">LLVM 組み込み命令</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              LLVM 数学・統計・乱数・SHA-256 / BLAKE3・ナノ秒時計
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              ハードウェア <code class="font-mono text-ink-primary">llvm.*.f64</code> 組み込み命令（<code class="font-mono text-ink-primary">sqrt</code>、<code class="font-mono text-ink-primary">sin</code>、<code class="font-mono text-ink-primary">cos</code>、<code class="font-mono text-ink-primary">fma</code>）、統計プリミティブ（<code class="font-mono text-ink-primary">mean</code>/<code class="font-mono text-ink-primary">stddev</code>/<code class="font-mono text-ink-primary">percentile</code>/<code class="font-mono text-ink-primary">softmax</code>）、<code class="font-mono text-ink-primary">Xoshiro256**</code> + OS CSPRNG、公式ベクタ検証済み SHA-256 / BLAKE3、単調ナノ秒タイマー。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.math</span> · <span class="text-ink-secondary">libpa.stats</span> · <span class="text-ink-secondary">libpa.rand</span> · <span class="text-ink-secondary">libpa.hash</span> · <span class="text-ink-secondary">libpa.time</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">04 · 軽量セキュア通信クライアント</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">TLS + サンドボックス</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              同期 HTTP/HTTPS・TCP ソケットクライアント
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              実行時ロード <code class="font-mono text-ink-primary">libcurl</code> による同期 GET/POST（TLS 証明書・ホスト検証、タイムアウト、応答サイズ上限）と内蔵 HTTP/1.1 ソケットフォールバック、CRLF インジェクション防御、<code class="font-mono text-ink-primary">PA_ALLOW_NET</code> 許可リスト、RAII <code class="font-mono text-ink-primary">TcpStream</code> を提供。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.http</span> · <span class="text-ink-secondary">libpa.net</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="mt-8 bg-canvas border hairline rounded-md overflow-hidden">
+          <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+            <span>standalone_pipeline.pa — Python 不要・libpython ゼロ依存</span>
+            <button
+              type="button"
+              class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
+              data-copy="from libpa.io import io_allow_net, io_allow_write, io_lock_policy, fs_write_text&#10;from libpa.http import http_get, http_ok, http_text&#10;from libpa.json import json_parse, json_root, json_get, json_str&#10;from libpa.hash import blake3_hex&#10;&#10;def main() -> int:&#10;    io_allow_net(&quot;api.example.com:443&quot;)&#10;    io_allow_write(&quot;./out&quot;)&#10;    io_lock_policy()&#10;    resp = http_get(&quot;https://api.example.com/status&quot;)&#10;    if http_ok(resp):&#10;        body = http_text(resp)&#10;        doc = json_parse(body)&#10;        name = json_str(doc, json_get(doc, json_root(doc), &quot;service&quot;))&#10;        digest = blake3_hex(body)&#10;        line = name + &quot;:&quot; + digest + &quot;\n&quot;&#10;        fs_write_text(&quot;./out/digest.txt&quot;, line)&#10;    return 0"
+            >
+              <i data-lucide="copy" class="w-3 h-3"></i>
+              <span>Copy</span>
+            </button>
+          </div>
+          <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-kw">from</span> <span class="tok-id">libpa.io</span> <span class="tok-kw">import</span> <span class="tok-id">io_allow_net</span><span class="tok-op">,</span> <span class="tok-id">io_allow_write</span><span class="tok-op">,</span> <span class="tok-id">io_lock_policy</span><span class="tok-op">,</span> <span class="tok-id">fs_write_text</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.http</span> <span class="tok-kw">import</span> <span class="tok-id">http_get</span><span class="tok-op">,</span> <span class="tok-id">http_ok</span><span class="tok-op">,</span> <span class="tok-id">http_text</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.json</span> <span class="tok-kw">import</span> <span class="tok-id">json_parse</span><span class="tok-op">,</span> <span class="tok-id">json_root</span><span class="tok-op">,</span> <span class="tok-id">json_get</span><span class="tok-op">,</span> <span class="tok-id">json_str</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.hash</span> <span class="tok-kw">import</span> <span class="tok-id">blake3_hex</span>
+
+<span class="tok-kw">def</span> <span class="tok-id">main</span><span class="tok-op">() -&gt;</span> <span class="tok-id">int</span><span class="tok-op">:</span>
+    <span class="tok-id">io_allow_net</span><span class="tok-op">(</span><span class="tok-id">"api.example.com:443"</span><span class="tok-op">)</span>
+    <span class="tok-id">io_allow_write</span><span class="tok-op">(</span><span class="tok-id">"./out"</span><span class="tok-op">)</span>
+    <span class="tok-id">io_lock_policy</span><span class="tok-op">()</span>
+    <span class="tok-id">resp</span> <span class="tok-op">=</span> <span class="tok-id">http_get</span><span class="tok-op">(</span><span class="tok-id">"https://api.example.com/status"</span><span class="tok-op">)</span>
+    <span class="tok-kw">if</span> <span class="tok-id">http_ok</span><span class="tok-op">(</span><span class="tok-id">resp</span><span class="tok-op">):</span>
+        <span class="tok-id">body</span> <span class="tok-op">=</span> <span class="tok-id">http_text</span><span class="tok-op">(</span><span class="tok-id">resp</span><span class="tok-op">)</span>
+        <span class="tok-id">doc</span> <span class="tok-op">=</span> <span class="tok-id">json_parse</span><span class="tok-op">(</span><span class="tok-id">body</span><span class="tok-op">)</span>
+        <span class="tok-id">name</span> <span class="tok-op">=</span> <span class="tok-id">json_str</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">,</span> <span class="tok-id">json_get</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">,</span> <span class="tok-id">json_root</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">),</span> <span class="tok-id">"service"</span><span class="tok-op">))</span>
+        <span class="tok-id">digest</span> <span class="tok-op">=</span> <span class="tok-id">blake3_hex</span><span class="tok-op">(</span><span class="tok-id">body</span><span class="tok-op">)</span>
+        <span class="tok-id">line</span> <span class="tok-op">=</span> <span class="tok-id">name</span> <span class="tok-op">+</span> <span class="tok-id">":"</span> <span class="tok-op">+</span> <span class="tok-id">digest</span> <span class="tok-op">+</span> <span class="tok-id">"\n"</span>
+        <span class="tok-id">fs_write_text</span><span class="tok-op">(</span><span class="tok-id">"./out/digest.txt"</span><span class="tok-op">,</span> <span class="tok-id">line</span><span class="tok-op">)</span>
+    <span class="tok-kw">return</span> <span class="tok-id">0</span>
+
+<span class="tok-op">$</span> <span class="tok-id">pac build --mode prod standalone_pipeline.pa -o app</span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. SECTION 03: THREE USAGE MODES -->
     <section id="usage" class="border-b hairline">
       <div class="max-w-6xl mx-auto px-6 py-20">
         <div class="mb-10 max-w-3xl">
           <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-            02 / 3つの利用モードと Python 4段階高速化ラダー
+            03 / 3つの利用モードと Python 4段階アクセラレーション
           </p>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
-            各 <code class="font-mono text-xs text-ink-primary">*-pa</code> リリースには、ビルド済みネイティブ wheel（<code class="font-mono text-xs text-ink-primary">pa-py</code> Tier 1）、<code class="font-mono text-xs text-ink-primary">pa_lang.libs</code> 経由で参照できる純 <code class="font-mono text-xs text-ink-primary">.pa</code> ソース、および単一式 Fast Lane（<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>、Tier 2）を超えるステートフル処理向け <code class="font-mono text-xs text-ink-primary">loop-template/</code>（Tier 3）を同梱。すべての wheel は堅牢な <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> ラッパー（書き込み/dtype/重複検査、オーバーフロー安全な <code class="font-mono text-xs text-ink-primary">span()</code>、狭整数 <code class="font-mono text-xs text-ink-primary">OverflowError</code>、リークゼロ RAII アンワインド）でビルドされています。
+            各 <code class="font-mono text-xs text-ink-primary">*-pa</code> リリースは、ビルド済みネイティブ wheel（<code class="font-mono text-xs text-ink-primary">pa-py</code> Tier 1）・<code class="font-mono text-xs text-ink-primary">pa_lang.libs</code> 経由の純 <code class="font-mono text-xs text-ink-primary">.pa</code> ソース・ステートフル処理向け <code class="font-mono text-xs text-ink-primary">loop-template/</code>（Tier 3、単一式 Fast Lane Tier 2 の上位層）を同梱。全 wheel が堅牢な <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> ラッパー（書き込み/dtype/重複検査、オーバーフロー安全な <code class="font-mono text-xs text-ink-primary">span()</code>、狭整数 <code class="font-mono text-xs text-ink-primary">OverflowError</code>、リークゼロ RAII アンワインド）でビルド済。
           </p>
         </div>
 
@@ -397,19 +541,19 @@
                 そのまま <code class="font-mono text-sm">pip install</code>
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                ローカルコンパイラやラッパー記述なしで PyPI から即導入できるネイティブ拡張。
+                コンパイラもラッパー記述も不要。PyPI からそのまま導入。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
                 <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
-                  <span>インストールして import</span>
+                  <span>インストール &amp; import</span>
                   <button
                     type="button"
                     class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
                     data-copy="pip install levenshtein-pa&#10;python -c &quot;import levenshtein_pa; print(levenshtein_pa.levenshtein('kitten', 'sitting'))&quot;"
                   >
                     <i data-lucide="copy" class="w-3 h-3"></i>
-                    <span>コピー</span>
+                    <span>Copy</span>
                   </button>
                 </div>
                 <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pip install levenshtein-pa</span>
@@ -429,12 +573,12 @@
           <!-- Mode 2: Pure Native .pa Static Import -->
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
-              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">02 · 純 PA 静的インポート</span>
+              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">02 · 純 PA 静的リンク</span>
               <h3 class="text-base font-semibold tracking-tight text-ink-primary">
                 静的 <code class="font-mono text-sm">.pa</code> インポート
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                各 wheel は純 <code class="font-mono text-ink-primary">pa/</code> ソースを <code class="font-mono text-ink-primary">pa_lang.libs</code> 経由で登録するため、Python ランタイムなしの単体 <code class="font-mono text-ink-primary">.pa</code> ビルドに直接リンクできます。
+                各 wheel が <code class="font-mono text-ink-primary">pa/</code> ソースを <code class="font-mono text-ink-primary">pa_lang.libs</code> へ自動登録。Python ランタイムなしの単体 <code class="font-mono text-ink-primary">.pa</code> ビルドへ直接リンク。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
@@ -446,7 +590,7 @@
                     data-copy="from levenshtein import levenshtein_str&#10;&#10;def main() -> int:&#10;    print(levenshtein_str(&quot;kitten&quot;, &quot;sitting&quot;))&#10;    return 0"
                   >
                     <i data-lucide="copy" class="w-3 h-3"></i>
-                    <span>コピー</span>
+                    <span>Copy</span>
                   </button>
                 </div>
                 <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-kw">from</span> <span class="tok-id">levenshtein</span> <span class="tok-kw">import</span> <span class="tok-id">levenshtein_str</span>
@@ -460,19 +604,19 @@
             </div>
 
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
-              <span class="text-ink-secondary">pip install</span> または <span class="text-ink-secondary">-I pa/</span> で自動検出
+              <span class="text-ink-secondary">pip install</span> / <span class="text-ink-secondary">-I pa/</span> で自動解決
             </div>
           </article>
 
           <!-- Mode 3: Custom Batch Loop Template -->
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
-              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold block mb-3">03 · カスタムループ融合ビルド</span>
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold block mb-3">03 · カスタムループ融合</span>
               <h3 class="text-base font-semibold tracking-tight text-ink-primary">
                 <code class="font-mono text-sm">loop-template/</code> でループ融合
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                Python の <code class="font-mono text-ink-primary">for</code> ループごとネイティブ側へ移行：<code class="font-mono text-ink-primary">custom_batch.pa</code> の指定ループ本体だけを編集して独自の <code class="font-mono text-ink-primary">.so</code>/<code class="font-mono text-ink-primary">.pyd</code> をビルドできます。
+                Python の <code class="font-mono text-ink-primary">for</code> ループごとネイティブ化。<code class="font-mono text-ink-primary">custom_batch.pa</code> の指定ブロックだけ編集して独自 <code class="font-mono text-ink-primary">.so</code>/<code class="font-mono text-ink-primary">.pyd</code> をビルド。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
@@ -484,7 +628,7 @@
                     data-copy="git clone https://github.com/palang-dev/libpa.git&#10;cd libpa/packages/levenshtein-pa/loop-template&#10;pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so"
                   >
                     <i data-lucide="copy" class="w-3 h-3"></i>
-                    <span>コピー</span>
+                    <span>Copy</span>
                   </button>
                 </div>
                 <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">git clone https://github.com/palang-dev/libpa.git</span>
@@ -499,7 +643,7 @@
             </div>
 
             <div class="mt-4 pt-3 border-t hairline flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-              <span><code class="text-ink-secondary">pa-compiler</code> が必要</span>
+              <span>要 <code class="text-ink-secondary">pa-compiler</code></span>
               <a
                 href="https://github.com/palang-dev/libpa/tree/main/packages/levenshtein-pa/loop-template"
                 target="_blank"
@@ -521,7 +665,7 @@
               独自の <code class="text-ink-secondary">*-pa</code> パッケージを構築
             </p>
             <p class="text-sm font-medium text-ink-primary">
-              <code class="font-mono text-xs text-accent">libpa-pkg</code> スキルで新規パッケージ、差分テスト、<code class="font-mono text-xs text-accent">loop-template/</code> を一括生成できます。
+              <code class="font-mono text-xs text-accent">libpa-pkg</code> スキルで新規パッケージ・差分テスト・<code class="font-mono text-xs text-accent">loop-template/</code> を一括生成。
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-3 shrink-0">
@@ -531,14 +675,14 @@
               rel="noopener noreferrer"
               class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
             >
-              <span>GitHub で見る</span>
+              <span>GitHub</span>
               <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
             </a>
             <a
               href="quickstart.html"
               class="inline-flex items-center gap-2 border hairline bg-canvas hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
             >
-              <span>Pa クイックスタート</span>
+              <span>Quickstart</span>
             </a>
           </div>
         </div>
@@ -555,12 +699,12 @@
         <span>&middot;</span>
         <span>MIT License</span>
         <span>&middot;</span>
-        <span>AI が書き、人間が監査するために設計</span>
+        <span>AI が書き、人間が監査するための言語</span>
       </div>
       <div class="flex items-center gap-5 font-mono">
-        <a href="index.html" class="hover:text-ink-primary transition-colors">ホーム</a>
-        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">クイックスタート</a>
-        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">アーキテクチャ</a>
+        <a href="index.html" class="hover:text-ink-primary transition-colors">Home</a>
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">Quickstart</a>
+        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">Architecture</a>
         <a
           href="https://github.com/palang-dev/libpa"
           target="_blank"
@@ -583,9 +727,9 @@
         category: 'テキスト・ハッシュ',
         origin: '純 Pa クリーンルーム実装 · Wagner–Fischer 編集距離 & 標準 64bit FNV-1a',
         description:
-          'LLVM ネイティブ機械語へコンパイルされた UTF-8 バイト単位 Levenshtein 編集距離（単発・ゼロコピー CSR バッチ）と 64bit 符号なし FNV-1a ハッシュ。',
+          'LLVM ネイティブ出力による UTF-8 バイト単位 Levenshtein 編集距離（単発・ゼロコピー CSR バッチ）と 64bit 符号なし FNV-1a ハッシュ。',
         metrics: [
-          { label: '単発呼び出し', value: '40.5×', accent: false },
+          { label: '単発呼出', value: '40.5×', accent: false },
           { label: 'loop-template', value: '530.0×', accent: true },
           { label: '純 Pa RSS', value: '1.7 MB', accent: false },
         ],
@@ -618,7 +762,7 @@
       }
     }
 
-    function flashCopied(btn, originalHtml, label = 'コピー済み') {
+    function flashCopied(btn, originalHtml, label = 'Copied') {
       btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5"></i><span>${label}</span>`;
       lucide.createIcons();
       clearTimeout(btn._timer);
@@ -631,16 +775,16 @@
     function updateCommandBar() {
       const names = PACKAGES.map((p) => p.name).filter((n) => selected.has(n));
       if (names.length === 0) {
-        cmdEl.textContent = '# 下のカタログからパッケージを1つ以上選択してください';
+        cmdEl.textContent = '# 下のカタログからパッケージを選択';
         cmdEl.classList.add('text-ink-muted');
         cmdEl.classList.remove('text-ink-primary');
-        countEl.textContent = '0件選択中';
+        countEl.textContent = '0件選択';
         copyCombinedBtn.disabled = true;
       } else {
         cmdEl.textContent = `pip install ${names.join(' ')}`;
         cmdEl.classList.remove('text-ink-muted');
         cmdEl.classList.add('text-ink-primary');
-        countEl.textContent = `${names.length}件選択中`;
+        countEl.textContent = `${names.length}件選択`;
         copyCombinedBtn.disabled = false;
       }
     }
@@ -725,7 +869,7 @@
                   rel="noopener noreferrer"
                   class="text-ink-secondary hover:text-ink-primary inline-flex items-center gap-1 transition-colors"
                 >
-                  <span>ソース</span>
+                  <span>Source</span>
                   <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
                 </a>
               </div>
