@@ -5,6 +5,16 @@ versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI m
 
 ## [Unreleased]
 
+### Added
+- **Owned RAII `@struct` (Phase 1 & Phase 2)**: `@struct` definitions may now directly own `Vec[T]`, `String`, `Bytes`, `Map[K, V]`, `StrBuf`, `Arena`, `JsonWriter`, and nested owned `@struct` fields with zero C runtime changes, deterministic field-level TLS RAII cleanup on normal exit and `--shared` `longjmp` faults, in-place construction (`Ctx(nums=[], symtab=map_str_int())`), zero-copy move-out `return`, and compile-time safety enforcement (`PA_E050`/`PA_E070`/`PA_E072`/`PA_E031`/`PA_E040`/`PA_E041`).
+- **Stage 0 pure-Pa Flat-AST bootstrap parser (`bootstrap/pac_parse.pa`)**: zero-Python standalone native CLI (`pa_ast.pa` + `pa_lex.pa` + `pa_parse.pa` + `pac_parse.pa`, 174 KB binary linking only `libc`/`libm`) using RAII `@struct ParserCtx` and `libpa.json.JsonWriter`; self-parses all 31 repository `.pa` files (501 functions, 23,641 AST nodes) with 0 errors and 100% parity against CPython `ast.parse` (**14.4× faster**, 42.8 MB/s).
+- **Native Pa scanner pilot (`pa_lang/_native_scanner.pa`)**: optional `@export` native `.so` extension accelerating `Validator` readability metrics (**47.9×**) and per-function rule pre-screening (**3.69×**) with automatic pure-Python fallback.
+
+### Fixed & Improved
+- **Fixed double-evaluation of unary `not` operands in `codegen.py`**: `not fn(mut(x))` previously evaluated its operand twice (`v_UnaryOp` called `value()` then `cond()`), causing side-effectful boolean functions to execute twice.
+- **Early `PA_E071` diagnostics + `--fix` for resized `FixedList` / `Span`**: calling `.append()` / `.pop()` / `.clear()` / `.reserve()` on fixed-size stack arrays (`[0]`, `[1, 2]`, `[0] * 4`) or borrowed `span`s now fails statically in `infer.py` (instead of late codegen `PA_E100`) and auto-repairs to dynamic `Vec` via `pac check --fix`.
+- **Faster `pac check` front-end (-44% end-to-end)**: cached `importlib.metadata.entry_points(group="pa_lang.libs")` in `modules.py`, cached bundled stdlib validation in `validator.py`, and skipped redundant cross-module mutation/boundary passes.
+
 ## [0.1.6] - 2026-12-07
 
 ### Added
