@@ -427,7 +427,7 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
     prune_inc_prefixes = (
         "d2d", "d3d", "ddraw", "dinput", "dmusic", "dplay", "dsound", "dx", "gdiplus", "gl", "mf",
         "mshtml", "msxml", "netfw", "odbc", "ole", "sapi", "shlobj", "sql", "uiautomation", "wbem",
-        "wia", "winhttp", "wininet", "winsock", "ws2", "xaml",
+        "wia", "winhttp", "wininet", "xaml",
     )
     if src_inc.is_dir():
         for item in src_inc.iterdir():
@@ -441,6 +441,7 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
         "crt2.o", "dllcrt2.o", "crtbegin.o", "crtend.o",
         "libmingw32.a", "libmingwex.a", "libucrt.a", "libucrtbase.a", "libmsvcrt.a", "libmoldname.a",
         "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a", "libm.a",
+        "libbcrypt.a", "libws2_32.a",
         "libwinpthread.a", "libpthread.a", "libgcc.a", "libgcc_eh.a",
     )
     search_libs: list[Path] = []

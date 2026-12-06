@@ -27,6 +27,12 @@
 #include <direct.h>
 #include <io.h>
 #include <sys/stat.h>
+#if !defined(S_ISDIR) && defined(_S_IFDIR)
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#if !defined(S_ISREG) && defined(_S_IFREG)
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
 #define PA_TLS __declspec(thread)
 #else
 #include <dlfcn.h>

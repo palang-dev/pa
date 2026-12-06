@@ -249,8 +249,8 @@ def _link_binary(kind: str, cc: str, objs: list[str], out: str, shared: bool,
         need_pylib = bool(paws or shared)
         win_sys_libs: list[str] = []
         if stdlib_used:
-            win_sys_libs.append("bcrypt.lib" if kind == "msvc" else "-lbcrypt")
-        if net_used:
+            win_sys_libs.extend(["bcrypt.lib", "ws2_32.lib"] if kind == "msvc" else ["-lbcrypt", "-lws2_32"])
+        elif net_used:
             win_sys_libs.append("ws2_32.lib" if kind == "msvc" else "-lws2_32")
         if kind == "msvc":
             cmd = [cc, "/nologo", "/MD", *(["/LD"] if shared else []), *objs, f"/Fe:{out}", "/link", *win_sys_libs]
