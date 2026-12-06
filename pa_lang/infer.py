@@ -1236,14 +1236,23 @@ class FuncInferer:
                 continue
             rrt = resolve(rt)
             if has_owned_field(rrt):
-                self.sink.report(
-                    "PA_E070", r,
-                    f"returning owned RAII @struct '{rrt.fmt()}' is not yet supported; initialize in caller and pass via mut()",
-                    inferred_context={"struct": rrt.fmt()},
-                    causal_chain=[f"'{rrt.fmt()}' contains owned RAII fields",
-                                  "create the struct in the caller and mutate it via mut(ctx)"],
-                )
-                continue
+                if isinstance(r.value, ast.Name) and r.value.id in self.info.params:
+                    self.sink.report(
+                        "PA_E070", r,
+                        f"cannot return borrowed parameter '{r.value.id}' of owned RAII @struct '{rrt.fmt()}' (double-free risk)",
+                        inferred_context={"param": r.value.id, "struct": rrt.fmt()},
+                        causal_chain=[f"'{r.value.id}' is borrowed from the caller",
+                                      "returning it would duplicate ownership of its RAII fields"],
+                    )
+                    continue
+                if isinstance(r.value, ast.Attribute):
+                    self.sink.report(
+                        "PA_E070", r,
+                        f"cannot return owned RAII @struct field '{ast.unparse(r.value)}' (double-free risk)",
+                        inferred_context={"expr": ast.unparse(r.value), "struct": rrt.fmt()},
+                        causal_chain=["extracting an owned sub-struct from its owner duplicates ownership"],
+                    )
+                    continue
             if has_view_field(rrt):
                 for base in sorted(self._struct_borrow_roots(r.value)):
                     if base in local_names:

@@ -149,7 +149,7 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `bytes_view` / `Bytes` | `b"..."` / `Bytes` | 16 / 24 B | Zero-copy byte slice (`b[a:b]`) vs RAII-owned mutable byte buffer (`Vec[u8]` layout). |
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
 | `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
-| `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`; supports nested structs, fixed-list fields, borrowed `span`/`str_view` view fields, and RAII-owned `Vec`/`String`/`Map`/handle fields (non-copyable). |
+| `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`; supports nested structs, fixed-list fields, borrowed `span`/`str_view` view fields, and RAII-owned `Vec`/`String`/`Map`/handle fields (non-copyable; supports move-out `return`). |
 | `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
 

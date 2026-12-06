@@ -533,6 +533,17 @@ class FnGen:
             elif isinstance(ft, Vec):
                 self.free_vec(fptr)
 
+    def null_owned_struct(self, slot, t: StructT) -> None:
+        """Clear owned pointer slots after moving an owned @struct out via `return`."""
+        for _, fptr, ft in self._iter_owned_fields(slot, t, self.b):
+            if isinstance(ft, HandleT):
+                self.b.store(ir.Constant(PTR, None), fptr)
+            elif is_csr(ft):
+                self.b.store(ir.Constant(PTR, None), self.b.gep(self.csr_data(fptr), [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+                self.b.store(ir.Constant(PTR, None), self.b.gep(self.csr_offs(fptr), [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+            elif isinstance(ft, Vec):
+                self.b.store(ir.Constant(PTR, None), self.b.gep(fptr, [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+
     def construct_owned_struct_into(self, ptr, st: StructT, call_node: ast.Call) -> None:
         """Construct an owned RAII @struct in-place into `ptr` (frees any prior owned fields first)."""
         self.free_owned_struct(ptr, st)
@@ -847,6 +858,11 @@ class FnGen:
             if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == t.name:
                 self.construct_owned_struct_into(ptr, t, val)
                 return
+            if isinstance(val, ast.Call) and not (isinstance(val.func, ast.Name) and val.func.id == "mut"):
+                self.free_owned_struct(ptr, t)
+                res = self.value(val)
+                self.b.store(res, ptr)
+                return
             self.err(f"owned RAII @struct '{t.name}' cannot be copied; construct inline or borrow via mut()", val)
         if isinstance(t, Vec) and isinstance(val, ast.List) and not val.elts:
             self.reset_vec(ptr, t)
@@ -985,7 +1001,24 @@ class FnGen:
             return self.emit_return_value(None)
         rt = resolve(self.fi.ret)
         if is_agg(rt):
-            if isinstance(rt, Vec) and isinstance(s.value, ast.Name) and s.value.id in self.slots:
+            if isinstance(rt, StructT) and has_owned_field(rt):
+                if isinstance(s.value, ast.Name) and s.value.id in self.slots:
+                    vname = s.value.id
+                    if vname in self.fi.params:
+                        self.err(f"cannot return borrowed parameter '{vname}' of owned RAII @struct '{rt.name}'", s)
+                    vslot, _ = self.slots[vname]
+                    v = self.b.load(vslot, typ=self.lt(rt))
+                    self.null_owned_struct(vslot, rt)
+                elif isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Name) and s.value.func.id == rt.name:
+                    tmp = self.alloca(self.lt(rt), "ret_owned")
+                    self.memset_zero(tmp, rt.size)
+                    self.construct_owned_struct_into(tmp, rt, s.value)
+                    v = self.b.load(tmp, typ=self.lt(rt))
+                elif isinstance(s.value, ast.Call):
+                    v = self.value(s.value)
+                else:
+                    self.err(f"cannot move owned RAII @struct '{rt.name}' from '{ast.unparse(s.value)}'", s)
+            elif isinstance(rt, Vec) and isinstance(s.value, ast.Name) and s.value.id in self.slots:
                 vname = s.value.id
                 vslot, vt = self.slots[vname]
                 if vname in self.fi.params or isinstance(vt, StackVec):
