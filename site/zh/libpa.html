@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态</title>
+  <link rel="icon" type="image/png" href="../pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="../pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
+  <meta
+    name="description"
+    content="Pa Programming Language (palang) 的 libpa 生态 — 面向 Python 3.10–3.14+ 的预编译 LLVM 原生包，零编译器 pip install 即装即用，同时支持静态 .pa 导入与可定制批处理循环模板。"
+  />
+  <link rel="canonical" href="https://palang.dev/zh/libpa.html" />
+  <link rel="alternate" hreflang="en" href="https://palang.dev/libpa.html" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://palang.dev/zh/libpa.html" />
+  <link rel="alternate" hreflang="ja" href="https://palang.dev/ja/libpa.html" />
+  <link rel="alternate" hreflang="x-default" href="https://palang.dev/libpa.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
+  <meta property="og:title" content="libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态" />
+  <meta property="og:description" content="使用 Pa Programming Language (palang) 与 LLVM 构建的零编译器 PyPI wheel：最高较纯 Python 提速 530 倍，独立峰值 RSS 仅 1.7 MB。" />
+  <meta property="og:url" content="https://palang.dev/zh/libpa.html" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态" />
+  <meta name="twitter:description" content="使用 Pa Programming Language (palang) 与 LLVM 构建的零编译器 PyPI wheel：最高较纯 Python 提速 530 倍，独立峰值 RSS 仅 1.7 MB。" />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <meta name="twitter:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "libpa — Native Prebuilt Packages for Python & Pa Programming Language (palang)",
+          "description": "Pre-compiled LLVM native packages built with the Pa Programming Language (palang). Zero compiler setup, pip install out of the box for Python 3.10–3.14+, plus zero-dependency static .pa imports.",
+          "url": "https://palang.dev/libpa.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": { "@type": "Organization", "name": "Pa Authors", "url": "https://palang.dev/" }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            { "@type": "ListItem", "position": 1, "name": "Pa Programming Language (palang)", "item": "https://palang.dev/" },
+            { "@type": "ListItem", "position": 2, "name": "libpa", "item": "https://palang.dev/libpa.html" }
+          ]
+        }
+      ]
+    }
+  </script>
+
+  <!-- Fonts: Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="../styles.css" />
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+
+    body {
+      background-color: #09090B;
+      color: #FAFAFA;
+      font-family: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    .hero-grid {
+      background-size: 48px 48px;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 0%, #000 35%, transparent 100%);
+      mask-image: radial-gradient(ellipse 75% 65% at 50% 0%, #000 35%, transparent 100%);
+    }
+
+    .hairline {
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    .tok-kw { color: #C4B5FD; }
+    .tok-id { color: #FAFAFA; }
+    .tok-op { color: #A1A1AA; }
+    .tok-cm { color: #52525B; }
+
+    pre::-webkit-scrollbar {
+      height: 6px;
+    }
+    pre::-webkit-scrollbar-track {
+      background: #111113;
+    }
+    pre::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
+
+  <!-- 1. MINIMAL NAVBAR -->
+  <header class="sticky top-0 z-50 bg-canvas border-b hairline">
+    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <a
+          href="index.html"
+          class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2"
+        >
+          <img
+            src="../pa-icon-128.png"
+            alt="Pa Programming Language (palang) logo"
+            width="28"
+            height="28"
+            decoding="async"
+            class="w-7 h-7 rounded border hairline object-cover"
+          />
+        </a>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
+          v0.1.2 · MIT
+        </span>
+      </div>
+
+      <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">
+          快速开始
+        </a>
+        <a href="libpa.html" class="text-ink-primary">
+          libpa
+        </a>
+        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
+          架构文档
+        </a>
+        <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
+          诊断参考
+        </a>
+        <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">
+          性能基准
+        </a>
+        <a
+          href="https://github.com/palang-dev/pa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
+        >
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+          <span>GitHub</span>
+        </a>
+        <div class="inline-flex items-center gap-1.5 pl-4 border-l hairline font-mono text-[11px]" role="navigation" aria-label="Language">
+          <a href="../libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+          <span class="text-ink-muted select-none">&middot;</span>
+          <span class="text-accent font-semibold" aria-current="page">中文</span>
+          <span class="text-ink-muted select-none">&middot;</span>
+          <a href="../ja/libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>
+        </div>
+      </nav>
+
+      <button
+        id="mobile-menu-btn"
+        type="button"
+        aria-label="切换导航菜单"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
+      >
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+        </svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <nav id="mobile-menu" aria-label="移动端导航" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">快速开始</a>
+      <a href="libpa.html" class="block py-2 text-ink-primary">libpa</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">架构文档</a>
+        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">诊断参考</a>
+      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">性能基准</a>
+      <a
+        href="https://github.com/palang-dev/pa"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
+      >
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+        <span>GitHub</span>
+      </a>
+      <div class="pt-2 mt-2 border-t hairline flex items-center gap-2 font-mono text-xs" role="navigation" aria-label="Language">
+        <a href="../libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+        <span class="text-ink-muted select-none">&middot;</span>
+        <span class="text-accent font-semibold" aria-current="page">中文</span>
+        <span class="text-ink-muted select-none">&middot;</span>
+        <a href="../ja/libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+
+    <!-- 2. HERO SECTION -->
+    <section class="relative overflow-hidden border-b hairline">
+      <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+      <div class="relative max-w-6xl mx-auto px-6 pt-14 pb-16 lg:pt-20 lg:pb-20">
+        <div class="max-w-2xl">
+          <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-5">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#5EEAD4]"></span>
+            <span>libpa · Pa Programming Language (palang) · 预编译 PyPI wheel · Python 3.10–3.14+</span>
+          </div>
+          <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.1] text-ink-primary">
+            libpa —<br />
+            <span class="text-ink-secondary">预编译原生加速库，<code class="font-mono text-2xl sm:text-3xl text-ink-primary">pip install</code> 即装即用。</span>
+          </h1>
+          <p class="mt-4 text-sm sm:text-[15px] leading-relaxed text-ink-secondary">
+            使用 <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> 编写并经 LLVM&nbsp;<code class="font-mono text-xs text-ink-primary">-O2</code> 编译的算法与科学计算包。无需配置本地编译器即可直接安装 import，也支持在纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 项目中静态链接源码。
+          </p>
+
+          <div class="mt-6 flex flex-wrap items-center gap-3">
+            <a
+              href="#packages"
+              class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
+            >
+              <span>选择扩展包</span>
+              <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+            </a>
+            <a
+              href="#usage"
+              class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
+            >
+              <span>使用模式</span>
+            </a>
+            <a
+              href="https://github.com/palang-dev/libpa"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary font-mono text-xs px-2 py-2.5 transition-colors"
+            >
+              <i data-lucide="github" class="w-3.5 h-3.5 text-ink-muted"></i>
+              <span>GitHub</span>
+              <i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-ink-muted"></i>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. SECTION 01: INTERACTIVE MULTI-SELECT PACKAGE BUILDER -->
+    <section id="packages" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-16 lg:py-20">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+          <div>
+            <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+              01 / 包目录与安装命令生成器
+            </p>
+            <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
+              按需勾选，一键复制安装命令。
+            </h2>
+          </div>
+          <div class="flex items-center gap-2 font-mono text-[11px]">
+            <button
+              id="btn-select-all"
+              type="button"
+              class="px-2.5 py-1.5 rounded border hairline bg-surface text-ink-secondary hover:text-ink-primary hover:bg-white/[0.04] transition-colors cursor-pointer"
+            >
+              全选
+            </button>
+            <button
+              id="btn-clear-all"
+              type="button"
+              class="px-2.5 py-1.5 rounded border hairline bg-surface text-ink-secondary hover:text-ink-primary hover:bg-white/[0.04] transition-colors cursor-pointer"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+
+        <!-- Sticky Interactive Command Output Bar -->
+        <div class="sticky top-16 z-30 mb-8 bg-surface/95 backdrop-blur border border-accent/30 rounded-md overflow-hidden shadow-lg shadow-black/40">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3">
+            <div class="flex items-center gap-2.5 font-mono text-xs sm:text-[13px] overflow-x-auto min-w-0">
+              <span class="text-accent select-none shrink-0">$</span>
+              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa</code>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <span id="selected-count" class="font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded tabular-nums">
+                已选 1 项
+              </span>
+              <button
+                id="btn-copy-combined"
+                type="button"
+                class="inline-flex items-center gap-1.5 font-mono text-[11px] bg-accent text-canvas hover:bg-[#D4C8FE] font-medium px-3 py-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                <span>复制命令</span>
+              </button>
+            </div>
+          </div>
+          <div class="px-4 py-1.5 border-t hairline bg-canvas/70 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
+            <span>预编译 Wheel：<span class="text-ink-secondary">Linux (manylinux_2_28) · macOS · Windows</span></span>
+            <span><span class="text-ink-secondary">cp310</span> + <span class="text-ink-secondary">cp311-abi3</span> (Python 3.10–3.14+)</span>
+          </div>
+        </div>
+
+        <!-- Available Packages Grid (Rendered from JS catalog) -->
+        <div id="available-packages-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-5"></div>
+
+        <!-- Planned / Upcoming Roadmap Packages -->
+        <div class="mt-12">
+          <div class="flex items-center justify-between gap-2 mb-4">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+              <code class="text-ink-secondary">libpa</code> 后续规划包
+            </p>
+            <a
+              href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="font-mono text-[11px] text-ink-secondary hover:text-ink-primary inline-flex items-center gap-1 transition-colors"
+            >
+              <span>使用 libpa-pkg skill 生成新包脚手架</span>
+              <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
+            </a>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="bg-surface/40 border border-dashed hairline rounded-md p-5">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="font-mono text-sm font-semibold text-ink-secondary">utm-pa</span>
+                <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">规划中</span>
+              </div>
+              <p class="text-xs leading-relaxed text-ink-muted">
+                WGS84 横轴墨卡托经纬度 &harr; UTM 坐标投影，支持零拷贝批处理数组。
+              </p>
+            </div>
+
+            <div class="bg-surface/40 border border-dashed hairline rounded-md p-5">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="font-mono text-sm font-semibold text-ink-secondary">kdtree-pa</span>
+                <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">规划中</span>
+              </div>
+              <p class="text-xs leading-relaxed text-ink-muted">
+                扁平数组 2D/3D 空间 KD-Tree，零指针追踪的最近邻与半径检索。
+              </p>
+            </div>
+
+            <div class="bg-surface/40 border border-dashed hairline rounded-md p-5">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <span class="font-mono text-sm font-semibold text-ink-secondary">bm25-pa</span>
+                <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">规划中</span>
+              </div>
+              <p class="text-xs leading-relaxed text-ink-muted">
+                基于扁平 CSR 词元语料的 Okapi BM25 词法打分与预分配 Top-K 缓冲区。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. SECTION 02: THREE USAGE MODES -->
+    <section id="usage" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-20">
+        <div class="mb-10 max-w-3xl">
+          <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+            02 / 三种使用模式与 Python 四阶加速阶梯
+          </p>
+          <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
+            每个 <code class="font-mono text-xs text-ink-primary">*-pa</code> 发行版同时内置预编译原生 wheel（<code class="font-mono text-xs text-ink-primary">pa-py</code> 第一阶）、通过 <code class="font-mono text-xs text-ink-primary">pa_lang.libs</code> 注册的纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 源码模块，以及面向复杂有状态循环的 <code class="font-mono text-xs text-ink-primary">loop-template/</code> 模板（第三阶，衔接第二阶单表达式 <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> 快车道）。全部 wheel 均采用加固型 <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> 包装（含可写性/dtype/重叠校验、溢出安全 <code class="font-mono text-xs text-ink-primary">span()</code>、窄整数 <code class="font-mono text-xs text-ink-primary">OverflowError</code> 与零泄漏 RAII 异常展开）。
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
+
+          <!-- Mode 1: Prebuilt PyPI Wheels -->
+          <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
+            <div>
+              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">01 · PYTHON 预编译 WHEEL</span>
+              <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+                直接 <code class="font-mono text-sm">pip install</code>
+              </h3>
+              <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+                从 PyPI 开箱即用安装原生扩展，无需本地编译器或胶水代码。
+              </p>
+
+              <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+                  <span>安装并导入</span>
+                  <button
+                    type="button"
+                    class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
+                    data-copy="pip install levenshtein-pa&#10;python -c &quot;import levenshtein_pa; print(levenshtein_pa.levenshtein('kitten', 'sitting'))&quot;"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pip install levenshtein-pa</span>
+
+<span class="tok-kw">import</span> <span class="tok-id">levenshtein_pa</span>
+
+<span class="tok-id">d</span> <span class="tok-op">=</span> <span class="tok-id">levenshtein_pa</span><span class="tok-op">.</span><span class="tok-id">levenshtein</span><span class="tok-op">(</span><span class="tok-id">"kitten"</span><span class="tok-op">,</span> <span class="tok-id">"sitting"</span><span class="tok-op">)</span>
+<span class="tok-id">h</span> <span class="tok-op">=</span> <span class="tok-id">levenshtein_pa</span><span class="tok-op">.</span><span class="tok-id">fnv1a_64</span><span class="tok-op">(</span><span class="tok-id">"foobar"</span><span class="tok-op">)</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              1:1 命名映射：<span class="text-ink-secondary">levenshtein-pa &rarr; import levenshtein_pa</span>
+            </div>
+          </article>
+
+          <!-- Mode 2: Pure Native .pa Static Import -->
+          <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
+            <div>
+              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">02 · 纯 PA 静态导入</span>
+              <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+                静态 <code class="font-mono text-sm">.pa</code> 源码导入
+              </h3>
+              <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+                每个 wheel 都会通过 <code class="font-mono text-ink-primary">pa_lang.libs</code> 自动注册纯 <code class="font-mono text-ink-primary">pa/</code> 源码，可直接用于无 Python 运行时的独立 <code class="font-mono text-ink-primary">.pa</code> 构建。
+              </p>
+
+              <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+                  <span>main.pa</span>
+                  <button
+                    type="button"
+                    class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
+                    data-copy="from levenshtein import levenshtein_str&#10;&#10;def main() -> int:&#10;    print(levenshtein_str(&quot;kitten&quot;, &quot;sitting&quot;))&#10;    return 0"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-kw">from</span> <span class="tok-id">levenshtein</span> <span class="tok-kw">import</span> <span class="tok-id">levenshtein_str</span>
+
+<span class="tok-kw">def</span> <span class="tok-id">main</span><span class="tok-op">() -&gt;</span> <span class="tok-id">int</span><span class="tok-op">:</span>
+    <span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">levenshtein_str</span><span class="tok-op">(</span><span class="tok-id">"kitten"</span><span class="tok-op">,</span> <span class="tok-id">"sitting"</span><span class="tok-op">))</span>
+    <span class="tok-kw">return</span> <span class="tok-id">0</span>
+
+<span class="tok-op">$</span> <span class="tok-id">pac run --mode prod main.pa</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              通过 <span class="text-ink-secondary">pip install</span> 或 <span class="text-ink-secondary">-I pa/</span> 自动发现
+            </div>
+          </article>
+
+          <!-- Mode 3: Custom Batch Loop Template -->
+          <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
+            <div>
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold block mb-3">03 · 定制循环融合编译</span>
+              <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+                通过 <code class="font-mono text-sm">loop-template/</code> 融合批处理循环
+              </h3>
+              <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+                将 Python <code class="font-mono text-ink-primary">for</code> 循环整段下沉至原生机器码：只需修改 <code class="font-mono text-ink-primary">custom_batch.pa</code> 中标记的循环体，即可编译专属 <code class="font-mono text-ink-primary">.so</code>/<code class="font-mono text-ink-primary">.pyd</code>。
+              </p>
+
+              <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+                  <span>克隆模板、编译并导入</span>
+                  <button
+                    type="button"
+                    class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
+                    data-copy="git clone https://github.com/palang-dev/libpa.git&#10;cd libpa/packages/levenshtein-pa/loop-template&#10;pac build --shared --mode prod -I ../pa custom_batch.pa -o custom_batch.so"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>复制</span>
+                  </button>
+                </div>
+                <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">git clone https://github.com/palang-dev/libpa.git</span>
+<span class="tok-op">$</span> <span class="tok-id">cd libpa/packages/levenshtein-pa/loop-template</span>
+<span class="tok-cm"># Edit the marked loop body in custom_batch.pa, then:</span>
+<span class="tok-op">$</span> <span class="tok-id">pac build --shared --mode prod \</span>
+    <span class="tok-id">-I ../pa custom_batch.pa -o custom_batch.so</span>
+
+<span class="tok-kw">import</span> <span class="tok-id">custom_batch</span>
+<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">custom_batch</span><span class="tok-op">.</span><span class="tok-id">filter_batch</span><span class="tok-op">(</span><span class="tok-id">q</span><span class="tok-op">,</span> <span class="tok-id">corpus</span><span class="tok-op">,</span> <span class="tok-id">offsets</span><span class="tok-op">,</span> <span class="tok-id">4</span><span class="tok-op">,</span> <span class="tok-id">out_idx</span><span class="tok-op">,</span> <span class="tok-id">out_dist</span><span class="tok-op">)</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-4 pt-3 border-t hairline flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
+              <span>需要安装 <code class="text-ink-secondary">pa-compiler</code></span>
+              <a
+                href="https://github.com/palang-dev/libpa/tree/main/packages/levenshtein-pa/loop-template"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-ink-secondary hover:text-accent inline-flex items-center gap-1 transition-colors"
+              >
+                <span>查看模板源码</span>
+                <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
+              </a>
+            </div>
+          </article>
+
+        </div>
+
+        <!-- Bottom Contribute / Quickstart CTA -->
+        <div class="mt-10 bg-surface border hairline rounded-md p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">
+              构建你自己的 <code class="text-ink-secondary">*-pa</code> 加速包
+            </p>
+            <p class="text-sm font-medium text-ink-primary">
+              使用 <code class="font-mono text-xs text-accent">libpa-pkg</code> skill 一键生成新包脚手架、差分精度测试与 <code class="font-mono text-xs text-accent">loop-template/</code>。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 shrink-0">
+            <a
+              href="https://github.com/palang-dev/libpa"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
+            >
+              <span>在 GitHub 查看</span>
+              <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+            </a>
+            <a
+              href="quickstart.html"
+              class="inline-flex items-center gap-2 border hairline bg-canvas hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
+            >
+              <span>Pa 快速开始</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="bg-canvas">
+    <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
+      <div class="flex items-center gap-3 font-mono">
+        <span class="text-ink-secondary font-semibold">Pa</span>
+        <span>&middot;</span>
+        <span>MIT License</span>
+        <span>&middot;</span>
+        <span>专为 AI 编写与人类白盒审计而生</span>
+      </div>
+      <div class="flex items-center gap-5 font-mono">
+        <a href="index.html" class="hover:text-ink-primary transition-colors">首页</a>
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">快速开始</a>
+        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">架构文档</a>
+        <a
+          href="https://github.com/palang-dev/libpa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="hover:text-ink-primary transition-colors"
+        >
+          libpa GitHub
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Real packages currently published in palang-dev/libpa/packages/
+    const PACKAGES = [
+      {
+        name: 'levenshtein-pa',
+        importName: 'levenshtein_pa',
+        version: '0.1.1',
+        category: '文本与哈希',
+        origin: '纯 Pa 净室实现 · Wagner–Fischer 编辑距离与标准 64 位 FNV-1a',
+        description:
+          '基于 LLVM 原生机器码的 UTF-8 字节级 Levenshtein 编辑距离（单次与零拷贝 CSR 批处理）及 64 位无符号 FNV-1a 哈希。',
+        metrics: [
+          { label: '单次调用', value: '40.5×', accent: false },
+          { label: 'loop-template', value: '530.0×', accent: true },
+          { label: '纯 Pa RSS', value: '1.7 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">levenshtein_pa</span>\n' +
+          '<span class="tok-id">levenshtein_pa</span><span class="tok-op">.</span><span class="tok-id">levenshtein</span><span class="tok-op">(</span><span class="tok-id">"kitten"</span><span class="tok-op">,</span> <span class="tok-id">"sitting"</span><span class="tok-op">)</span>        <span class="tok-cm"># 3</span>\n' +
+          '<span class="tok-id">levenshtein_pa</span><span class="tok-op">.</span><span class="tok-id">fnv1a_64</span><span class="tok-op">(</span><span class="tok-id">"foobar"</span><span class="tok-op">)</span>                      <span class="tok-cm"># 0x85944171f73967e8</span>\n' +
+          '<span class="tok-id">levenshtein_pa</span><span class="tok-op">.</span><span class="tok-id">levenshtein_batch</span><span class="tok-op">(</span><span class="tok-id">"kitten"</span><span class="tok-op">, [</span><span class="tok-id">"mitten"</span><span class="tok-op">])</span> <span class="tok-cm"># [1]</span>',
+        pypiUrl: 'https://pypi.org/project/levenshtein-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/levenshtein-pa',
+      },
+    ];
+
+    const selected = new Set(PACKAGES.map((p) => p.name));
+    const gridEl = document.getElementById('available-packages-grid');
+    const cmdEl = document.getElementById('combined-install-cmd');
+    const countEl = document.getElementById('selected-count');
+    const copyCombinedBtn = document.getElementById('btn-copy-combined');
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+    }
+
+    function flashCopied(btn, originalHtml, label = '已复制') {
+      btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5"></i><span>${label}</span>`;
+      lucide.createIcons();
+      clearTimeout(btn._timer);
+      btn._timer = setTimeout(() => {
+        btn.innerHTML = originalHtml;
+        lucide.createIcons();
+      }, 1500);
+    }
+
+    function updateCommandBar() {
+      const names = PACKAGES.map((p) => p.name).filter((n) => selected.has(n));
+      if (names.length === 0) {
+        cmdEl.textContent = '# 请在下方勾选一个或多个包';
+        cmdEl.classList.add('text-ink-muted');
+        cmdEl.classList.remove('text-ink-primary');
+        countEl.textContent = '已选 0 项';
+        copyCombinedBtn.disabled = true;
+      } else {
+        cmdEl.textContent = `pip install ${names.join(' ')}`;
+        cmdEl.classList.remove('text-ink-muted');
+        cmdEl.classList.add('text-ink-primary');
+        countEl.textContent = `已选 ${names.length} 项`;
+        copyCombinedBtn.disabled = false;
+      }
+    }
+
+    function renderPackages() {
+      gridEl.innerHTML = PACKAGES.map((pkg) => {
+        const isSel = selected.has(pkg.name);
+        const borderCls = isSel ? 'border-accent/60 bg-accent/[0.03]' : 'hairline bg-surface hover:border-white/20';
+        const checkCls = isSel
+          ? 'bg-accent border-accent text-canvas'
+          : 'bg-canvas border-white/20 text-transparent';
+        const metricsHtml = pkg.metrics
+          .map(
+            (m) => `
+              <div class="bg-canvas border hairline rounded px-2.5 py-1.5">
+                <div class="font-mono text-[10px] text-ink-muted">${m.label}</div>
+                <div class="font-mono text-xs font-semibold tabular-nums ${m.accent ? 'text-accent' : 'text-ink-primary'}">${m.value}</div>
+              </div>`
+          )
+          .join('');
+
+        return `
+          <article
+            data-pkg="${pkg.name}"
+            role="checkbox"
+            aria-checked="${isSel}"
+            tabindex="0"
+            class="pkg-card border ${borderCls} rounded-md p-5 flex flex-col justify-between transition-colors cursor-pointer select-none"
+          >
+            <div>
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="w-5 h-5 rounded border ${checkCls} inline-flex items-center justify-center shrink-0 transition-colors">
+                    <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <h3 class="font-mono text-base font-semibold text-ink-primary">${pkg.name}</h3>
+                      <span class="font-mono text-[10px] text-[#5EEAD4] border border-[#5EEAD4]/30 bg-[#5EEAD4]/10 px-1.5 py-0.5 rounded">v${pkg.version}</span>
+                      <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">${pkg.category}</span>
+                    </div>
+                    <p class="font-mono text-[11px] text-ink-muted mt-0.5">${pkg.origin}</p>
+                  </div>
+                </div>
+              </div>
+
+              <p class="mt-3 text-xs leading-relaxed text-ink-secondary">${pkg.description}</p>
+
+              <div class="mt-4 grid grid-cols-3 gap-2">${metricsHtml}</div>
+
+              <div class="mt-4 bg-canvas border hairline rounded overflow-hidden select-text" data-no-toggle>
+                <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+                  <span>Python</span>
+                  <span class="text-ink-secondary">import ${pkg.importName}</span>
+                </div>
+                <pre class="p-3 font-mono text-[11px] leading-[1.6] overflow-x-auto"><code>${pkg.snippet}</code></pre>
+              </div>
+            </div>
+
+            <div class="mt-4 pt-3 border-t hairline flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]" data-no-toggle>
+              <button
+                type="button"
+                class="copy-single inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-canvas px-2.5 py-1 rounded transition-colors cursor-pointer"
+                data-copy="pip install ${pkg.name}"
+              >
+                <i data-lucide="copy" class="w-3 h-3"></i>
+                <span>pip install ${pkg.name}</span>
+              </button>
+              <div class="flex items-center gap-3">
+                <a
+                  href="${pkg.pypiUrl}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-ink-secondary hover:text-accent inline-flex items-center gap-1 transition-colors"
+                >
+                  <span>PyPI</span>
+                  <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
+                </a>
+                <a
+                  href="${pkg.sourceUrl}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-ink-secondary hover:text-ink-primary inline-flex items-center gap-1 transition-colors"
+                >
+                  <span>源码</span>
+                  <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
+                </a>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      // Attach card toggle handlers
+      gridEl.querySelectorAll('.pkg-card').forEach((card) => {
+        const toggle = () => {
+          const name = card.dataset.pkg;
+          if (selected.has(name)) selected.delete(name);
+          else selected.add(name);
+          renderPackages();
+          updateCommandBar();
+        };
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('[data-no-toggle]')) return;
+          toggle();
+        });
+        card.addEventListener('keydown', (e) => {
+          if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            toggle();
+          }
+        });
+      });
+
+      // Attach individual package copy buttons
+      gridEl.querySelectorAll('.copy-single').forEach((btn) => {
+        const orig = btn.innerHTML;
+        btn.addEventListener('click', async () => {
+          await copyText(btn.dataset.copy);
+          flashCopied(btn, orig);
+        });
+      });
+
+      lucide.createIcons();
+    }
+
+    document.getElementById('btn-select-all').addEventListener('click', () => {
+      PACKAGES.forEach((p) => selected.add(p.name));
+      renderPackages();
+      updateCommandBar();
+    });
+
+    document.getElementById('btn-clear-all').addEventListener('click', () => {
+      selected.clear();
+      renderPackages();
+      updateCommandBar();
+    });
+
+    const combinedOrigHtml = copyCombinedBtn.innerHTML;
+    copyCombinedBtn.addEventListener('click', async () => {
+      if (copyCombinedBtn.disabled) return;
+      await copyText(cmdEl.textContent);
+      flashCopied(copyCombinedBtn, combinedOrigHtml);
+    });
+
+    // Usage snippet copy buttons
+    document.querySelectorAll('.copy-snippet').forEach((btn) => {
+      const orig = btn.innerHTML;
+      btn.addEventListener('click', async () => {
+        await copyText(btn.dataset.copy);
+        flashCopied(btn, orig);
+      });
+    });
+
+    // Mobile navbar menu toggle
+    const mobileBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    const iconOpen = document.getElementById('menu-icon-open');
+    const iconClose = document.getElementById('menu-icon-close');
+    if (mobileBtn && mobileMenu) {
+      const setMenu = (open) => {
+        mobileMenu.classList.toggle('hidden', !open);
+        iconOpen.classList.toggle('hidden', open);
+        iconClose.classList.toggle('hidden', !open);
+        mobileBtn.setAttribute('aria-expanded', String(open));
+      };
+      mobileBtn.addEventListener('click', () => setMenu(mobileMenu.classList.contains('hidden')));
+      mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
+    }
+
+    renderPackages();
+    updateCommandBar();
+  </script>
+</body>
+</html>

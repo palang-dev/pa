@@ -1,0 +1,1163 @@
+{
+  "common": [
+    [">Quickstart<", ">快速开始<"],
+    ["\n          Quickstart\n        ", "\n          快速开始\n        "],
+    [">Architecture<", ">架构文档<"],
+    ["\n          Architecture\n        ", "\n          架构文档\n        "],
+    [">Diagnostics<", ">诊断参考<"],
+    ["\n          Diagnostics\n        ", "\n          诊断参考\n        "],
+    [">Benchmarks<", ">性能基准<"],
+    ["\n          Benchmarks\n        ", "\n          性能基准\n        "],
+    [">Home<", ">首页<"],
+    ["\n          Home\n        ", "\n          首页\n        "],
+    ["\n          Skills\n        ", "\n          Skills\n        "],
+    ["\n          Changelog\n        ", "\n          更新日志\n        "],
+    ["aria-label=\"Toggle navigation\"", "aria-label=\"切换导航菜单\""],
+    ["aria-label=\"Mobile navigation\"", "aria-label=\"移动端导航\""],
+    ["<span>Copy</span>", "<span>复制</span>"],
+    ["<span>Copied</span>", "<span>已复制</span>"],
+    ["<span class=\"text-accent\">Copied</span>", "<span class=\"text-accent\">已复制</span>"],
+    ["label = 'Copied'", "label = '已复制'"],
+    ["<span>Built for AI authors &amp; human reviewers</span>", "<span>专为 AI 编写与人类白盒审计而生</span>"]
+  ],
+  "pages": {
+    "index.html": [
+      [
+        "<title>Pa Programming Language (palang) — AI-Native Systems Language with Python Syntax &amp; LLVM Speed</title>",
+        "<title>Pa Programming Language (palang) — Python 语法、LLVM 原生速度的 AI 原生系统编程语言</title>"
+      ],
+      [
+        "content=\"Pa Programming Language (palang) — an AI-native compiled systems programming language with Python syntax, LLVM native C++ speed, zero-copy Python interop, deterministic JSON diagnostics, and flat RAII memory.\"",
+        "content=\"Pa Programming Language (palang) — AI 原生编译型系统编程语言：100% Python 语法、LLVM 原生 C++ 速度、零拷贝 Python 互操作、确定性 JSON 诊断与扁平 RAII 内存布局。\""
+      ],
+      [
+        "content=\"Pa Programming Language (palang) — The AI-Native Systems Language\"",
+        "content=\"Pa Programming Language (palang) — AI 原生系统编程语言\""
+      ],
+      [
+        "content=\"Pa Programming Language (palang): 100% Python syntax compiled via LLVM to native C++ speed with zero-copy Python interop, flat RAII memory, and deterministic JSON diagnostics.\"",
+        "content=\"Pa Programming Language (palang)：100% Python 语法经由 LLVM 编译为原生机器码，具备零拷贝 Python 互操作、扁平 RAII 内存与确定性 JSON 诊断。\""
+      ],
+      [
+        "content=\"Pa Programming Language (palang): Python syntax compiled via LLVM to native C++ speed with zero-copy Python interop and JSON diagnostics.\"",
+        "content=\"Pa Programming Language (palang)：Python 语法经由 LLVM 编译为原生速度，提供零拷贝 Python 互操作与结构化 JSON 诊断。\""
+      ],
+      [
+        "              Pa Programming Language —<br />\n              <span class=\"text-ink-secondary\">The AI-Native Systems Language.</span>",
+        "              Pa Programming Language —<br />\n              <span class=\"text-ink-secondary\">AI 原生系统编程语言。</span>"
+      ],
+      [
+        "              <strong class=\"text-ink-primary font-medium\">palang</strong> compiles Python syntax via LLVM to native C++ speed\n              for zero-copy Python acceleration and effortless standalone execution.\n              Deterministic JSON diagnostics eliminate agent retry loops.",
+        "              <strong class=\"text-ink-primary font-medium\">palang</strong> 将标准 Python 语法经由 LLVM 编译为 C++ 级原生机器码，用于零拷贝 Python 加速与开箱即用的独立执行。确定性 JSON 诊断彻底终结 Agent 盲目重试循环。"
+      ],
+      [
+        "aria-label=\"Copy install command\"",
+        "aria-label=\"复制安装命令\""
+      ],
+      [
+        "<span>Provides <span class=\"text-ink-secondary\">pac run</span> · build --shared · LSP · doctor</span>",
+        "<span>内置 <span class=\"text-ink-secondary\">pac run</span> · build --shared · LSP · doctor</span>"
+      ],
+      [
+        "<span><span class=\"text-ink-primary\">~25 MB</span> wheel <span class=\"text-ink-muted\">&middot;</span> <span class=\"text-ink-primary\">Sub-second</span> compile <span class=\"text-ink-muted\">&middot;</span> <span class=\"text-ink-primary\">Zero-dependency</span> .so</span>",
+        "<span><span class=\"text-ink-primary\">~25 MB</span> 安装包 <span class=\"text-ink-muted\">&middot;</span> <span class=\"text-ink-primary\">亚秒级</span>编译 <span class=\"text-ink-muted\">&middot;</span> <span class=\"text-ink-primary\">零依赖</span> .so</span>"
+      ],
+      [
+        "<span>Quickstart</span>",
+        "<span>快速开始</span>"
+      ],
+      [
+        "<span>Architecture</span>",
+        "<span>架构文档</span>"
+      ],
+      [
+        "              Want prebuilt native Python wheels with no compiler setup?\n              <a href=\"libpa.html\" class=\"text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors\">Explore libpa &rarr;</a>",
+        "              想要零编译配置、开箱即用的预编译 Python 原生 wheel？\n              <a href=\"libpa.html\" class=\"text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors\">浏览 libpa &rarr;</a>"
+      ],
+      [
+        "01 / AI-Native by Design",
+        "01 / 为 AI 原生而设计"
+      ],
+      [
+        "Less code means lower bills.",
+        "更少的代码意味着更少的账单。"
+      ],
+      [
+        "            Zero-annotation syntax + 1-shot deterministic self-healing keeps LLM token spend lower\n            than established compiled languages&mdash;even with zero pre-training corpus.",
+        "            零函数体注解语法配合单轮确定性自愈闭环，即使在零预训练语料前提下，依然让 LLM Token 消耗低于传统编译型语言。"
+      ],
+      [
+        "01 · PROMPT &amp; SKILL",
+        "01 · 提示词与 SKILL 触发"
+      ],
+      [
+        "0-to-1 authoring",
+        "从 0 到 1 编写"
+      ],
+      [
+        "<span>Skill activated: pa-coder</span>",
+        "<span>已激活 Skill：pa-coder</span>"
+      ],
+      [
+        "Injects borrow rules &amp; RAII layout automatically.",
+        "自动注入借用规则与 RAII 内存布局约束。"
+      ],
+      [
+        "02 · 1-SHOT SELF-HEAL",
+        "02 · 单轮确定性自愈"
+      ],
+      [
+        "1-shot patch &mdash; zero prose guessing or retry burn.",
+        "单步精确补丁 &mdash; 告别自然语言报错猜测与多轮重试损耗。"
+      ],
+      [
+        "03 · NATIVE DELIVERY",
+        "03 · 原生产物交付"
+      ],
+      [
+        "✓ pac build --shared --mode prod passed",
+        "✓ pac build --shared --mode prod 编译通过"
+      ],
+      [
+        "<span>TOKEN &amp; COMPUTE SAVINGS</span>",
+        "<span>节省 TOKEN 与算力开销</span>"
+      ],
+      [
+        "No more prose-error guessing loops",
+        "告别自然语言报错的盲目重试循环"
+      ],
+      [
+        "              Traditional compilers emit human prose that traps coding agents in multi-turn retry loops.\n              Pa&rsquo;s structured causal chains and deterministic patches enable <strong class=\"text-ink-primary\">1-shot repair</strong>,\n              cutting LLM token spend, API cost, and wall-clock latency.",
+        "              传统编译器输出的自然语言诊断常常让编码 Agent 陷入多轮试错。Pa 的结构化因果链与确定性补丁支持<strong class=\"text-ink-primary\">单轮精确修复</strong>，显著降低 LLM Token 消耗、API 账单与端到端等待时间。"
+      ],
+      [
+        "<span>BUILT-IN AGENT SKILLS</span>",
+        "<span>内置 AGENT SKILLS</span>"
+      ],
+      [
+        "One-command skill packs",
+        "一条命令安装全套技能包"
+      ],
+      [
+        "              Ships with <code class=\"font-mono text-ink-primary\">pa-coder</code>,\n              <code class=\"font-mono text-ink-primary\">pa-py</code>,\n              <code class=\"font-mono text-ink-primary\">py-to-pa</code>, and\n              <code class=\"font-mono text-ink-primary\">cpp-to-pa</code>. Install into Claude, Cursor,\n              Codex, or Copilot with <code class=\"font-mono text-ink-primary\">pac skill --install</code>.",
+        "              随包内置 <code class=\"font-mono text-ink-primary\">pa-coder</code>、<code class=\"font-mono text-ink-primary\">pa-py</code>、<code class=\"font-mono text-ink-primary\">py-to-pa</code> 与 <code class=\"font-mono text-ink-primary\">cpp-to-pa</code>。一条 <code class=\"font-mono text-ink-primary\">pac skill --install</code> 即可安装到 Claude、Cursor、Codex 或 Copilot。"
+      ],
+      [
+        "<span>HARDENED BOUNDARIES &amp; FAULT AUDIT</span>",
+        "<span>加固边界与故障审计</span>"
+      ],
+      [
+        "Deterministic &amp; safe boundary debugging",
+        "确定性且安全的跨界故障排查"
+      ],
+      [
+        "              Any <code class=\"font-mono text-ink-primary\">.paw</code> <code class=\"font-mono text-ink-primary\">None</code>,\n              <code class=\"font-mono text-ink-primary\">NaN</code>, or type drift writes\n              <code class=\"font-mono text-ink-primary\">pa_boundary_fault.json</code> (full replay snapshot in\n              <code class=\"font-mono text-ink-primary\">dev</code>, redacted by default in <code class=\"font-mono text-ink-primary\">prod</code>),\n              while <code class=\"font-mono text-ink-primary\">PA_E091</code> blocks unsafe <code class=\"font-mono text-ink-primary\">eval</code>/<code class=\"font-mono text-ink-primary\">pickle</code>/shell calls in <code class=\"font-mono text-ink-primary\">.paw</code>.",
+        "              任何 <code class=\"font-mono text-ink-primary\">.paw</code> 边界上的 <code class=\"font-mono text-ink-primary\">None</code>、<code class=\"font-mono text-ink-primary\">NaN</code> 或类型漂移都会写入 <code class=\"font-mono text-ink-primary\">pa_boundary_fault.json</code>（<code class=\"font-mono text-ink-primary\">dev</code> 模式记录可回放快照，<code class=\"font-mono text-ink-primary\">prod</code> 模式默认脱敏）；同时 <code class=\"font-mono text-ink-primary\">PA_E091</code> 静态拦截 <code class=\"font-mono text-ink-primary\">.paw</code> 中的危险 <code class=\"font-mono text-ink-primary\">eval</code>/<code class=\"font-mono text-ink-primary\">pickle</code>/shell 调用。"
+      ],
+      [
+        "02 / Two-Way Python Interop",
+        "02 / 双向无缝 Python 互操作"
+      ],
+      [
+        "              Zero cold-start. Call Python, or ship native <code class=\"font-mono text-accent\">.so</code> to Python.",
+        "              零冷启动。直接调用 Python 生态，或向 Python 输出原生 <code class=\"font-mono text-accent\">.so</code>。"
+      ],
+      [
+        "            Zero-copy <code class=\"text-ink-primary\">PyBUF_READ</code> in · Guarded C-ABI <code class=\"text-ink-primary\">--shared</code> out",
+        "            入站零拷贝 <code class=\"text-ink-primary\">PyBUF_READ</code> · 出站加固 C-ABI <code class=\"text-ink-primary\">--shared</code>"
+      ],
+      [
+        "PA &rarr; PYTHON · .PAW BRIDGE",
+        "PA &rarr; PYTHON · .PAW 隔离桥接"
+      ],
+      [
+        "read-only memoryview",
+        "只读 memoryview"
+      ],
+      [
+        "Use NumPy, PyTorch &amp; SQLite without rewriting your stack",
+        "直接复用 NumPy、PyTorch 与 SQLite，无需重写技术栈"
+      ],
+      [
+        "                Call any Python library directly from <code class=\"font-mono text-xs text-ink-primary\">.pa</code>\n                through locked <code class=\"font-mono text-xs text-ink-primary\">.paw</code> headers.\n                Arrays cross inbound as read-only zero-copy\n                <code class=\"font-mono text-xs text-ink-primary\">memoryview</code>\n                (<code class=\"font-mono text-xs text-ink-primary\">PyBUF_READ</code>), while outbound\n                <code class=\"font-mono text-xs text-ink-primary\">None</code>,\n                <code class=\"font-mono text-xs text-ink-primary\">NaN</code>, or type drift traps cleanly\n                into <code class=\"font-mono text-xs text-ink-primary\">pa_boundary_fault.json</code>.",
+        "                通过类型锁定的 <code class=\"font-mono text-xs text-ink-primary\">.paw</code> 头文件，在 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 中直接调用任意 Python 库。数组以只读零拷贝 <code class=\"font-mono text-xs text-ink-primary\">memoryview</code>（<code class=\"font-mono text-xs text-ink-primary\">PyBUF_READ</code>）跨界传入，出站 <code class=\"font-mono text-xs text-ink-primary\">None</code>、<code class=\"font-mono text-xs text-ink-primary\">NaN</code> 或类型异常自动落盘至 <code class=\"font-mono text-xs text-ink-primary\">pa_boundary_fault.json</code>。"
+      ],
+      [
+        "PYTHON &rarr; PA · FAST LANE &amp; NATIVE MODULES",
+        "PYTHON &rarr; PA · 原地快车道与原生扩展"
+      ],
+      [
+        "zero ctypes · hardened ABI",
+        "零 ctypes · 加固 ABI"
+      ],
+      [
+        "                Accelerate Python loops in-place or compile <code class=\"font-mono text-base\">--shared</code> modules",
+        "                原地加速 Python 热循环，或编译 <code class=\"font-mono text-base\">--shared</code> 原生扩展"
+      ],
+      [
+        "                Use the in-place fast lane (<code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code>) to\n                auto-compile non-capturing <code class=\"font-mono text-xs text-ink-primary\">lambda</code> transforms\n                (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>)\n                into private <code class=\"font-mono text-xs text-ink-primary\">0700</code>-cached native kernels, or compile stateful\n                <code class=\"font-mono text-xs text-ink-primary\">@export</code> <code class=\"font-mono text-xs text-ink-primary\">.pa</code>\n                kernels with <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code>&mdash;complete with\n                writable/dtype/overlap buffer checks, narrow-int overflow guards, and leak-free RAII unwinds.",
+        "                使用原地快车道（<code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code>）将无捕获 <code class=\"font-mono text-xs text-ink-primary\">lambda</code>（<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>）自动编译并缓存至 <code class=\"font-mono text-xs text-ink-primary\">0700</code> 私有目录；或使用 <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> 编译带状态的 <code class=\"font-mono text-xs text-ink-primary\">@export</code> 内核——内置可写性/dtype/重叠缓冲区校验、窄整数溢出守卫与零泄漏 RAII 栈展开。"
+      ],
+      [
+        "in-place Python fast lane &amp; direct-import .so",
+        "Python 原地快车道与直接 import 的 .so"
+      ],
+      [
+        "              Want prebuilt wheels or customizable <code class=\"font-mono text-ink-secondary\">loop-template/</code> batch modules?\n              <a href=\"libpa.html\" class=\"text-ink-secondary underline hover:text-ink-primary transition-colors\">Explore libpa packages</a>.",
+        "              需要预编译 wheel 或可定制的 <code class=\"font-mono text-ink-secondary\">loop-template/</code> 批处理模板？\n              <a href=\"libpa.html\" class=\"text-ink-secondary underline hover:text-ink-primary transition-colors\">浏览 libpa 生态包</a>。"
+      ],
+      [
+        "03 / Human-Auditable Clarity",
+        "03 / 人类秒级白盒可审计性"
+      ],
+      [
+        "Python readability. Flat C++ layout.",
+        "Python 级可读性，拍扁的 C++ 内存布局。"
+      ],
+      [
+        "            Zero-annotation function bodies · Zero-GC RAII · Isolated <code class=\"text-ink-primary\">.paw</code> wall",
+        "            函数体零注解 · 零 GC RAII · 隔离式 <code class=\"text-ink-primary\">.paw</code> 安全边界"
+      ],
+      [
+        "ZERO-ANNOTATION BODIES",
+        "函数体零类型注解"
+      ],
+      [
+        "≤ 40 lines/fn · complexity ≤ 8",
+        "精简函数长度 · 低圈复杂度护栏"
+      ],
+      [
+        "Clean Python syntax with zero lifetime or generic noise",
+        "纯净 Python 语法，零生命周期与泛型噪音"
+      ],
+      [
+        "                Every <code class=\"font-mono text-xs text-ink-primary\">.pa</code> file parses with\n                standard <code class=\"font-mono text-xs text-ink-primary\">ast.parse</code>.\n                Human reviewers read pure logic and data flow at a glance—no lifetime sigils, no\n                template walls—while hover cards in VS Code reveal exact LLVM layout, byte size,\n                stride, and RAII ownership on demand.",
+        "                每个 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 文件都兼容标准 <code class=\"font-mono text-xs text-ink-primary\">ast.parse</code>。审查者一眼看清业务逻辑与数据流——没有生命周期标注或模板噪音——同时在 VS Code 中悬停变量即可按需查看精确的 LLVM 布局、字节大小、步长与 RAII 所有权。"
+      ],
+      [
+        "pac lsp · hover memory-audit card",
+        "pac lsp · 悬停内存审计卡片"
+      ],
+      [
+        "RAII &amp; .PAW ISOLATION WALL",
+        "RAII 与 .PAW 隔离防火墙"
+      ],
+      [
+        "Deterministic memory, safety guards &amp; auditable boundaries",
+        "确定性内存管理、安全守卫与可审计边界"
+      ],
+      [
+        "                  Bidirectional inference places containers on the stack\n                  (<code class=\"font-mono text-xs text-ink-primary\">[N x T]</code>), RAII heap\n                  (<code class=\"font-mono text-xs text-ink-primary\">Vec[T]</code>), or flat CSR\n                  (<code class=\"font-mono text-xs text-ink-primary\">Vec[Vec[T]]</code>) with overflow-checked allocations,\n                  always-checked <code class=\"font-mono text-xs text-ink-primary\">span()</code>/<code class=\"font-mono text-xs text-ink-primary\">copy()</code>,\n                  static span-invalidation (<code class=\"font-mono text-xs text-ink-primary\">PA_E041</code>), race-free multi-core\n                  <code class=\"font-mono text-xs text-ink-primary\">@parallel</code> loops (<code class=\"font-mono text-xs text-ink-primary\">PA_E042</code>, native <code class=\"font-mono text-xs text-ink-primary\">pthread</code>/Win32 pool),\n                  default-off raw pointers (<code class=\"font-mono text-xs text-ink-primary\">PA_E006</code>),\n                  optional <code class=\"font-mono text-xs text-ink-primary\">--bounds-check</code> in <code class=\"font-mono text-xs text-ink-primary\">prod</code>,\n                  and built-in <code class=\"font-mono text-xs text-ink-primary\">zeroize(mut(buf))</code> / <code class=\"font-mono text-xs text-ink-primary\">ct_eq(a, b)</code>\n                  for sensitive byte buffers.",
+        "                  双向类型推导自动将容器分配到栈（<code class=\"font-mono text-xs text-ink-primary\">[N x T]</code>）、RAII 堆（<code class=\"font-mono text-xs text-ink-primary\">Vec[T]</code>）或扁平 CSR（<code class=\"font-mono text-xs text-ink-primary\">Vec[Vec[T]]</code>），全链路自带分配溢出保护、强制边界校验的 <code class=\"font-mono text-xs text-ink-primary\">span()</code>/<code class=\"font-mono text-xs text-ink-primary\">copy()</code>、静态切片失效检测（<code class=\"font-mono text-xs text-ink-primary\">PA_E041</code>）、编译期无数据竞争的 <code class=\"font-mono text-xs text-ink-primary\">@parallel</code> 多核并行（<code class=\"font-mono text-xs text-ink-primary\">PA_E042</code>，原生 <code class=\"font-mono text-xs text-ink-primary\">pthread</code>/Win32 线程池）、默认禁用的裸指针（<code class=\"font-mono text-xs text-ink-primary\">PA_E006</code>）、生产模式可选 <code class=\"font-mono text-xs text-ink-primary\">--bounds-check</code>，以及面向敏感字节缓冲区的内置 <code class=\"font-mono text-xs text-ink-primary\">zeroize(mut(buf))</code> 与 <code class=\"font-mono text-xs text-ink-primary\">ct_eq(a, b)</code>。"
+      ],
+      [
+        "04 / Native Speed &amp; Memory Footprint",
+        "04 / 原生性能与内存占用"
+      ],
+      [
+        "C++ speed. Fraction of Python&rsquo;s RAM.",
+        "C++ 级执行速度，仅占 Python 零头的内存。"
+      ],
+      [
+        "            Pure-native <code class=\"text-ink-primary\">--mode prod</code> · Linux x86-64 · Differential-verified",
+        "            纯原生 <code class=\"text-ink-primary\">--mode prod</code> · Linux x86-64 · 差分精度校验通过"
+      ],
+      [
+        ">Peak Batch Speedup<",
+        ">批处理峰值加速比<"
+      ],
+      [
+        "10k fuzzy filter via <code class=\"font-mono text-ink-primary\">--shared</code> (<span class=\"font-mono text-ink-primary\">4.78 ms</span> vs <span class=\"font-mono\">2,532.7 ms</span> Python)",
+        "10k 模糊过滤 <code class=\"font-mono text-ink-primary\">--shared</code>（<span class=\"font-mono text-ink-primary\">4.78 ms</span> vs Python <span class=\"font-mono\">2,532.7 ms</span>）"
+      ],
+      [
+        ">Standalone Peak RSS<",
+        ">独立二进制峰值 RSS<"
+      ],
+      [
+        "Pure Pa native binary (<span class=\"font-mono text-ink-primary\">10.4&times;</span> smaller than CPython&rsquo;s <span class=\"font-mono\">17.7 MB</span>)",
+        "纯 Pa 原生二进制（比 CPython 的 <span class=\"font-mono\">17.7 MB</span> 小 <span class=\"font-mono text-ink-primary\">10.4&times;</span>）"
+      ],
+      [
+        ">Lighter Than g++ -O2<",
+        ">内存低于 g++ -O2<"
+      ],
+      [
+        "Raytracer Peak RSS (<span class=\"font-mono text-ink-primary\">2.38 MB</span> vs <span class=\"font-mono\">4.23 MB</span> C++ <code class=\"font-mono\">-O2</code>)",
+        "光线追踪峰值 RSS（<span class=\"font-mono text-ink-primary\">2.38 MB</span> vs C++ <code class=\"font-mono\">-O2</code> <span class=\"font-mono\">4.23 MB</span>）"
+      ],
+      [
+        "Native Speed &amp; Memory Footprint (--mode prod · 3&times; Median · Linux x86-64)",
+        "原生速度与内存占用（--mode prod · 3 次中位数 · Linux x86-64）"
+      ],
+      [
+        "                Zero <code class=\"font-mono text-ink-primary\">PyObject*</code> boxing, zero GC overhead, and contiguous C-layout buffers (<span class=\"font-mono text-ink-primary\">8 B</span> per <code class=\"font-mono text-ink-primary\">float64</code> vs ~32–40 B in Python <code class=\"font-mono text-ink-primary\">list</code>).",
+        "                零 <code class=\"font-mono text-ink-primary\">PyObject*</code> 装箱、零 GC 开销与连续 C 布局缓冲区（每个 <code class=\"font-mono text-ink-primary\">float64</code> 仅占 <span class=\"font-mono text-ink-primary\">8 B</span>，Python <code class=\"font-mono text-ink-primary\">list</code> 需 ~32–40 B）。"
+      ],
+      [
+        ">Workload<",
+        ">测试负载<"
+      ],
+      [
+        ">Pa Time<",
+        ">Pa 耗时<"
+      ],
+      [
+        ">Baseline Time<",
+        ">基线耗时<"
+      ],
+      [
+        ">Speedup<",
+        ">加速比<"
+      ],
+      [
+        ">Pa Peak RSS<",
+        ">Pa 峰值 RSS<"
+      ],
+      [
+        ">Baseline RSS<",
+        ">基线 RSS<"
+      ],
+      [
+        ">Memory Advantage<",
+        ">内存优势<"
+      ],
+      [
+        ">CRC-32 + SHA-256 Hashing<",
+        ">CRC-32 + SHA-256 哈希计算<"
+      ],
+      [
+        ">utm (WGS84 Geo-Conversion)<",
+        ">utm（WGS84 地理坐标转换）<"
+      ],
+      [
+        ">levenshtein (Rolling &amp; 2-D OSA DP)<",
+        ">levenshtein（滚动数组与二维 OSA 动态规划）<"
+      ],
+      [
+        ">5M-Float Sliding Window<",
+        ">500 万浮点滑动窗口<"
+      ],
+      [
+        ">kdtree (2-D AoS + Manual Stack)<",
+        ">kdtree（二维 AoS 与手动栈遍历）<"
+      ],
+      [
+        ">Raytracer (C++ Port)<",
+        ">光线追踪器（C++ 移植）<"
+      ],
+      [
+        "7.6&times; smaller",
+        "省 7.6&times;"
+      ],
+      [
+        "9.2&times; smaller",
+        "省 9.2&times;"
+      ],
+      [
+        "4.7&times; smaller",
+        "省 4.7&times;"
+      ],
+      [
+        "5.1&times; smaller <span class=\"text-ink-muted font-normal\">(~0 MB overhead)</span>",
+        "省 5.1&times; <span class=\"text-ink-muted font-normal\">（几乎 0 MB 额外开销）</span>"
+      ],
+      [
+        "6.0&times; smaller",
+        "省 6.0&times;"
+      ],
+      [
+        "1.8&times; smaller than g++ -O2",
+        "比 g++ -O2 省 1.8&times;"
+      ],
+      [
+        "<span>Pure-native <span class=\"text-ink-secondary\">pac build --mode prod</span> (verified 0 <span class=\"text-ink-secondary\">libpython</span> via <span class=\"text-ink-secondary\">ldd</span>); differential-verified (&Delta; &lt; 1e-9 / exact int).</span>",
+        "<span>纯原生 <span class=\"text-ink-secondary\">pac build --mode prod</span>（经 <span class=\"text-ink-secondary\">ldd</span> 验证零 <span class=\"text-ink-secondary\">libpython</span> 依赖）；差分精度校验通过（&Delta; &lt; 1e-9 / 整数精确一致）。</span>"
+      ],
+      [
+        "<span>See <a href=\"../architecture-paw.html#paw\" class=\"text-ink-secondary underline hover:text-ink-primary\">Architecture §07</a> for <code class=\"text-ink-secondary\">.paw</code> bridge RSS footprint.</span>",
+        "<span><code class=\"text-ink-secondary\">.paw</code> 桥接模式 RSS 开销详见 <a href=\"../architecture-paw.html#paw\" class=\"text-ink-secondary underline hover:text-ink-primary\">架构文档 §07 (EN)</a>。</span>"
+      ],
+      [
+        "Zero-Copy Boundary &amp; Call Overhead",
+        "零拷贝边界与高频跨界调用开销"
+      ],
+      [
+        "Zero-Copy Across the Boundary. Zero Boxing Inside the Loop.",
+        "跨界零拷贝，循环内零装箱。"
+      ],
+      [
+        "                Zero-copy <code class=\"font-mono text-ink-primary\">PyBUF_READ</code> pointer binding (<span class=\"font-mono text-ink-primary\">0 B</span> inbound copy) vs. per-element unboxing &amp; dynamic dispatch overhead.",
+        "                基于 <code class=\"font-mono text-ink-primary\">PyBUF_READ</code> 的零拷贝指针绑定（入站拷贝 <span class=\"font-mono text-ink-primary\">0 B</span>）对比逐元素拆箱拷贝与动态分发开销。"
+      ],
+      [
+        ">Boundary Workload / Runtime<",
+        ">跨界负载 / 运行时<"
+      ],
+      [
+        ">Total Time<",
+        ">总耗时<"
+      ],
+      [
+        ">vs Pa<",
+        ">相对 Pa<"
+      ],
+      [
+        ">Per-Call / Mechanism<",
+        ">单次开销 / 机制<"
+      ],
+      [
+        ">Peak RSS<",
+        ">峰值 RSS<"
+      ],
+      [
+        ">Boundary Copy<",
+        ">边界拷贝量<"
+      ],
+      [
+        "10M-Float Cross-Boundary Zero-Copy Scan &middot; 80,000,000 B (76.29 MiB) contiguous float64 buffer",
+        "1000 万浮点跨界零拷贝扫描 &middot; 80,000,000 B（76.29 MiB）连续 float64 缓冲区"
+      ],
+      [
+        "100k &times; 128-Float High-Frequency Stateful Calls &middot; branching if/elif/else filter + running drawdown",
+        "10 万次 &times; 128 浮点高频有状态调用 &middot; 多分支 if/elif/else 过滤 + 实时回撤计算"
+      ],
+      [
+        "5.6&times; slower",
+        "慢 5.6&times;"
+      ],
+      [
+        "14.0&times; slower",
+        "慢 14.0&times;"
+      ],
+      [
+        "44.4&times; slower",
+        "慢 44.4&times;"
+      ],
+      [
+        "17.8&times; slower",
+        "慢 17.8&times;"
+      ],
+      [
+        "39.2&times; slower",
+        "慢 39.2&times;"
+      ],
+      [
+        ">temp arrays<",
+        ">大量临时数组<"
+      ],
+      [
+        "<span>Reproduce: <code class=\"text-ink-secondary\">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; Isolated <code class=\"text-ink-secondary\">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9.</span>",
+        "<span>复现命令：<code class=\"text-ink-secondary\">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; 独立进程 <code class=\"text-ink-secondary\">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9。</span>"
+      ],
+      [
+        "<span>How it works: <a href=\"../architecture.html#memory-flow\" class=\"text-ink-secondary underline hover:text-ink-primary\">Three-stage memory flow &rarr;</a></span>",
+        "<span>底层原理：<a href=\"../architecture.html#memory-flow\" class=\"text-ink-secondary underline hover:text-ink-primary\">三阶段内存流向 (EN) &rarr;</a></span>"
+      ],
+      [
+        "Toolchain &amp; Deployment Footprint",
+        "工具链体积与生产部署开销"
+      ],
+      [
+        "Tiny wheel. Sub-second AOT. Zero-dependency artifacts.",
+        "轻量安装包，亚秒级 AOT，零依赖产物体积。"
+      ],
+      [
+        "Self-contained native compilation without multi-gigabyte toolchains, slow build graphs, or runtime JIT cold starts.",
+        "自包含原生编译体验——无需数 GB 级工具链、漫长依赖图链接或容器冷启动 JIT 预热。"
+      ],
+      [
+        ">Install Wheel<",
+        ">安装体积<"
+      ],
+      [
+        "Bundled trimmed LLVM, CLI &amp; LSP",
+        "内置裁剪 LLVM、CLI 与 LSP"
+      ],
+      [
+        ">Compile Latency<",
+        ">编译耗时<"
+      ],
+      [
+        ">Sub-second<",
+        ">亚秒级<"
+      ],
+      [
+        "Incremental AOT to <code class=\"font-mono text-ink-primary\">.so</code> / binary",
+        "增量 AOT 编译为 <code class=\"font-mono text-ink-primary\">.so</code> / 二进制"
+      ],
+      [
+        ">Shipped Artifact<",
+        ">交付产物<"
+      ],
+      [
+        "Self-contained zero-dep <code class=\"font-mono text-ink-primary\">.so</code>",
+        "自包含零依赖 <code class=\"font-mono text-ink-primary\">.so</code>"
+      ],
+      [
+        ">Standalone RAM<",
+        ">独立运行内存<"
+      ],
+      [
+        ">Dimension<",
+        ">对比维度<"
+      ],
+      [
+        ">Heavy Compiled Toolchains<",
+        ">重型编译型工具链<"
+      ],
+      [
+        ">Runtime JIT Frameworks<",
+        ">运行时 JIT 框架<"
+      ],
+      [
+        ">Install Footprint<",
+        ">安装体积<"
+      ],
+      [
+        ">Dev &amp; CI download size<",
+        ">开发与 CI 环境下载体积<"
+      ],
+      [
+        ">~25 MB wheel<",
+        ">~25 MB wheel<"
+      ],
+      [
+        "Self-contained trimmed LLVM + CLI + LSP via <code class=\"font-mono text-ink-primary\">pip</code>",
+        "通过 <code class=\"font-mono text-ink-primary\">pip</code> 一次性安装裁剪 LLVM + CLI + LSP"
+      ],
+      [
+        "Separate toolchain manager, full SDK &amp; package cache",
+        "需独立工具链管理器、完整 SDK 与依赖包缓存"
+      ],
+      [
+        "Full JIT compiler &amp; LLVM runtime libraries",
+        "需完整 JIT 编译器与 LLVM 运行时库"
+      ],
+      [
+        ">Single-Module Build / Cold Start<",
+        ">单模块编译 / 冷启动<"
+      ],
+      [
+        ">Edit &rarr; native execution loop<",
+        ">修改 &rarr; 原生执行迭代耗时<"
+      ],
+      [
+        ">Sub-second AOT<",
+        ">亚秒级 AOT<"
+      ],
+      [
+        "Milliseconds to &lt;1 s incremental <code class=\"font-mono text-ink-primary\">.so</code>; zero runtime warmup",
+        "毫秒至 &lt;1 秒增量产出 <code class=\"font-mono text-ink-primary\">.so</code>；零运行时预热"
+      ],
+      [
+        ">Several s &ndash; 30+ s<",
+        ">数秒 &ndash; 30+ 秒<"
+      ],
+      [
+        "Dependency graph resolution, macros &amp; LTO link passes",
+        "依赖图解析、宏展开与 LTO 链接耗时"
+      ],
+      [
+        ">Seconds of JIT cold start<",
+        ">数秒级 JIT 冷启动<"
+      ],
+      [
+        "First-call compilation tax on every cold worker / container",
+        "每个冷启动 Worker / 容器均需支付首次编译税"
+      ],
+      [
+        ">Production Artifact<",
+        ">生产部署产物<"
+      ],
+      [
+        ">What actually ships to prod<",
+        ">实际打包进生产镜像的内容<"
+      ],
+      [
+        "Tens of KB (~50 KB <code class=\"font-mono\">.so</code>)",
+        "数十 KB（约 ~50 KB <code class=\"font-mono\">.so</code>）"
+      ],
+      [
+        "Self-contained C-ABI extension; zero compiler in prod",
+        "自包含 C-ABI 扩展；生产环境无需携带任何编译器"
+      ],
+      [
+        ">Hundreds of KB &ndash; MBs<",
+        ">数百 KB &ndash; 数 MB<"
+      ],
+      [
+        "Binding glue &amp; runtime overhead unless aggressively stripped",
+        "含绑定胶水与运行时开销（需额外激进裁剪）"
+      ],
+      [
+        ">Full JIT runtime in prod<",
+        ">生产镜像携带完整 JIT 运行时<"
+      ],
+      [
+        "Production container must retain compiler &amp; backend packages",
+        "生产容器必须保留编译器与后端依赖包"
+      ],
+      [
+        ">Standalone Runtime RAM<",
+        ">独立进程运行内存<"
+      ],
+      [
+        ">Baseline Peak RSS<",
+        ">基础峰值 RSS<"
+      ],
+      [
+        "Pure-native RAII binary; zero <code class=\"font-mono text-ink-primary\">libpython</code> or GC",
+        "纯原生 RAII 二进制；零 <code class=\"font-mono text-ink-primary\">libpython</code> 与 GC 开销"
+      ],
+      [
+        "Compact native baseline; depends on runtime &amp; allocator",
+        "紧凑原生基线；取决于具体运行时与分配器"
+      ],
+      [
+        "Resident interpreter + JIT compiler heap &amp; code cache",
+        "常驻解释器 + JIT 编译器堆与代码缓存"
+      ],
+      [
+        "<span>Compile in milliseconds on dev; deploy tens-of-KB zero-dependency <code class=\"text-ink-secondary\">.so</code>/<code class=\"text-ink-secondary\">.pyd</code> modules to slim containers.</span>",
+        "<span>开发机毫秒级编译；向精简生产容器交付数十 KB 零依赖 <code class=\"text-ink-secondary\">.so</code>/<code class=\"text-ink-secondary\">.pyd</code> 模块。</span>"
+      ],
+      [
+        "<span>Try it in 60s: <a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">Quickstart &rarr;</a></span>",
+        "<span>60 秒上手：<a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">快速开始 &rarr;</a></span>"
+      ]
+    ],
+    "quickstart.html": [
+      [
+        "<title>Quickstart — Pa Programming Language (palang)</title>",
+        "<title>快速开始 — Pa Programming Language (palang)</title>"
+      ],
+      [
+        "content=\"Quickstart for the Pa Programming Language (palang): 60-second AI workflow, standalone LLVM native builds, zero-ctypes Python .so extensions, and human review cheatsheet.\"",
+        "content=\"Pa Programming Language (palang) 快速开始：60 秒 AI 原生工作流、独立 LLVM 原生编译、零 ctypes Python .so 扩展以及人类白盒审计速查表。\""
+      ],
+      [
+        "content=\"Quickstart — Pa Programming Language (palang)\"",
+        "content=\"快速开始 — Pa Programming Language (palang)\""
+      ],
+      [
+        "content=\"Install pac for the Pa Programming Language (palang), load built-in AI skills, and ship native LLVM binaries or direct-import Python .so modules in 60 seconds.\"",
+        "content=\"60 秒安装 Pa Programming Language (palang) 编译器 pac，加载内置 AI Skills，交付原生 LLVM 二进制或可直接 import 的 Python .so 扩展。\""
+      ],
+      [
+        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.1.2 · CPython 3.10–3.14</span>",
+        "<span>Pa Programming Language (palang) · 60 秒上手 · pac v0.1.2 · CPython 3.10–3.14</span>"
+      ],
+      [
+        "\n              Quickstart\n            </h1>",
+        "\n              快速开始\n            </h1>"
+      ],
+      [
+        "              Get started with the <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> — written by AI, effortlessly reviewed by humans. Install <code class=\"font-mono text-xs text-ink-primary\">pac</code>,\n              load the bundled agent skills, and start shipping native LLVM binaries without memorizing a new syntax manual first.",
+        "              快速上手 <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> — AI 负责编写，人类轻松白盒审查。安装 <code class=\"font-mono text-xs text-ink-primary\">pac</code> 并加载内置 Agent Skills，无需背诵新语法手册即可交付原生 LLVM 产物。"
+      ],
+      [
+        "01 · 60s AI Workflow",
+        "01 · 60 秒 AI 工作流"
+      ],
+      [
+        "02 · Manual Deep Dive",
+        "02 · 手动工作流详解"
+      ],
+      [
+        "03 · Human Review Cheatsheet",
+        "03 · 人类审查速查表"
+      ],
+      [
+        "01 / 60-Second AI Workflow",
+        "01 / 60 秒 AI 原生工作流"
+      ],
+      [
+        "Three steps from zero to native LLVM output.",
+        "三步从零交付原生 LLVM 产物。"
+      ],
+      [
+        "STEP 01 · INSTALL &amp; VERIFY",
+        "步骤 01 · 安装与环境自检"
+      ],
+      [
+        "                A single <strong class=\"text-ink-primary font-medium\">~25 MB</strong> download installs the self-contained trimmed LLVM compiler, <code class=\"font-mono text-ink-primary\">pac</code> CLI, LSP server, and bundled skills&mdash;no separate toolchain managers (<code class=\"font-mono text-ink-primary\">rustup</code>/<code class=\"font-mono text-ink-primary\">cargo</code>), heavy compiler SDKs, or multi-GB JIT runtimes to configure. Verify with <code class=\"font-mono text-ink-primary\">pac doctor</code>.",
+        "                单个 <strong class=\"text-ink-primary font-medium\">~25 MB</strong> wheel 即包含自包含裁剪版 LLVM 编译器、<code class=\"font-mono text-ink-primary\">pac</code> CLI、LSP 服务与内置 Skills&mdash;无需配置独立工具链管理器（<code class=\"font-mono text-ink-primary\">rustup</code>/<code class=\"font-mono text-ink-primary\">cargo</code>）、重型 SDK 或数 GB JIT 运行时。用 <code class=\"font-mono text-ink-primary\">pac doctor</code> 一键验证。"
+      ],
+      [
+        "Checks <span class=\"text-ink-secondary\">clang / gcc / cl</span>, LLVM backend, and CPython headers.",
+        "自动检测 <span class=\"text-ink-secondary\">clang / gcc / cl</span>、LLVM 后端与 CPython 头文件。"
+      ],
+      [
+        "STEP 02 · INSTALL BUILT-IN AGENT SKILLS",
+        "步骤 02 · 安装内置 AGENT SKILLS"
+      ],
+      [
+        "4 skills bundled",
+        "内置 4 套技能"
+      ],
+      [
+        "                Install all four bundled <code class=\"font-mono text-ink-primary\">SKILL.md</code> guides in one command.\n                Supported targets: <code class=\"font-mono text-ink-primary\">claude</code>, <code class=\"font-mono text-ink-primary\">cursor</code>,\n                <code class=\"font-mono text-ink-primary\">codex</code>, <code class=\"font-mono text-ink-primary\">copilot</code>,\n                <code class=\"font-mono text-ink-primary\">github</code>, <code class=\"font-mono text-ink-primary\">antigravity</code>, or any custom directory.",
+        "                一条命令安装全部四套纯英文 <code class=\"font-mono text-ink-primary\">SKILL.md</code> 技能指南。支持目标：<code class=\"font-mono text-ink-primary\">claude</code>、<code class=\"font-mono text-ink-primary\">cursor</code>、<code class=\"font-mono text-ink-primary\">codex</code>、<code class=\"font-mono text-ink-primary\">copilot</code>、<code class=\"font-mono text-ink-primary\">github</code>、<code class=\"font-mono text-ink-primary\">antigravity</code> 或任意自定义目录。"
+      ],
+      [
+        "<span>install all skills (default: all)</span>",
+        "<span>一键安装全部技能（默认安装全部）</span>"
+      ],
+      [
+        "0-to-1 Pa projects &amp; <code class=\"font-mono text-ink-secondary\">.paw</code>",
+        "从 0 到 1 编写 Pa 项目与 <code class=\"font-mono text-ink-secondary\">.paw</code>"
+      ],
+      [
+        "In-place Python fast lane (<code class=\"font-mono text-ink-secondary\">from pa_lang import pa</code>) &amp; <code class=\"font-mono text-ink-secondary\">loop-template/</code>",
+        "Python 原地快车道（<code class=\"font-mono text-ink-secondary\">from pa_lang import pa</code>）与 <code class=\"font-mono text-ink-secondary\">loop-template/</code>"
+      ],
+      [
+        "Port full Python modules to <code class=\"font-mono text-ink-secondary\">.so</code>",
+        "将完整 Python 模块迁移为原生 <code class=\"font-mono text-ink-secondary\">.so</code>"
+      ],
+      [
+        "Migrate C++ to flat RAII <code class=\"font-mono text-ink-secondary\">.pa</code>",
+        "将 C++ 迁移为扁平 RAII <code class=\"font-mono text-ink-secondary\">.pa</code>"
+      ],
+      [
+        "Omit the skill name to install all four, or pass one explicitly (e.g. <span class=\"text-ink-secondary\">pac skill pa-py --install codex</span>).",
+        "省略技能名默认安装全部四套，也可显式指定单个技能（如 <span class=\"text-ink-secondary\">pac skill pa-py --install codex</span>）。"
+      ],
+      [
+        "STEP 03 · PROMPT YOUR AGENT",
+        "步骤 03 · 向编码智能体下达任务"
+      ],
+      [
+        "Copy either prompt directly into Claude Code, Cursor, Codex, or Copilot",
+        "复制任一提示词直接发给 Claude Code、Cursor、Codex 或 Copilot"
+      ],
+      [
+        "PROMPT A · STANDALONE PURE PA",
+        "示例 A · 纯 PA 独立原生程序"
+      ],
+      [
+        "How to run",
+        "运行方式"
+      ],
+      [
+        "<span>Copy Prompt</span>",
+        "<span>复制提示词</span>"
+      ],
+      [
+        "PROMPT B · PYTHON .SO / .PYD ACCELERATOR",
+        "示例 B · PYTHON .SO / .PYD 加速扩展"
+      ],
+      [
+        "How to use in Python",
+        "Python 调用方式"
+      ],
+      [
+        "That&rsquo;s it. Hand the rest over to your AI.",
+        "就这么简单，剩下的交给你的 AI 即可。"
+      ],
+      [
+        "                  With the skills installed, your agent already knows Pa&rsquo;s zero-annotation syntax, <code class=\"font-mono text-ink-primary\">mut()</code> borrow rules,\n                  and the <code class=\"font-mono text-ink-primary\">pac check --ai-diagnostic</code> deterministic JSON self-healing loop&mdash;no manual syntax study required.",
+        "                  安装 Skills 后，智能体已掌握 Pa 的零注解语法、<code class=\"font-mono text-ink-primary\">mut()</code> 借用规则以及 <code class=\"font-mono text-ink-primary\">pac check --ai-diagnostic</code> 确定性 JSON 自愈闭环&mdash;无需人工通读语法手册。"
+      ],
+      [
+        "<span>Skip to Human Review</span>",
+        "<span>直达人类审查速查表</span>"
+      ],
+      [
+        "02 / Manual Deep Dive",
+        "02 / 手动工作流详解"
+      ],
+      [
+        "Two production workflows. Same compiler.",
+        "两条生产工作流，同一个编译器。"
+      ],
+      [
+        "            Want to drive <code class=\"font-mono text-xs text-ink-primary\">pac</code> directly? Choose between\n            running standalone <code class=\"font-mono text-xs text-ink-primary\">.pa</code> programs or compiling native extensions for an existing Python codebase.",
+        "            想直接手动操作 <code class=\"font-mono text-xs text-ink-primary\">pac</code>？按需选择独立运行 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 程序，或为现有 Python 代码库编译原生加速扩展。"
+      ],
+      [
+        "PATH A · PURE PA STANDALONE",
+        "路径 A · 纯 PA 独立原生可执行文件"
+      ],
+      [
+        "Compile a zero-dependency native executable",
+        "编译零依赖原生可执行文件"
+      ],
+      [
+        "                Pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> programs compile straight to native machine code via LLVM&mdash;no\n                interpreter, no <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linked, and zero garbage-collector pauses.",
+        "                纯 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 程序经 LLVM 直接编译为原生机器码&mdash;无需解释器、不链接 <code class=\"font-mono text-xs text-ink-primary\">libpython</code>，零 GC 停顿。"
+      ],
+      [
+        "<span>run natively</span>",
+        "<span>直接原生运行</span>"
+      ],
+      [
+        "              Processing untrusted inputs in production? Add <code class=\"font-mono text-[11px] text-ink-primary\">--bounds-check</code>\n              (<code class=\"font-mono text-[11px] text-ink-primary\">pac build --mode prod --bounds-check main.pa -o app</code>).\n              For binaries embedding <code class=\"font-mono text-[11px] text-ink-primary\">.paw</code> modules across machines, add\n              <code class=\"font-mono text-[11px] text-ink-primary\">--relocatable</code> and run <code class=\"font-mono text-[11px] text-ink-primary\">pac bundle app --with-stdlib</code>.",
+        "              生产环境处理不可信输入？追加 <code class=\"font-mono text-[11px] text-ink-primary\">--bounds-check</code>（<code class=\"font-mono text-[11px] text-ink-primary\">pac build --mode prod --bounds-check main.pa -o app</code>）。如需跨机分发内嵌 <code class=\"font-mono text-[11px] text-ink-primary\">.paw</code> 模块的二进制，加上 <code class=\"font-mono text-[11px] text-ink-primary\">--relocatable</code> 并运行 <code class=\"font-mono text-[11px] text-ink-primary\">pac bundle app --with-stdlib</code>。"
+      ],
+      [
+        "PATH B · PYTHON FAST LANE &amp; .SO / .PYD",
+        "路径 B · PYTHON 原地快车道与 .SO / .PYD 扩展"
+      ],
+      [
+        "                Accelerate Python loops in-place or ship <code class=\"font-mono text-base\">@export</code> modules",
+        "                原地加速 Python 循环，或交付 <code class=\"font-mono text-base\">@export</code> 扩展模块"
+      ],
+      [
+        "                For stateless single-expression hot loops over contiguous buffers, start with the\n                <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> fast lane\n                (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>\n                using non-capturing <code class=\"font-mono text-xs text-ink-primary\">lambda</code>s cached in a private <code class=\"font-mono text-xs text-ink-primary\">0700</code> dir).\n                For stateful or early-exit loops, use <code class=\"font-mono text-xs text-ink-primary\">libpa</code>&rsquo;s\n                <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> or compile <code class=\"font-mono text-xs text-ink-primary\">@export</code>\n                functions with <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code>.",
+        "                面向连续缓冲区的无状态单表达式热循环，可直接用 <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> 原地快车道（<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>，无捕获 <code class=\"font-mono text-xs text-ink-primary\">lambda</code> 自动缓存于私有 <code class=\"font-mono text-xs text-ink-primary\">0700</code> 目录）。有状态或含提前退出逻辑的循环可使用 <code class=\"font-mono text-xs text-ink-primary\">libpa</code> 的 <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code>，或用 <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> 编译 <code class=\"font-mono text-xs text-ink-primary\">@export</code> 函数。"
+      ],
+      [
+        "                Compile in milliseconds on dev, ship a ~50 KB zero-dependency <code class=\"text-ink-primary\">.so</code> to prod&mdash;direct <code class=\"text-ink-primary\">import</code> with zero compiler or JIT runtime on production hosts.",
+        "                开发机毫秒级编译，生产环境仅需分发 ~50 KB 零依赖 <code class=\"text-ink-primary\">.so</code>&mdash;直接 <code class=\"text-ink-primary\">import</code>，生产主机零编译器、零 JIT 运行时。"
+      ],
+      [
+        "<span>in-place fast lane (non-capturing lambda)</span>",
+        "<span>原地快车道（无捕获 lambda）</span>"
+      ],
+      [
+        "<span>or compile @export .pa &amp; import directly</span>",
+        "<span>或编译 @export .pa 并直接 import</span>"
+      ],
+      [
+        "              Generated <code class=\"font-mono text-[11px] text-ink-primary\">@export</code> wrappers enforce writable-buffer checks,\n              strict <code class=\"font-mono text-[11px] text-ink-primary\">dtype</code>/endianness validation, overlap rejection,\n              narrow-int <code class=\"font-mono text-[11px] text-ink-primary\">OverflowError</code>, and leak-free RAII unwinds on faults.\n              For prebuilt wheels first, browse <a href=\"libpa.html\" class=\"text-accent hover:underline\">libpa</a>.",
+        "              生成的 <code class=\"font-mono text-[11px] text-ink-primary\">@export</code> 包装层自动执行可写缓冲区检查、严格 <code class=\"font-mono text-[11px] text-ink-primary\">dtype</code>/字节序校验、重叠缓冲区拒绝、窄整数 <code class=\"font-mono text-[11px] text-ink-primary\">OverflowError</code> 保护与故障时零泄漏 RAII 栈展开。如需现成预编译 wheel，请先浏览 <a href=\"libpa.html\" class=\"text-accent hover:underline\">libpa</a>。"
+      ],
+      [
+        "03 / Human Review Cheatsheet",
+        "03 / 人类白盒审查速查表"
+      ],
+      [
+        "Key differences from Python when reviewing AI code",
+        "审查 AI 编写的 Pa 代码时与 Python 的关键差异"
+      ],
+      [
+        "              Every <code class=\"font-mono text-xs text-ink-primary\">.pa</code> file parses with standard\n              <code class=\"font-mono text-xs text-ink-primary\">ast.parse</code>, so control flow reads like Python.\n              Focus your 30-second audit on these five systems-level invariants.",
+        "              所有 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 文件都兼容标准 <code class=\"font-mono text-xs text-ink-primary\">ast.parse</code>，控制流读起来与 Python 完全一致。30 秒白盒审计只需盯紧以下核心系统级不变量。"
+      ],
+      [
+        "5 mental-model shifts · 0 lifetime sigils",
+        "核心心智差异 · 0 生命周期符号"
+      ],
+      [
+        "<div class=\"col-span-3\">Invariant</div>",
+        "<div class=\"col-span-3\">系统级不变量</div>"
+      ],
+      [
+        "<div class=\"col-span-4\">Python Habit</div>",
+        "<div class=\"col-span-4\">Python 习惯</div>"
+      ],
+      [
+        "<div class=\"col-span-5 text-accent\">Pa Reality</div>",
+        "<div class=\"col-span-5 text-accent\">Pa 实际语义</div>"
+      ],
+      [
+        ">Python Habit<",
+        ">Python 习惯<"
+      ],
+      [
+        ">Pa Reality<",
+        ">Pa 实际语义<"
+      ],
+      [
+        "01 · Static Types &amp; Width",
+        "01 · 静态类型与位宽"
+      ],
+      [
+        "Variables change type freely, ints have arbitrary precision, and lists can mix element types.",
+        "变量类型可自由变更、整数为任意精度、列表可混装不同类型元素。"
+      ],
+      [
+        "                Local types are inferred statically and stay fixed. <code class=\"font-mono text-accent\">int</code> (<code class=\"font-mono text-ink-secondary\">int64</code>) and\n                <code class=\"font-mono text-accent\">float</code> (<code class=\"font-mono text-ink-secondary\">float64</code>) are 64-bit defaults; narrow widths\n                (<code class=\"font-mono text-ink-secondary\">int32</code>, <code class=\"font-mono text-ink-secondary\">uint8</code>, <code class=\"font-mono text-ink-secondary\">float32</code>)\n                are explicit, and mixed records use flat <code class=\"font-mono text-accent\">@struct</code> classes.",
+        "                局部变量类型经静态推导后保持不变。<code class=\"font-mono text-accent\">int</code>（<code class=\"font-mono text-ink-secondary\">int64</code>）与 <code class=\"font-mono text-accent\">float</code>（<code class=\"font-mono text-ink-secondary\">float64</code>）默认 64 位；窄位宽（<code class=\"font-mono text-ink-secondary\">int32</code>、<code class=\"font-mono text-ink-secondary\">uint8</code>、<code class=\"font-mono text-ink-secondary\">float32</code>）显式指定，异构记录使用扁平 <code class=\"font-mono text-accent\">@struct</code>。"
+      ],
+      [
+        "02 · Borrows, mut() &amp; Spans",
+        "02 · 只读借用、mut() 与切片"
+      ],
+      [
+        "                Passing a list lets helpers mutate it silently; <code class=\"font-mono text-ink-primary\">b = a</code> aliases; slices stay valid after <code class=\"font-mono text-ink-primary\">append</code>.",
+        "                传入列表允许被调函数静默修改；<code class=\"font-mono text-ink-primary\">b = a</code> 共享引用别名；<code class=\"font-mono text-ink-primary\">append</code> 后切片仍可使用。"
+      ],
+      [
+        "                Containers borrow read-only (<code class=\"font-mono text-ink-secondary\">const T&amp;</code>). Mutations require\n                <code class=\"font-mono text-accent\">mut(xs)</code>, aliasing a mutable borrow (even via a local <code class=\"font-mono text-ink-secondary\">span</code>)\n                is rejected (<code class=\"font-mono text-ink-secondary\">PA_E089</code>), mutating a <code class=\"font-mono text-ink-secondary\">Vec</code> while a <code class=\"font-mono text-ink-secondary\">span</code> borrows it fails statically (<code class=\"font-mono text-ink-secondary\">PA_E041</code>), and <code class=\"font-mono text-ink-secondary\">b = a</code> deep-copies.",
+        "                容器默认只读借用（<code class=\"font-mono text-ink-secondary\">const T&amp;</code>）。原地修改必须在调用处显式标注 <code class=\"font-mono text-accent\">mut(xs)</code>，可变借用别名（含通过局部 <code class=\"font-mono text-ink-secondary\">span</code>）直接报错（<code class=\"font-mono text-ink-secondary\">PA_E089</code>），<code class=\"font-mono text-ink-secondary\">span</code> 借用期间修改宿主 <code class=\"font-mono text-ink-secondary\">Vec</code> 编译期拒绝（<code class=\"font-mono text-ink-secondary\">PA_E041</code>），且 <code class=\"font-mono text-ink-secondary\">b = a</code> 执行深拷贝。"
+      ],
+      [
+        "03 · Flat RAII, Bounds &amp; Secrets",
+        "03 · 扁平 RAII、越界保护与敏感数据"
+      ],
+      [
+        "                GC frees objects unpredictably, <code class=\"font-mono text-ink-primary\">a[-1]</code> wraps, and manual zeroing loops can be optimized away.",
+        "                GC 回收时机不可预测，<code class=\"font-mono text-ink-primary\">a[-1]</code> 负索引回绕，手写清零循环容易被编译器优化消除。"
+      ],
+      [
+        "                Fixed lists (&le; 64 KB) stay on the stack; dynamic <code class=\"font-mono text-ink-secondary\">Vec[T]</code> auto-frees via RAII (even across <code class=\"font-mono text-ink-secondary\">--shared</code> faults); raw <code class=\"font-mono text-ink-secondary\">alloc</code>/<code class=\"font-mono text-ink-secondary\">free</code> are disabled by default (<code class=\"font-mono text-ink-secondary\">PA_E006</code>). <code class=\"font-mono text-accent\">span()</code>/<code class=\"font-mono text-accent\">copy()</code> and heap allocs are always bounds/overflow-checked; add <code class=\"font-mono text-ink-secondary\">--bounds-check</code> for safe <code class=\"font-mono text-ink-secondary\">prod</code> indexing. Use <code class=\"font-mono text-accent\">zeroize(mut(buf))</code> and <code class=\"font-mono text-accent\">ct_eq(a, b)</code> for secrets.",
+        "                定长列表（&le; 64 KB）直接分配在栈上；动态 <code class=\"font-mono text-ink-secondary\">Vec[T]</code> 通过 RAII 确定性自动释放（即使 <code class=\"font-mono text-ink-secondary\">--shared</code> 异常展开也零泄漏）；裸 <code class=\"font-mono text-ink-secondary\">alloc</code>/<code class=\"font-mono text-ink-secondary\">free</code> 默认禁用（<code class=\"font-mono text-ink-secondary\">PA_E006</code>）。<code class=\"font-mono text-accent\">span()</code>/<code class=\"font-mono text-accent\">copy()</code> 与堆分配始终检查边界与溢出；敏感数据使用 <code class=\"font-mono text-accent\">zeroize(mut(buf))</code> 与 <code class=\"font-mono text-accent\">ct_eq(a, b)</code>。"
+      ],
+      [
+        "04 · .pa / .paw Security Wall",
+        "04 · .pa / .paw 安全隔离墙"
+      ],
+      [
+        "                Import <code class=\"font-mono text-ink-primary\">numpy</code>, <code class=\"font-mono text-ink-primary\">sqlite3</code>, or call <code class=\"font-mono text-ink-primary\">eval</code>/<code class=\"font-mono text-ink-primary\">pickle</code> anywhere.",
+        "                可在任意位置导入 <code class=\"font-mono text-ink-primary\">numpy</code>、<code class=\"font-mono text-ink-primary\">sqlite3</code>，或调用 <code class=\"font-mono text-ink-primary\">eval</code>/<code class=\"font-mono text-ink-primary\">pickle</code>。"
+      ],
+      [
+        "                Pure <code class=\"font-mono text-accent\">.pa</code> forbids third-party imports. External libraries (including audited crypto libs like <code class=\"font-mono text-ink-secondary\">cryptography</code>) live strictly in typed <code class=\"font-mono text-[#5EEAD4]\">.paw</code> files, cannot run inside loops, and are audited against <code class=\"font-mono text-ink-secondary\">eval</code>/<code class=\"font-mono text-ink-secondary\">exec</code>/<code class=\"font-mono text-ink-secondary\">pickle</code>/shell injection (<code class=\"font-mono text-ink-secondary\">PA_E091</code>). Prod fault reports redact raw values by default.",
+        "                纯 <code class=\"font-mono text-accent\">.pa</code> 禁止导入第三方 Python 库。外部库（含经审计的密码库如 <code class=\"font-mono text-ink-secondary\">cryptography</code>）严格隔离在带类型签名的 <code class=\"font-mono text-[#5EEAD4]\">.paw</code> 文件中，禁止在热循环内调用，并受 <code class=\"font-mono text-ink-secondary\">PA_E091</code> 审计拦截 <code class=\"font-mono text-ink-secondary\">eval</code>/<code class=\"font-mono text-ink-secondary\">exec</code>/<code class=\"font-mono text-ink-secondary\">pickle</code>/shell 注入。生产故障报告默认对原始载荷脱敏。"
+      ],
+      [
+        "05 · Semantics &amp; LSP Audit",
+        "05 · 运算语义与 LSP 审计"
+      ],
+      [
+        "Floored modulo on negative numbers; manually guessing object sizes and heap allocations.",
+        "负数取模向下取整；人工猜测对象体积与堆分配行为。"
+      ],
+      [
+        "                <code class=\"font-mono text-ink-secondary\">%</code> and <code class=\"font-mono text-ink-secondary\">//</code> follow C semantics (truncate toward zero).\n                Run <code class=\"font-mono text-accent\">pac check --ai-diagnostic</code> for JSON repair tickets, or hover any variable in VS Code (<code class=\"font-mono text-accent\">pac lsp</code>) to see LLVM layout, byte size, and RAII free lines.",
+        "                <code class=\"font-mono text-ink-secondary\">%</code> 与 <code class=\"font-mono text-ink-secondary\">//</code> 遵循 C 语义（向零截断）。运行 <code class=\"font-mono text-accent\">pac check --ai-diagnostic</code> 获取 JSON 修复工单，或在 VS Code（<code class=\"font-mono text-accent\">pac lsp</code>）中悬停任意变量查看 LLVM 布局、字节大小与 RAII 释放位置。"
+      ],
+      [
+        "06 · Multi-Core @parallel Loops",
+        "06 · 多核 @parallel 并行循环"
+      ],
+      [
+        "                GIL-bound threads, manual <code class=\"font-mono text-ink-primary\">multiprocessing</code> IPC, or silent data races in native threads.",
+        "                受 GIL 限制的多线程、繁琐的 <code class=\"font-mono text-ink-primary\">multiprocessing</code> 进程通信，或原生线程中的静默数据竞争。"
+      ],
+      [
+        "                Prefer the <code class=\"font-mono text-accent\">@parallel</code> function decorator (stackable with <code class=\"font-mono text-ink-secondary\">@export</code>) for compute-heavy or high-iteration-count loops; keep small loops sequential. Dispatches across a lightweight native <code class=\"font-mono text-ink-secondary\">pthread</code>/Win32 pool while banning cross-iteration shared mutable state at compile time (<code class=\"font-mono text-ink-secondary\">PA_E042</code>).",
+        "                对计算密集或高迭代次数循环优先使用 <code class=\"font-mono text-accent\">@parallel</code> 函数装饰器（可与 <code class=\"font-mono text-ink-secondary\">@export</code> 叠加）；小循环保持串行。任务调度至轻量级原生 <code class=\"font-mono text-ink-secondary\">pthread</code>/Win32 线程池，同时在编译期拦截跨迭代共享可变状态（<code class=\"font-mono text-ink-secondary\">PA_E042</code>）。"
+      ],
+      [
+        "Want the full compiler internals?",
+        "想深入了解编译器内部机制？"
+      ],
+      [
+        "              Explore bidirectional type inference, flat CSR jagged arrays, RAII escape analysis, and the <code class=\"font-mono text-xs text-accent\">.paw</code> C ABI.",
+        "              查阅双向类型推导、扁平 CSR 锯齿数组、RAII 逃逸分析与 <code class=\"font-mono text-xs text-accent\">.paw</code> C ABI 完整规范。"
+      ],
+      [
+        "<span>Read Architecture</span>",
+        "<span>阅读架构文档 (EN)</span>"
+      ],
+      [
+        "<span>View Benchmarks</span>",
+        "<span>查看性能基准</span>"
+      ]
+    ],
+    "libpa.html": [
+      [
+        "<title>libpa — Native Prebuilt Packages for Python &amp; Pa Programming Language (palang)</title>",
+        "<title>libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态</title>"
+      ],
+      [
+        "content=\"libpa for the Pa Programming Language (palang) — pre-compiled LLVM native packages for Python 3.10–3.14+ with zero-compiler pip install, plus static .pa imports and customizable loop templates.\"",
+        "content=\"Pa Programming Language (palang) 的 libpa 生态 — 面向 Python 3.10–3.14+ 的预编译 LLVM 原生包，零编译器 pip install 即装即用，同时支持静态 .pa 导入与可定制批处理循环模板。\""
+      ],
+      [
+        "content=\"libpa — Native Prebuilt Packages for Python &amp; Pa Programming Language (palang)\"",
+        "content=\"libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态\""
+      ],
+      [
+        "content=\"Zero-compiler PyPI wheels built with the Pa Programming Language (palang) and LLVM. Up to 530x faster than pure Python, 1.7 MB standalone Peak RSS.\"",
+        "content=\"使用 Pa Programming Language (palang) 与 LLVM 构建的零编译器 PyPI wheel：最高较纯 Python 提速 530 倍，独立峰值 RSS 仅 1.7 MB。\""
+      ],
+      [
+        "<span>libpa · Pa Programming Language (palang) · Prebuilt PyPI wheels · Python 3.10–3.14+</span>",
+        "<span>libpa · Pa Programming Language (palang) · 预编译 PyPI wheel · Python 3.10–3.14+</span>"
+      ],
+      [
+        "<span class=\"text-ink-secondary\">Prebuilt native libraries, <code class=\"font-mono text-2xl sm:text-3xl text-ink-primary\">pip install</code> ready.</span>",
+        "<span class=\"text-ink-secondary\">预编译原生加速库，<code class=\"font-mono text-2xl sm:text-3xl text-ink-primary\">pip install</code> 即装即用。</span>"
+      ],
+      [
+        "            Algorithmic and scientific packages written in the <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> and compiled with LLVM&nbsp;<code class=\"font-mono text-xs text-ink-primary\">-O2</code>.\n            Install ready-to-import wheels with no compiler setup, or statically link the pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> source.",
+        "            使用 <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> 编写并经 LLVM&nbsp;<code class=\"font-mono text-xs text-ink-primary\">-O2</code> 编译的算法与科学计算包。无需配置本地编译器即可直接安装 import，也支持在纯 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 项目中静态链接源码。"
+      ],
+      [
+        "<span>Select Packages</span>",
+        "<span>选择扩展包</span>"
+      ],
+      [
+        "<span>Usage Modes</span>",
+        "<span>使用模式</span>"
+      ],
+      [
+        "01 / Package Catalog &amp; Install Builder",
+        "01 / 包目录与安装命令生成器"
+      ],
+      [
+        "Pick what you need. Copy one command.",
+        "按需勾选，一键复制安装命令。"
+      ],
+      [
+        "Select All",
+        "全选"
+      ],
+      [
+        "\n              Clear\n            ",
+        "\n              清空\n            "
+      ],
+      [
+        "1 selected",
+        "已选 1 项"
+      ],
+      [
+        "<span>Copy Command</span>",
+        "<span>复制命令</span>"
+      ],
+      [
+        "<span>Wheels: <span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>",
+        "<span>预编译 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
+      ],
+      [
+        "Upcoming in <code class=\"text-ink-secondary\">libpa</code>",
+        "<code class=\"text-ink-secondary\">libpa</code> 后续规划包"
+      ],
+      [
+        "<span>Scaffold a package with libpa-pkg skill</span>",
+        "<span>使用 libpa-pkg skill 生成新包脚手架</span>"
+      ],
+      [
+        ">Planned<",
+        ">规划中<"
+      ],
+      [
+        "WGS84 Transverse Mercator lat/lon &harr; UTM coordinate projection with zero-copy batch arrays.",
+        "WGS84 横轴墨卡托经纬度 &harr; UTM 坐标投影，支持零拷贝批处理数组。"
+      ],
+      [
+        "Flat-array 2D/3D spatial KD-Tree for nearest-neighbor and radius search with zero pointer chasing.",
+        "扁平数组 2D/3D 空间 KD-Tree，零指针追踪的最近邻与半径检索。"
+      ],
+      [
+        "Okapi BM25 lexical scoring over flat CSR token corpora with pre-allocated top-K buffers.",
+        "基于扁平 CSR 词元语料的 Okapi BM25 词法打分与预分配 Top-K 缓冲区。"
+      ],
+      [
+        "02 / Usage Modes &amp; The 4-Tier Python Ladder",
+        "02 / 三种使用模式与 Python 四阶加速阶梯"
+      ],
+      [
+        "            Every <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> release bundles a prebuilt native wheel (Tier 1 of <code class=\"font-mono text-xs text-ink-primary\">pa-py</code>),\n            pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> source modules via <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code>,\n            and a customizable <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> (Tier 3) for stateful loops beyond single-expression\n            <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>, Tier 2).\n            All wheels compile with hardened <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class=\"font-mono text-xs text-ink-primary\">span()</code>, narrow-int <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>, and leak-free RAII fault unwinds).",
+        "            每个 <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> 发行版同时内置预编译原生 wheel（<code class=\"font-mono text-xs text-ink-primary\">pa-py</code> 第一阶）、通过 <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> 注册的纯 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 源码模块，以及面向复杂有状态循环的 <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> 模板（第三阶，衔接第二阶单表达式 <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> 快车道）。全部 wheel 均采用加固型 <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> 包装（含可写性/dtype/重叠校验、溢出安全 <code class=\"font-mono text-xs text-ink-primary\">span()</code>、窄整数 <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code> 与零泄漏 RAII 异常展开）。"
+      ],
+      [
+        "01 · PYTHON WHEELS",
+        "01 · PYTHON 预编译 WHEEL"
+      ],
+      [
+        "Direct <code class=\"font-mono text-sm\">pip install</code>",
+        "直接 <code class=\"font-mono text-sm\">pip install</code>"
+      ],
+      [
+        "Drop-in native extensions from PyPI with no local compiler or wrapper boilerplate.",
+        "从 PyPI 开箱即用安装原生扩展，无需本地编译器或胶水代码。"
+      ],
+      [
+        "<span>install &amp; import</span>",
+        "<span>安装并导入</span>"
+      ],
+      [
+        "1:1 naming: <span class=\"text-ink-secondary\">levenshtein-pa &rarr; import levenshtein_pa</span>",
+        "1:1 命名映射：<span class=\"text-ink-secondary\">levenshtein-pa &rarr; import levenshtein_pa</span>"
+      ],
+      [
+        "02 · PURE PA STATIC",
+        "02 · 纯 PA 静态导入"
+      ],
+      [
+        "Static <code class=\"font-mono text-sm\">.pa</code> import",
+        "静态 <code class=\"font-mono text-sm\">.pa</code> 源码导入"
+      ],
+      [
+        "                Every wheel registers its pure <code class=\"font-mono text-ink-primary\">pa/</code> source via\n                <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> for standalone <code class=\"font-mono text-ink-primary\">.pa</code> builds with no Python runtime.",
+        "                每个 wheel 都会通过 <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> 自动注册纯 <code class=\"font-mono text-ink-primary\">pa/</code> 源码，可直接用于无 Python 运行时的独立 <code class=\"font-mono text-ink-primary\">.pa</code> 构建。"
+      ],
+      [
+        "Auto-discovered via <span class=\"text-ink-secondary\">pip install</span> or <span class=\"text-ink-secondary\">-I pa/</span>",
+        "通过 <span class=\"text-ink-secondary\">pip install</span> 或 <span class=\"text-ink-secondary\">-I pa/</span> 自动发现"
+      ],
+      [
+        "03 · CUSTOM BUILD",
+        "03 · 定制循环融合编译"
+      ],
+      [
+        "Fuse loops via <code class=\"font-mono text-sm\">loop-template/</code>",
+        "通过 <code class=\"font-mono text-sm\">loop-template/</code> 融合批处理循环"
+      ],
+      [
+        "                Move Python <code class=\"font-mono text-ink-primary\">for</code> loops into native code: edit only the marked loop body in\n                <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> and compile your own <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>.",
+        "                将 Python <code class=\"font-mono text-ink-primary\">for</code> 循环整段下沉至原生机器码：只需修改 <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> 中标记的循环体，即可编译专属 <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>。"
+      ],
+      [
+        "<span>clone template, compile &amp; import</span>",
+        "<span>克隆模板、编译并导入</span>"
+      ],
+      [
+        "<span>Requires <code class=\"text-ink-secondary\">pa-compiler</code></span>",
+        "<span>需要安装 <code class=\"text-ink-secondary\">pa-compiler</code></span>"
+      ],
+      [
+        "<span>Browse template</span>",
+        "<span>查看模板源码</span>"
+      ],
+      [
+        "Build your own <code class=\"text-ink-secondary\">*-pa</code> package",
+        "构建你自己的 <code class=\"text-ink-secondary\">*-pa</code> 加速包"
+      ],
+      [
+        "              Scaffold new packages, differential tests, and <code class=\"font-mono text-xs text-accent\">loop-template/</code> with the <code class=\"font-mono text-xs text-accent\">libpa-pkg</code> skill.",
+        "              使用 <code class=\"font-mono text-xs text-accent\">libpa-pkg</code> skill 一键生成新包脚手架、差分精度测试与 <code class=\"font-mono text-xs text-accent\">loop-template/</code>。"
+      ],
+      [
+        "<span>View on GitHub</span>",
+        "<span>在 GitHub 查看</span>"
+      ],
+      [
+        "<span>Pa Quickstart</span>",
+        "<span>Pa 快速开始</span>"
+      ],
+      [
+        "category: 'Text & Hashing'",
+        "category: '文本与哈希'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Wagner–Fischer edit distance & standard FNV-1a 64-bit'",
+        "origin: '纯 Pa 净室实现 · Wagner–Fischer 编辑距离与标准 64 位 FNV-1a'"
+      ],
+      [
+        "'UTF-8 byte Levenshtein edit distance (single & zero-copy CSR batch) and 64-bit unsigned FNV-1a hashing compiled to native LLVM machine code.'",
+        "'基于 LLVM 原生机器码的 UTF-8 字节级 Levenshtein 编辑距离（单次与零拷贝 CSR 批处理）及 64 位无符号 FNV-1a 哈希。'"
+      ],
+      [
+        "label: 'Single-call'",
+        "label: '单次调用'"
+      ],
+      [
+        "label: 'Pure Pa RSS'",
+        "label: '纯 Pa RSS'"
+      ],
+      [
+        "'# Select one or more packages below'",
+        "'# 请在下方勾选一个或多个包'"
+      ],
+      [
+        "countEl.textContent = '0 selected';",
+        "countEl.textContent = '已选 0 项';"
+      ],
+      [
+        "countEl.textContent = `${names.length} selected`;",
+        "countEl.textContent = `已选 ${names.length} 项`;"
+      ],
+      [
+        "<span>Source</span>",
+        "<span>源码</span>"
+      ]
+    ]
+  }
+}
