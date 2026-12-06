@@ -271,5 +271,5 @@ The generated CPython wrapper (`runtime_interop.h`, both standard and `--abi3`) 
 - **Run the examples:** [examples/pipeline_demo/](examples/pipeline_demo/), [examples/hashlib_pa/](examples/hashlib_pa/), [examples/raytracer/](examples/raytracer/).
 - **Explore prebuilt packages:** [`libpa`](https://github.com/palang-dev/libpa) (`pip install levenshtein-pa`, plus customizable `loop-template/`).
 - **AI coding skills:** Install via `pac skill --install <target>` — [pa-coder](skills/pa-coder/SKILL.md) (new `.pa` projects), [pa-py](skills/pa-py/SKILL.md) (4-tier Python-first acceleration), [py-to-pa](skills/py-to-pa/SKILL.md) (whole-module Python port), and [cpp-to-pa](skills/cpp-to-pa/SKILL.md) (C++ migration).
-- **VS Code extension:** Install from [vscode-pa/](vscode-pa/) for `pac lsp` diagnostics, hover memory audit cards, and inlay hints.
+- **VS Code / Cursor / Antigravity extension:** Install **Pa Language** (`palang-dev.pa-lang`) from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=palang-dev.pa-lang) (`code --install-extension palang-dev.pa-lang`) or [Open VSX](https://open-vsx.org/extension/palang-dev/pa-lang) (or build locally from [vscode-pa/](vscode-pa/)) for `pac lsp` diagnostics, hover memory audit cards, and inlay hints.
 - **Full specification:** <https://palang.dev/architecture.html>.

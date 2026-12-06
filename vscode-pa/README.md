@@ -16,7 +16,7 @@ Official VS Code language support for [Pa](https://palang.dev) (`.pa` / `.paw`) 
 
 ## Requirements & Setup
 
-Install the Pa compiler CLI (`pac`), which includes the `pac lsp` language server:
+Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=palang-dev.pa-lang) (`code --install-extension palang-dev.pa-lang`) or [Open VSX](https://open-vsx.org/extension/palang-dev/pa-lang), then install the Pa compiler CLI (`pac`), which includes the `pac lsp` language server:
 
 ```bash
 pip install pa-compiler
@@ -33,7 +33,7 @@ pip install pa-compiler
 ```bash
 cd vscode-pa
 npm ci && npx @vscode/vsce package
-code --install-extension pa-lang-0.1.2.vsix
+code --install-extension pa-lang-*.vsix
 ```
 
 ## Tests
