@@ -5,6 +5,48 @@ versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI m
 
 ## [Unreleased]
 
+### Language & ergonomics
+- Python-native conveniences: `@struct` static methods, `Bytes.write`, `sb.push(f"...")`, `StrBuf` / `ProcCmd` methods, `x: Vec[T] = []`, native `str` methods, automatic `String -> str_view` borrowing, `in` / `not in` on `Map`, f-strings, `ord()` constant folding, `parse_i64_slice`.
+- Native iteration over `Map` (`items()` / `keys()` / `values()`) and `enumerate`; transitive module re-exports.
+- Owned values are freed automatically at scope exit.
+
+### Diagnostics & tooling
+- More precise diagnostics with warning collapsing, `--compact`, `--max-tickets` and rich `--ai-diagnostic` output from the native compiler.
+- `pac sig` doc summaries and `pac sig --json`.
+- `--fix` support for `PA_E005`, `PA_E072` and `PA_E085`; memory-safety checks (`PA_E040` / `PA_E041` / `PA_E072`) run in both the Python front end and the native compiler, with multi-module source maps.
+- `pac_mini cc`: a small C99-subset front end.
+
+### Native compiler (`--backend fast`)
+- Zero-libc, zero-toolchain native compilation for x86-64 and ARM64 (Linux ELF64 and macOS Apple Silicon Mach-O64), with `--target` cross-compilation and millisecond compile times.
+- SIMD (AVX2/FMA, NEON) and multi-threaded `parallel(n)`; on the bundled benchmarks it is often on par with or faster than LLVM `-O2` (see `benchmarks/`).
+- Lower peak memory use, both for compiled programs and for the compiler itself.
+- `--mode auto` picks the fast or LLVM backend per workload; LLVM builds now run the full `-O2` pipeline.
+- The native compiler ships as a prebuilt `pac_mini` binary. The Python `pac` finds it automatically and falls back to the LLVM backend when it is unavailable.
+
+### Standard library (`libpa`)
+- `libpa.nn`: F32 and GGML `Q4_0` / `Q8_0` quantized matrix-vector kernels.
+- `libpa.table`: columnar engine with `.pacol` files, typed columns (`i32` / `i64` / `f32` / `f64` / dictionary strings), filters, group-by, hash join, `ORDER BY`, zone-map pruning, column compression and streaming CSV import.
+- `libpa.net`: IPv4 TCP primitives on both backends.
+- Improvements to `csv`, `string`, `json`, `bytes`, `http`, `hash`, `time`, `rand`, `process` and `fs`, including zero-copy `fs_mmap_ro` and `bytes_*_at` readers.
+
+### Packaging
+- PyPI packaging split into `pa-compiler-core` and `pa-toolchain`.
+- Standalone `pac_mini` locates its runtime, stdlib and optional toolchain automatically.
+
+## [0.2.0] - 2026-12-07
+
+### Added
+- **Owned RAII `@struct` (Phase 1 & Phase 2)**: `@struct` definitions may now directly own `Vec[T]`, `String`, `Bytes`, `Map[K, V]`, `StrBuf`, `Arena`, `JsonWriter`, and nested owned `@struct` fields with zero C runtime changes, deterministic field-level TLS RAII cleanup on normal exit and `--shared` `longjmp` faults, in-place construction (`Ctx(nums=[], symtab=map_str_int())`), zero-copy move-out `return`, and compile-time safety enforcement (`PA_E050`/`PA_E070`/`PA_E072`/`PA_E031`/`PA_E040`/`PA_E041`).
+- **Self-hosting native compiler (`pac_mini`)**: a standalone native binary that implements the full `pac` CLI (`build`, `run`, `check`, `sig`, ...). It compiles single-file programs in well under a millisecond and passes a 3-generation self-hosting fixed point (Gen 2 and Gen 3 are bit-identical).
+- **Native backend by default & `pac test` / `pac init`**: on POSIX, `pac build` / `run` / `check` / `sig` / `test` / `init` use the cached native `pac_mini` for pure-Pa code, falling back to the Python backend for `.paw` bridges, raw pointers, Windows, or installs without the native compiler (opt out with `--python-backend` or `PA_NATIVE=0`).
+- **Cross-platform subprocess execution (`libpa.process`, 20th bundled stdlib module)**: RAII `ProcCmd` / `ProcResult` handles (`proc_cmd`/`arg`/`cwd`/`env`/`stdin`/`timeout_ms`/`max_output`/`run`/`ok`/`exit_code`/`stdout`/`stderr`/`which`), zero shell interpolation, dual-pipe non-blocking drain (no deadlock on large outputs), and `PA_ALLOW_EXEC` / `io_allow_exec` capability sandbox integration.
+- **Native Pa scanner pilot (`pa_lang/_native_scanner.pa`)**: optional `@export` native `.so` extension accelerating `Validator` readability metrics (**47.9×**) and per-function rule pre-screening (**3.69×**) with automatic pure-Python fallback.
+
+### Fixed & Improved
+- **Fixed double-evaluation of unary `not` operands in `codegen.py`**: `not fn(mut(x))` previously evaluated its operand twice (`v_UnaryOp` called `value()` then `cond()`), causing side-effectful boolean functions to execute twice.
+- **Early `PA_E071` diagnostics + `--fix` for resized `FixedList` / `Span`**: calling `.append()` / `.pop()` / `.clear()` / `.reserve()` on fixed-size stack arrays (`[0]`, `[1, 2]`, `[0] * 4`) or borrowed `span`s now fails statically in `infer.py` (instead of late codegen `PA_E100`) and auto-repairs to dynamic `Vec` via `pac check --fix`.
+- **Faster `pac check` front-end (-44% end-to-end)**: cached `importlib.metadata.entry_points(group="pa_lang.libs")` in `modules.py`, cached bundled stdlib validation in `validator.py`, and skipped redundant cross-module mutation/boundary passes.
+
 ## [0.1.6] - 2026-12-07
 
 ### Added
