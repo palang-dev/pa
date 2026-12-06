@@ -82,7 +82,7 @@ jobs:
 
       - name: Restore cached trimmed LLVM toolchain
         id: tc-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: build/bundled_toolchain
           key: pa-llvm-${{ inputs.llvm_version || '19.1.7' }}-${{ matrix.plat_tag }}-${{ hashFiles('scripts/build_llvm_toolchain.py', 'pa_lang/runtime_core.c') }}
@@ -102,6 +102,13 @@ jobs:
             --llvm-version "${{ inputs.llvm_version || '19.1.7' }}" \
             --output-dir build/bundled_toolchain \
             $EXTRA_ARGS
+
+      - name: Save trimmed LLVM toolchain cache
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/bundled_toolchain
+          key: pa-llvm-${{ inputs.llvm_version || '19.1.7' }}-${{ matrix.plat_tag }}-${{ hashFiles('scripts/build_llvm_toolchain.py', 'pa_lang/runtime_core.c') }}
 
       - name: Build platform wheel and verify <95MB PyPI gate
         shell: bash
@@ -129,7 +136,7 @@ jobs:
           $PY -c "import importlib.util; assert importlib.util.find_spec('llvmlite') is None, 'llvmlite must not be required'"
           $PAC doctor
           printf 'def main() -> int:\n    print(40 + 2)\n    return 0\n' > smoke_hello.pa
-          OUT=$($PAC run --mode prod smoke_hello.pa)
+          OUT=$($PAC run --mode prod smoke_hello.pa | tr -d '\r')
           echo "smoke output: $OUT"
           test "$OUT" = "42"
 
