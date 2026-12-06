@@ -830,3 +830,294 @@ double pa_map_val_at_f64(void *mp, int64_t idx, int64_t line, const char *fn) {
     if (!m || idx < 0 || idx >= m->len) pa_rt_index_fault(idx, m ? m->len : 0, line, fn);
     return m->entries[idx].v.f64;
 }
+
+/* ============================================================================
+ * Base64 / Base64URL (RFC 4648) & URL Percent-Encoding (RFC 3986)
+ * ============================================================================ */
+
+void pa_base64_encode(PaVec *out, const uint8_t *p, int64_t n, int32_t url_safe) {
+    static const char std_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char url_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const char *tbl = url_safe ? url_tbl : std_tbl;
+    if (n < 0) n = 0;
+    if (n > (INT64_MAX >> 2)) pa_rt_fault("OverflowError", "base64 length overflow", 0, "base64_encode");
+    int64_t full = (n / 3) * 4;
+    int64_t rem = n % 3;
+    int64_t tail = rem == 0 ? 0 : (url_safe ? (rem + 1) : 4);
+    int64_t out_n = full + tail;
+    char *buf = (char *)pa_alloc_checked(out_n + 1, 1, 0, "base64_encode");
+    int64_t o = 0;
+    int64_t i = 0;
+    while (i + 3 <= n) {
+        uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8) | (uint32_t)p[i + 2];
+        buf[o++] = tbl[(v >> 18) & 63];
+        buf[o++] = tbl[(v >> 12) & 63];
+        buf[o++] = tbl[(v >> 6) & 63];
+        buf[o++] = tbl[v & 63];
+        i += 3;
+    }
+    if (rem == 1) {
+        uint32_t v = (uint32_t)p[i] << 16;
+        buf[o++] = tbl[(v >> 18) & 63];
+        buf[o++] = tbl[(v >> 12) & 63];
+        if (!url_safe) { buf[o++] = '='; buf[o++] = '='; }
+    } else if (rem == 2) {
+        uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8);
+        buf[o++] = tbl[(v >> 18) & 63];
+        buf[o++] = tbl[(v >> 12) & 63];
+        buf[o++] = tbl[(v >> 6) & 63];
+        if (!url_safe) { buf[o++] = '='; }
+    }
+    buf[o] = 0;
+    out->p = buf;
+    out->n = o;
+    out->cap = o;
+}
+
+static int pa_b64_val(uint8_t c, int32_t url_safe) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (!url_safe) {
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+    } else {
+        if (c == '-') return 62;
+        if (c == '_') return 63;
+    }
+    return -1;
+}
+
+void pa_base64_decode(PaVec *out, const char *p, int64_t n, int32_t url_safe) {
+    pa_io_clear_err();
+    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    /* Strip trailing '=' padding (max 2) */
+    int64_t pad = 0;
+    while (n > 0 && p[n - 1] == '=' && pad < 2) { n--; pad++; }
+    if (!url_safe && pad > 0 && ((n + pad) & 3) != 0) {
+        pa_io_set_err(-EINVAL, "ValueError: invalid base64 padding length");
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    int64_t rem = n & 3;
+    if (rem == 1) {
+        pa_io_set_err(-EINVAL, "ValueError: invalid base64 length");
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    int64_t out_n = (n / 4) * 3 + (rem == 2 ? 1 : (rem == 3 ? 2 : 0));
+    uint8_t *buf = (uint8_t *)pa_alloc_checked(out_n + 1, 1, 0, "base64_decode");
+    int64_t o = 0;
+    int64_t i = 0;
+    while (i + 4 <= n) {
+        int a = pa_b64_val((uint8_t)p[i], url_safe);
+        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
+        int c = pa_b64_val((uint8_t)p[i + 2], url_safe);
+        int d = pa_b64_val((uint8_t)p[i + 3], url_safe);
+        if ((a | b | c | d) < 0) {
+            free(buf);
+            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
+            pa_vec_init_copy(out, "", 0);
+            return;
+        }
+        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
+        buf[o++] = (uint8_t)((v >> 16) & 0xFF);
+        buf[o++] = (uint8_t)((v >> 8) & 0xFF);
+        buf[o++] = (uint8_t)(v & 0xFF);
+        i += 4;
+    }
+    if (rem == 2) {
+        int a = pa_b64_val((uint8_t)p[i], url_safe);
+        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
+        if ((a | b) < 0) {
+            free(buf);
+            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
+            pa_vec_init_copy(out, "", 0);
+            return;
+        }
+        buf[o++] = (uint8_t)(((uint32_t)a << 2) | ((uint32_t)b >> 4));
+    } else if (rem == 3) {
+        int a = pa_b64_val((uint8_t)p[i], url_safe);
+        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
+        int c = pa_b64_val((uint8_t)p[i + 2], url_safe);
+        if ((a | b | c) < 0) {
+            free(buf);
+            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
+            pa_vec_init_copy(out, "", 0);
+            return;
+        }
+        buf[o++] = (uint8_t)(((uint32_t)a << 2) | ((uint32_t)b >> 4));
+        buf[o++] = (uint8_t)((((uint32_t)b & 0xF) << 4) | ((uint32_t)c >> 2));
+    }
+    buf[o] = 0;
+    out->p = buf;
+    out->n = o;
+    out->cap = o;
+}
+
+static int pa_url_unreserved(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '-' || c == '_' || c == '.' || c == '~';
+}
+
+void pa_url_encode(PaVec *out, const char *p, int64_t n) {
+    static const char hex[] = "0123456789ABCDEF";
+    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    pa_bytes_new(out, n + n / 4 + 8);
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)p[i];
+        if (pa_url_unreserved(c)) {
+            pa_bytes_append_view(out, &c, 1);
+        } else {
+            uint8_t esc[3];
+            esc[0] = '%';
+            esc[1] = (uint8_t)hex[(c >> 4) & 0xF];
+            esc[2] = (uint8_t)hex[c & 0xF];
+            pa_bytes_append_view(out, esc, 3);
+        }
+    }
+}
+
+void pa_url_decode(PaVec *out, const char *p, int64_t n) {
+    pa_io_clear_err();
+    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    pa_bytes_new(out, n);
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)p[i];
+        if (c == '%') {
+            if (i + 2 >= n) {
+                free(out->p);
+                pa_vec_init_copy(out, "", 0);
+                pa_io_set_err(-EINVAL, "ValueError: truncated percent escape in URL");
+                return;
+            }
+            int hi = pa_hex_nibble((uint8_t)p[i + 1]);
+            int lo = pa_hex_nibble((uint8_t)p[i + 2]);
+            if (hi < 0 || lo < 0) {
+                free(out->p);
+                pa_vec_init_copy(out, "", 0);
+                pa_io_set_err(-EINVAL, "ValueError: invalid hex digit in URL percent escape");
+                return;
+            }
+            uint8_t dec = (uint8_t)((hi << 4) | lo);
+            pa_bytes_append_view(out, &dec, 1);
+            i += 2;
+        } else {
+            pa_bytes_append_view(out, &c, 1);
+        }
+    }
+    if (out->n > 0 && !pa_utf8_valid((const uint8_t *)out->p, out->n)) {
+        free(out->p);
+        pa_vec_init_copy(out, "", 0);
+        pa_io_set_err(-EILSEQ, "ValueError: URL-decoded bytes are not valid UTF-8");
+    }
+}
+
+/* ============================================================================
+ * RAII Growable String Builder (StrBuf)
+ * ============================================================================ */
+
+typedef struct {
+    char *p;
+    int64_t n;
+    int64_t cap;
+} PaStrBuf;
+
+static void pa_sb_reserve_raw(PaStrBuf *sb, int64_t extra) {
+    if (extra <= 0) return;
+    if (sb->n > (INT64_MAX >> 1) - extra) {
+        pa_rt_fault("OverflowError", "StrBuf size overflow", 0, "StrBuf");
+    }
+    int64_t need = sb->n + extra;
+    if (need > sb->cap) {
+        int64_t nc = sb->cap < 64 ? 64 : sb->cap * 2;
+        if (nc < need) nc = need;
+        sb->p = (char *)pa_realloc_checked(sb->p, nc + 1, 1, 0, "StrBuf");
+        sb->cap = nc;
+    }
+}
+
+static void pa_sb_append_raw(PaStrBuf *sb, const char *s, int64_t n) {
+    if (!sb || n <= 0) return;
+    pa_sb_reserve_raw(sb, n);
+    memcpy(sb->p + sb->n, s, (size_t)n);
+    sb->n += n;
+    sb->p[sb->n] = 0;
+}
+
+static void pa_sb_append_ch(PaStrBuf *sb, char c) {
+    pa_sb_reserve_raw(sb, 1);
+    sb->p[sb->n++] = c;
+    sb->p[sb->n] = 0;
+}
+
+void *pa_sb_new(int64_t cap) {
+    if (cap < 0) pa_rt_fault("ValueError", "sb_new capacity must be non-negative", 0, "sb_new");
+    PaStrBuf *sb = (PaStrBuf *)pa_alloc_checked(1, (int64_t)sizeof(PaStrBuf), 0, "sb_new");
+    sb->n = 0;
+    sb->cap = cap > 0 ? cap : 64;
+    sb->p = (char *)pa_alloc_checked(sb->cap + 1, 1, 0, "sb_new");
+    sb->p[0] = 0;
+    return sb;
+}
+
+void pa_sb_free(void *sbp) {
+    if (!sbp) return;
+    PaStrBuf *sb = (PaStrBuf *)sbp;
+    free(sb->p);
+    free(sb);
+}
+
+void pa_sb_push(void *sbp, const char *p, int64_t n) {
+    if (!sbp) return;
+    pa_sb_append_raw((PaStrBuf *)sbp, p, n);
+}
+
+void pa_sb_push_byte(void *sbp, uint8_t b) {
+    if (!sbp) return;
+    pa_sb_append_ch((PaStrBuf *)sbp, (char)b);
+}
+
+void pa_sb_push_i64(void *sbp, int64_t v) {
+    if (!sbp) return;
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
+    if (n > 0) pa_sb_append_raw((PaStrBuf *)sbp, tmp, (int64_t)n);
+}
+
+void pa_sb_push_f64(void *sbp, double v) {
+    if (!sbp) return;
+    char tmp[64];
+    pa_format_f64(v, tmp, sizeof(tmp));
+    pa_sb_append_raw((PaStrBuf *)sbp, tmp, (int64_t)strlen(tmp));
+}
+
+void pa_sb_push_bool(void *sbp, int32_t v) {
+    if (!sbp) return;
+    if (v) pa_sb_append_raw((PaStrBuf *)sbp, "true", 4);
+    else pa_sb_append_raw((PaStrBuf *)sbp, "false", 5);
+}
+
+int64_t pa_sb_len(void *sbp) {
+    return sbp ? ((PaStrBuf *)sbp)->n : 0;
+}
+
+void pa_sb_clear(void *sbp) {
+    if (!sbp) return;
+    PaStrBuf *sb = (PaStrBuf *)sbp;
+    sb->n = 0;
+    if (sb->p) sb->p[0] = 0;
+}
+
+void pa_sb_view(PaView *out, void *sbp) {
+    PaStrBuf *sb = (PaStrBuf *)sbp;
+    if (!sb || !sb->p) { out->p = ""; out->n = 0; return; }
+    out->p = sb->p;
+    out->n = sb->n;
+}
+
+void pa_sb_to_str(PaVec *out, void *sbp) {
+    PaStrBuf *sb = (PaStrBuf *)sbp;
+    if (!sb || !sb->p || sb->n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    pa_vec_init_copy(out, sb->p, sb->n);
+}

@@ -70,6 +70,30 @@ def bytes_from_hex(s) -> Bytes:
     return __pa_bytes_from_hex(s)
 
 
+def base64_encode(b) -> String:
+    return __pa_base64_encode(b, False)
+
+
+def base64_decode(s) -> Bytes:
+    return __pa_base64_decode(s, False)
+
+
+def base64url_encode(b) -> String:
+    return __pa_base64_encode(b, True)
+
+
+def base64url_decode(s) -> Bytes:
+    return __pa_base64_decode(s, True)
+
+
+def url_encode(s) -> String:
+    return __pa_url_encode(s)
+
+
+def url_decode(s) -> String:
+    return __pa_url_decode(s)
+
+
 def reader_new(buf) -> ByteReader:
     return ByteReader(buf=as_bytes(buf), pos=0)
 

@@ -118,3 +118,43 @@ def str_split_ranges(s, sep) -> Vec[SliceRange]:
 
 def str_slice_range(s, r) -> str_view:
     return span(s, r.start, r.length)
+
+
+def sb_new(cap) -> StrBuf:
+    return __pa_sb_new(cap)
+
+
+def sb_push(sb, s) -> void:
+    __pa_sb_push(mut(sb), s)
+
+
+def sb_push_byte(sb, b) -> void:
+    __pa_sb_push_byte(mut(sb), b)
+
+
+def sb_push_int(sb, v) -> void:
+    __pa_sb_push_i64(mut(sb), v)
+
+
+def sb_push_float(sb, v) -> void:
+    __pa_sb_push_f64(mut(sb), v)
+
+
+def sb_push_bool(sb, v) -> void:
+    __pa_sb_push_bool(mut(sb), v)
+
+
+def sb_len(sb) -> int:
+    return __pa_sb_len(sb)
+
+
+def sb_clear(sb) -> void:
+    __pa_sb_clear(mut(sb))
+
+
+def sb_view(sb) -> str_view:
+    return __pa_sb_view(sb)
+
+
+def sb_to_str(sb) -> String:
+    return __pa_sb_to_str(sb)

@@ -35,6 +35,7 @@
 #endif
 #define PA_TLS __declspec(thread)
 #else
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <netdb.h>

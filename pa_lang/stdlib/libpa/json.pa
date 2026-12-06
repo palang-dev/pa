@@ -70,3 +70,84 @@ def json_bool(doc, tok) -> bool:
 
 def json_escape(s) -> String:
     return __pa_json_escape(s)
+
+
+def jw_new(cap) -> JsonWriter:
+    return __pa_jw_new(cap)
+
+
+def jw_begin_obj(jw) -> void:
+    __pa_jw_begin_obj(mut(jw))
+
+
+def jw_end_obj(jw) -> void:
+    __pa_jw_end_obj(mut(jw))
+
+
+def jw_begin_arr(jw) -> void:
+    __pa_jw_begin_arr(mut(jw))
+
+
+def jw_end_arr(jw) -> void:
+    __pa_jw_end_arr(mut(jw))
+
+
+def jw_key(jw, key) -> void:
+    __pa_jw_key(mut(jw), key)
+
+
+def jw_str(jw, val) -> void:
+    __pa_jw_str(mut(jw), val)
+
+
+def jw_int(jw, val) -> void:
+    __pa_jw_i64(mut(jw), val)
+
+
+def jw_float(jw, val) -> void:
+    __pa_jw_f64(mut(jw), val)
+
+
+def jw_bool(jw, val) -> void:
+    __pa_jw_bool(mut(jw), val)
+
+
+def jw_null(jw) -> void:
+    __pa_jw_null(mut(jw))
+
+
+def jw_str_field(jw, key, val) -> void:
+    __pa_jw_key(mut(jw), key)
+    __pa_jw_str(mut(jw), val)
+
+
+def jw_int_field(jw, key, val) -> void:
+    __pa_jw_key(mut(jw), key)
+    __pa_jw_i64(mut(jw), val)
+
+
+def jw_float_field(jw, key, val) -> void:
+    __pa_jw_key(mut(jw), key)
+    __pa_jw_f64(mut(jw), val)
+
+
+def jw_bool_field(jw, key, val) -> void:
+    __pa_jw_key(mut(jw), key)
+    __pa_jw_bool(mut(jw), val)
+
+
+def jw_null_field(jw, key) -> void:
+    __pa_jw_key(mut(jw), key)
+    __pa_jw_null(mut(jw))
+
+
+def jw_view(jw) -> str_view:
+    return __pa_jw_view(jw)
+
+
+def jw_to_str(jw) -> String:
+    return __pa_jw_to_str(jw)
+
+
+def jw_reset(jw) -> void:
+    __pa_jw_reset(mut(jw))

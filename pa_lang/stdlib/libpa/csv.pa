@@ -31,3 +31,39 @@ def csv_field_i64(doc, row, col) -> int:
 
 def csv_field_f64(doc, row, col) -> float:
     return __pa_csv_field_f64(doc, row, col)
+
+
+def cw_new() -> CsvWriter:
+    return __pa_cw_new(44)
+
+
+def cw_new_delim(delim) -> CsvWriter:
+    return __pa_cw_new(delim)
+
+
+def cw_field(cw, val) -> void:
+    __pa_cw_field(mut(cw), val)
+
+
+def cw_int(cw, val) -> void:
+    __pa_cw_i64(mut(cw), val)
+
+
+def cw_float(cw, val) -> void:
+    __pa_cw_f64(mut(cw), val)
+
+
+def cw_end_row(cw) -> void:
+    __pa_cw_end_row(mut(cw))
+
+
+def cw_view(cw) -> str_view:
+    return __pa_cw_view(cw)
+
+
+def cw_to_str(cw) -> String:
+    return __pa_cw_to_str(cw)
+
+
+def cw_reset(cw) -> void:
+    __pa_cw_reset(mut(cw))
