@@ -383,6 +383,18 @@ def is_scalar_struct(t: Type) -> bool:
     )
 
 
+def has_view_field(t: Type) -> bool:
+    """True when `t` is a @struct containing any borrowed view field (span / str_view / bytes_view), recursively."""
+    rt = resolve(t)
+    if not isinstance(rt, StructT):
+        return False
+    for _, ft in rt.fields:
+        rft = resolve(ft)
+        if isinstance(rft, Span) or rft in (STR_VIEW, BYTES_VIEW) or has_view_field(rft):
+            return True
+    return False
+
+
 def is_numeric(t: Type) -> bool:
     return isinstance(t, Scalar) and t.kind in ("int", "float")
 
@@ -415,6 +427,8 @@ INTRINSICS = {
     "copy": "copy(dst, src, count) -> checked memmove",
     "zeroize": "zeroize(mut(buf)) -> securely wipe memory (non-elidable)",
     "ct_eq": "ct_eq(a, b) -> constant-time byte equality (bool)",
+    "dot": "dot(a, b) -> SIMD-vectorized float dot product (f32/f64 spans or lists)",
+    "l2_sq": "l2_sq(a, b) -> SIMD-vectorized squared L2 distance (f32/f64 spans or lists)",
     "parallel": "parallel([start,] stop) -> data-parallel range across pthread pool",
     "alloc": "alloc(T, n) -> ptr[T] (requires --allow-unsafe)",
     "free": "free(p) (requires --allow-unsafe)",

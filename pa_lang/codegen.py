@@ -634,7 +634,20 @@ class FnGen:
             self.b.store(nv, ptr)
             return
         if not is_agg(t):
-            v, vt = self.value(val), self.ty(val)
+            vt = self.ty(val)
+            if isinstance(t, Span) and (
+                isinstance(vt, (FixedList, Vec, StackVec, Span))
+                or (t.elem == U8 and vt == BYTES_VIEW)
+            ):
+                self.b.store(self.span_view_of(val), ptr)
+                return
+            if t == STR_VIEW and is_str(vt):
+                self.b.store(self.view_of(val), ptr)
+                return
+            if t == BYTES_VIEW and (is_bytes(vt) or is_str(vt)):
+                self.b.store(self.bytes_view_of(val), ptr)
+                return
+            v = self.value(val)
             self.narrow_check(v, vt, t, val, False, "assignment")
             self.b.store(self.coerce(v, vt, t), ptr)
             return
@@ -1673,6 +1686,62 @@ class FnGen:
             return self.csr_nrows(self.addr(e.args[0]))
         _, n, _ = self.seq_view(e.args[0])
         return n
+
+    def _emit_vec_reduce(self, e, kind: str):
+        """Emit SIMD-vectorizable (reassoc nsz contract) dot or squared-L2 reduction over f32/f64 sequences."""
+        if len(e.args) != 2 or e.keywords:
+            self.err(f"{kind}() expects 2 positional sequence arguments", e)
+        pa, na, ea = self.seq_view(e.args[0])
+        pb, nb, eb = self.seq_view(e.args[1])
+        if ea not in (F32, F64) or eb not in (F32, F64):
+            self.err(f"{kind}() requires float (f32/f64) sequences, got {ea.fmt()} and {eb.fmt()}", e)
+        b = self.b
+        self.guard(b.icmp_signed("==", na, nb), "ValueError", f"{kind}() requires equal-length sequences", e)
+        acc_t = F32 if (ea == F32 and eb == F32) else F64
+        acc_lt = F32T if acc_t == F32 else F64T
+        elt_a, elt_b = self.lt(ea), self.lt(eb)
+        flags = ("reassoc", "nsz", "contract")
+
+        entry_bb = b.block
+        body_bb = self.fn.append_basic_block(f"{kind}.body")
+        end_bb = self.fn.append_basic_block(f"{kind}.end")
+
+        has_work = b.icmp_signed(">", na, ci(0, I64T))
+        b.cbranch(has_work, body_bb, end_bb)
+
+        b.position_at_end(body_bb)
+        i_phi = b.phi(I64T, f"{kind}.i")
+        acc_phi = b.phi(acc_lt, f"{kind}.acc")
+        i_phi.add_incoming(ci(0, I64T), entry_bb)
+        acc_phi.add_incoming(ir.Constant(acc_lt, 0.0), entry_bb)
+        va = b.load(b.gep(pa, [i_phi], inbounds=True, source_etype=elt_a), typ=elt_a)
+        vb = b.load(b.gep(pb, [i_phi], inbounds=True, source_etype=elt_b), typ=elt_b)
+        if ea != acc_t:
+            va = b.fpext(va, F64T)
+        if eb != acc_t:
+            vb = b.fpext(vb, F64T)
+        if kind == "dot":
+            term = b.fmul(va, vb, flags=flags)
+        else:
+            diff = b.fsub(va, vb, flags=flags)
+            term = b.fmul(diff, diff, flags=flags)
+        nxt_acc = b.fadd(acc_phi, term, flags=flags)
+        nxt_i = b.add(i_phi, ci(1, I64T))
+        i_phi.add_incoming(nxt_i, body_bb)
+        acc_phi.add_incoming(nxt_acc, body_bb)
+        b.cbranch(b.icmp_signed("<", nxt_i, na), body_bb, end_bb)
+
+        b.position_at_end(end_bb)
+        res_phi = b.phi(acc_lt, f"{kind}.res")
+        res_phi.add_incoming(ir.Constant(acc_lt, 0.0), entry_bb)
+        res_phi.add_incoming(nxt_acc, body_bb)
+        return b.fpext(res_phi, F64T) if acc_t == F32 else res_phi
+
+    def i_dot(self, e):
+        return self._emit_vec_reduce(e, "dot")
+
+    def i_l2_sq(self, e):
+        return self._emit_vec_reduce(e, "l2_sq")
 
     def i_int(self, e): return self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)
     def i_int64(self, e): return self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)

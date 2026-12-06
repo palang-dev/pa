@@ -441,12 +441,12 @@ def test_parallel_worker_fault_in_shared_extension_recovers(tmp_path):
 def test_parallel_multicore_execution(tmp_path):
     src = """
         def main() -> int:
-            n = 12000
+            n = 20000
             out = [0.0] * n
             for i in parallel(n):
                 x = float(i) * 0.0001
                 acc = 0.0
-                for j in range(400):
+                for j in range(600):
                     acc = acc + sin(x + float(j) * 0.01) * cos(x - float(j) * 0.01)
                 out[i] = acc
             # Deterministic checksum
@@ -460,19 +460,22 @@ def test_parallel_multicore_execution(tmp_path):
     pa_file.write_text(textwrap.dedent(src), encoding="utf-8")
     exe = compile_pa(str(pa_file), out=str(tmp_path / "bench"), mode="prod")
 
-    env1 = os.environ.copy()
-    env1["PA_NUM_THREADS"] = "1"
-    t0 = time.perf_counter()
-    r1 = subprocess.run([exe], capture_output=True, text=True, env=env1, check=True)
-    dt1 = time.perf_counter() - t0
+    def _run_best(threads: str, trials: int = 2) -> tuple[float, str]:
+        env = os.environ.copy()
+        env["PA_NUM_THREADS"] = threads
+        best = float("inf")
+        out = ""
+        for _ in range(trials):
+            t0 = time.perf_counter()
+            r = subprocess.run([exe], capture_output=True, text=True, encoding="utf-8", env=env, check=True)
+            best = min(best, time.perf_counter() - t0)
+            out = r.stdout.strip()
+        return best, out
 
-    env4 = os.environ.copy()
-    env4["PA_NUM_THREADS"] = "4"
-    t0 = time.perf_counter()
-    r4 = subprocess.run([exe], capture_output=True, text=True, env=env4, check=True)
-    dt4 = time.perf_counter() - t0
+    dt1, out1 = _run_best("1")
+    dt4, out4 = _run_best("4")
 
     # Bit-identical result between 1 thread and 4 threads
-    assert r1.stdout.strip() == r4.stdout.strip()
+    assert out1 == out4
     if (os.cpu_count() or 1) >= 2:
         assert dt4 < dt1, f"Expected parallel speedup: 1T={dt1:.3f}s vs 4T={dt4:.3f}s"
