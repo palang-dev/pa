@@ -3,6 +3,11 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [0.1.5] - 2026-12-06
+
+### Fixed
+- **CPython 3.10 `--shared` wrapper compatibility**: guarded `PyType_GetName` in `pa_lang/runtime_interop.h` with `#if PY_VERSION_HEX >= 0x030B0000`, falling back to `PyObject_GetAttrString((PyObject *)Py_TYPE(o), "__name__")` on Python 3.10 so `cp310` shared extensions compile cleanly across Linux, macOS, and Windows.
+
 ## [0.1.4] - 2026-12-06
 
 ### Added

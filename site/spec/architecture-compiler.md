@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-compiler.html
 - Raw Markdown: https://palang.dev/spec/architecture-compiler.md
-- Version: 0.1.4
+- Version: 0.1.5
 
 ## 08 · Compiler pipeline & modules
 
