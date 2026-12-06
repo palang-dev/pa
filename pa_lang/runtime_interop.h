@@ -263,7 +263,11 @@ static PyObject *_pa_buf_sq_item(PyObject *obj, Py_ssize_t idx) {
 }
 
 static PyObject *_pa_type_name_obj(PyObject *o) {
+#if PY_VERSION_HEX >= 0x030B0000
     return PyType_GetName(Py_TYPE(o));
+#else
+    return PyObject_GetAttrString((PyObject *)Py_TYPE(o), "__name__");
+#endif
 }
 
 static PyObject *_pa_buf_mp_subscript(PyObject *obj, PyObject *key) {
