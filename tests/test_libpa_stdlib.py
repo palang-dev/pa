@@ -894,3 +894,365 @@ def test_end_to_end_zero_python_native_closed_loop(tmp_path, local_http_server):
     if sys.platform.startswith("linux"):
         ldd = subprocess.run(["ldd", built], capture_output=True, text=True, check=True)
         assert "libpython" not in ldd.stdout.lower(), f"unexpected libpython dependency:\n{ldd.stdout}"
+
+
+# =============================================================================
+# Tier-1 Extensions: Streaming File, DirList, Atomic Rename, Path, Writers,
+#                    Base64/URL, Compress (gzip/zlib), UTC ISO-8601
+# =============================================================================
+
+
+def test_streaming_file_dir_list_atomic_rename_and_sandbox(tmp_path):
+    work = tmp_path / "work"
+    sub = work / "sub"
+    secret = tmp_path / "secret.txt"
+    sub.mkdir(parents=True)
+    secret.write_text("top-secret", encoding="utf-8")
+    (work / "b_file.txt").write_text("b", encoding="utf-8")
+    (work / "a_file.txt").write_text("a", encoding="utf-8")
+
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.io import (
+            io_allow_read, io_allow_write, io_lock_policy, io_last_error,
+            fs_is_dir, fs_is_file, fs_rename, fs_list_dir,
+            dir_list_ok, dir_list_len, dir_list_name, dir_list_is_dir,
+            file_open_read, file_open_write, file_open_append, file_ok, file_eof,
+            file_read_line, file_read_bytes, file_write_text, file_flush, file_close,
+            fs_open_dir, fs_dir_list, fs_dir_rename, fs_dir_open_read, fs_dir_open_write,
+        )
+        from libpa.cli import cli_arg
+        from libpa.path import path_join
+
+        def main() -> int:
+            work = cli_arg(1)
+            secret = cli_arg(2)
+            io_allow_read(work)
+            io_allow_write(work)
+            io_lock_policy()
+
+            # Streaming write + append + atomic rename
+            tmp_p = path_join(work, "stream.tmp")
+            dst_p = path_join(work, "stream.log")
+            wf = file_open_write(tmp_p)
+            w1 = file_write_text(mut(wf), "line1\\r\\nline2\\n")
+            fl = file_flush(mut(wf))
+            cl = file_close(mut(wf))
+
+            af = file_open_append(tmp_p)
+            w2 = file_write_text(mut(af), "line3")
+            acl = file_close(mut(af))
+            rn = fs_rename(tmp_p, dst_p)
+            print(w1, fl, cl, w2, acl, rn, fs_is_dir(work), fs_is_file(dst_p))
+
+            # Streaming line-by-line read
+            rf = file_open_read(dst_p)
+            l1 = file_read_line(mut(rf))
+            l2 = file_read_line(mut(rf))
+            l3 = file_read_line(mut(rf))
+            l4 = file_read_line(mut(rf))
+            print(l1, l2, l3, len(l4), file_eof(rf))
+
+            # Chunked binary read
+            bf = file_open_read(dst_p)
+            c1 = file_read_bytes(mut(bf), 5)
+            print(len(c1))
+
+            # Sorted directory listing
+            dl = fs_list_dir(work)
+            print(dir_list_ok(dl), dir_list_len(dl))
+            for i in range(dir_list_len(dl)):
+                print(dir_list_name(dl, i), dir_list_is_dir(dl, i))
+
+            # Scoped FsDir streaming + rename + traversal block
+            cap = fs_open_dir(work, True)
+            df = fs_dir_open_write(cap, "cap_tmp.txt")
+            file_write_text(mut(df), "scoped-ok\\n")
+            file_close(mut(df))
+            drn = fs_dir_rename(cap, "cap_tmp.txt", "cap_final.txt")
+            drf = fs_dir_open_read(cap, "cap_final.txt")
+            cap_line = file_read_line(mut(drf))
+            cdl = fs_dir_list(cap, ".")
+            esc_f = fs_dir_open_read(cap, "../secret.txt")
+            esc_rn = fs_dir_rename(cap, "cap_final.txt", "../escaped.txt")
+            blk_f = file_open_read(secret)
+            print(drn, cap_line, dir_list_len(cdl) >= 4, file_ok(esc_f), esc_rn < 0, file_ok(blk_f), io_last_error() != 0)
+            return 0
+        """,
+        args=[work.as_posix(), secret.as_posix()],
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "13 0 0 5 0 0 True True"
+    assert lines[1] == "line1 line2 line3 0 True"
+    assert lines[2] == "5"
+    assert lines[3] == "True 4"
+    assert lines[4:8] == [
+        "a_file.txt False",
+        "b_file.txt False",
+        "stream.log False",
+        "sub True",
+    ]
+    assert lines[8] == "0 scoped-ok True False True False True"
+
+
+def test_path_utilities_and_glob_match(tmp_path):
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.path import (
+            path_is_abs, path_basename, path_dirname, path_ext, path_stem, path_join, glob_match,
+        )
+
+        def main() -> int:
+            p = "/var/log/app/report.tar.gz"
+            print(path_is_abs(p), path_is_abs("rel/file.pa"))
+            print(path_basename(p), path_dirname(p), path_ext(p), path_stem(p))
+            print(path_basename("a/b/dir///"), path_dirname("single.txt"), path_ext(".gitignore"), path_stem(".gitignore"))
+            j1 = path_join("/tmp/work/", "out.csv")
+            j2 = path_join("base", "/abs/target")
+            j3 = path_join("", "leaf.pa")
+            print(j1, j2, j3)
+            print(
+                glob_match("*.csv", "metrics.csv"),
+                glob_match("*.csv", "metrics.json"),
+                glob_match("data_??.json", "data_42.json"),
+                glob_match("data_??.json", "data_4.json"),
+                glob_match("*a*b*c*", "xxayybbzzc"),
+                glob_match("*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            )
+            return 0
+        """,
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "True False"
+    assert lines[1] == "report.tar.gz /var/log/app .gz report.tar"
+    assert lines[2] == "dir .  .gitignore"
+    assert lines[3] == "/tmp/work/out.csv /abs/target leaf.pa"
+    assert lines[4] == "True False True False True False"
+
+
+def test_strbuf_json_writer_and_csv_writer(tmp_path):
+    # Compile-time safety check: mutating StrBuf invalidates borrowed sb_view (PA_E041)
+    bad_src = textwrap.dedent("""
+        from libpa.string import sb_new, sb_push, sb_view
+
+        def main() -> int:
+            sb = sb_new(16)
+            sb_push(mut(sb), "hello")
+            v = sb_view(sb)
+            sb_push(mut(sb), " world")
+            print(v)
+            return 0
+    """).lstrip()
+    diags = check_source(bad_src, "bad_sb.pa")
+    assert any(d.code == "PA_E041" for d in diags), [d.brief() for d in diags]
+
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.string import (
+            sb_new, sb_push, sb_push_byte, sb_push_int, sb_push_float, sb_push_bool,
+            sb_len, sb_clear, sb_view, sb_to_str,
+        )
+        from libpa.json import (
+            jw_new, jw_begin_obj, jw_end_obj, jw_begin_arr, jw_end_arr, jw_key,
+            jw_str, jw_int, jw_float, jw_bool, jw_null,
+            jw_str_field, jw_int_field, jw_float_field, jw_bool_field, jw_null_field,
+            jw_view, jw_to_str, json_parse, json_ok, json_root, json_get, json_unescape,
+        )
+        from libpa.csv import (
+            cw_new, cw_field, cw_int, cw_float, cw_end_row, cw_view, cw_to_str,
+            csv_parse, csv_rows, csv_field_unescape,
+        )
+
+        def main() -> int:
+            sb = sb_new(16)
+            sb_push(mut(sb), "id=")
+            sb_push_int(mut(sb), 42)
+            sb_push_byte(mut(sb), u8(32))
+            sb_push_float(mut(sb), 3.5)
+            sb_push_byte(mut(sb), u8(32))
+            sb_push_bool(mut(sb), True)
+            built = sb_to_str(sb)
+            print(sb_len(sb), built)
+            sb_clear(mut(sb))
+            print(sb_len(sb), len(sb_view(sb)))
+
+            jw = jw_new(64)
+            jw_begin_obj(mut(jw))
+            jw_str_field(mut(jw), "msg", "hi \\"pa\\"\\nnext")
+            jw_int_field(mut(jw), "count", 7)
+            jw_float_field(mut(jw), "ratio", 2.5)
+            jw_bool_field(mut(jw), "ok", True)
+            jw_null_field(mut(jw), "empty")
+            jw_key(mut(jw), "vals")
+            jw_begin_arr(mut(jw))
+            jw_int(mut(jw), 1)
+            jw_float(mut(jw), 0.0 / 0.0)
+            jw_bool(mut(jw), False)
+            jw_null(mut(jw))
+            jw_str(mut(jw), "z")
+            jw_end_arr(mut(jw))
+            jw_end_obj(mut(jw))
+            jstr = jw_to_str(jw)
+            print(jstr)
+            doc = json_parse(jstr)
+            rt = json_root(doc)
+            un = json_unescape(doc, json_get(doc, rt, "msg"))
+            print(json_ok(doc), len(un))
+
+            cw = cw_new()
+            cw_field(mut(cw), "name")
+            cw_field(mut(cw), "note")
+            cw_field(mut(cw), "val")
+            cw_end_row(mut(cw))
+            cw_field(mut(cw), "alice")
+            cw_field(mut(cw), "say \\"hi\\", now")
+            cw_float(mut(cw), 12.5)
+            cw_end_row(mut(cw))
+            cstr = cw_to_str(cw)
+            cdoc = csv_parse(cstr)
+            f_un = csv_field_unescape(cdoc, 1, 1)
+            print(csv_rows(cdoc), f_un, len(cw_view(cw)) == len(cstr))
+            return 0
+        """,
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "14 id=42 3.5 true"
+    assert lines[1] == "0 0"
+    parsed = json.loads(lines[2])
+    assert parsed == {
+        "msg": 'hi "pa"\nnext',
+        "count": 7,
+        "ratio": 2.5,
+        "ok": True,
+        "empty": None,
+        "vals": [1, None, False, None, "z"],
+    }
+    assert lines[3] == "True 12"
+    assert lines[4] == '2 say "hi", now True'
+
+
+def test_base64_url_encoding_and_compress(tmp_path):
+    import gzip
+    import zlib
+
+    sample_payload = "Pa native stdlib compression test! " * 200
+    py_gz_hex = gzip.compress(sample_payload.encode("utf-8")).hex()
+    py_zl_hex = zlib.compress(sample_payload.encode("utf-8")).hex()
+    # 200 KB of zeros compresses to ~250 bytes (zip bomb test)
+    bomb_gz_hex = gzip.compress(b"\x00" * 200_000).hex()
+
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.bytes import (
+            base64_encode, base64_decode, base64url_encode, base64url_decode,
+            url_encode, url_decode, bytes_from_hex, bytes_to_hex, from_utf8,
+        )
+        from libpa.compress import (
+            gzip_compress, gzip_decompress, gzip_decompress_max,
+            zlib_compress, zlib_decompress,
+        )
+        from libpa.io import io_last_error
+        from libpa.cli import cli_arg
+
+        def main() -> int:
+            # RFC 4648 Base64 & Base64URL
+            e1 = base64_encode(b"foobar")
+            e2 = base64_encode(b"f")
+            e3 = base64_encode(b"fo")
+            d1 = base64_decode(e1)
+            raw_bin = bytes_from_hex("fbfffe")
+            std_b = base64_encode(raw_bin)
+            url_b = base64url_encode(raw_bin)
+            rt_bin = base64url_decode(url_b)
+            rt_hex = bytes_to_hex(rt_bin)
+            print(e1, e2, e3, from_utf8(d1), std_b, url_b, rt_hex)
+
+            bad_b64 = base64_decode("not!valid!")
+            print(len(bad_b64), io_last_error() != 0)
+
+            # RFC 3986 URL encode / decode
+            ue = url_encode("hello world/a?b=1&c=你好")
+            ud = url_decode(ue)
+            print(ue, ud)
+            bad_url = url_decode("%ZZ")
+            print(len(bad_url), io_last_error() != 0)
+
+            # gzip & zlib round-trip + cross-check with Python streams
+            py_gz = bytes_from_hex(cli_arg(1))
+            py_zl = bytes_from_hex(cli_arg(2))
+            bomb_gz = bytes_from_hex(cli_arg(3))
+
+            dec_gz = gzip_decompress(py_gz)
+            dec_zl = zlib_decompress(py_zl)
+            pa_gz = gzip_compress(dec_gz)
+            pa_zl = zlib_compress(dec_zl)
+            rt_gz = gzip_decompress(pa_gz)
+            rt_zl = zlib_decompress(pa_zl)
+            print(len(dec_gz), len(dec_zl), len(pa_gz) < len(dec_gz), len(rt_gz), len(rt_zl))
+
+            # Zip-bomb guard must abort cleanly when exceeding max_bytes
+            blocked = gzip_decompress_max(bomb_gz, 1024)
+            print(len(blocked), io_last_error() != 0)
+            return 0
+        """,
+        args=[py_gz_hex, py_zl_hex, bomb_gz_hex],
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "Zm9vYmFy Zg== Zm8= foobar +//+ -__- fbfffe"
+    assert lines[1] == "0 True"
+    assert lines[2] == "hello%20world%2Fa%3Fb%3D1%26c%3D%E4%BD%A0%E5%A5%BD hello world/a?b=1&c=你好"
+    assert lines[3] == "0 True"
+    n = len(sample_payload)
+    assert lines[4] == f"{n} {n} True {n} {n}"
+    assert lines[5] == "0 True"
+
+
+def test_utc_iso8601_and_datetime(tmp_path):
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.time import (
+            DateTime, unix_to_iso8601, unix_to_iso8601_ms, unix_to_iso8601_ns,
+            iso8601_to_unix_ns, unix_to_datetime, datetime_to_unix_ns,
+        )
+        from libpa.io import io_last_error
+
+        def main() -> int:
+            s0 = unix_to_iso8601(0)
+            # 1969-12-31T23:59:59.500Z = -500_000_000 ns
+            s_neg = unix_to_iso8601_ms(-500000000)
+            t_leap = iso8601_to_unix_ns("2024-02-29T12:34:56.789Z")
+            ok_leap = io_last_error() == 0
+            s_leap = unix_to_iso8601_ms(t_leap)
+            s_leap_ns = unix_to_iso8601_ns(t_leap)
+
+            # Timezone offset equivalence: 2026-12-06T20:00:00+09:00 == 2026-12-06T11:00:00Z
+            t_jst = iso8601_to_unix_ns("2026-12-06T20:00:00+09:00")
+            t_utc = iso8601_to_unix_ns("2026-12-06T11:00:00Z")
+            print(s0, s_neg, ok_leap, s_leap, s_leap_ns, t_jst == t_utc)
+
+            # DateTime struct round-trip (pre-1970, leap day, modern date)
+            dt_neg = unix_to_datetime(-500000000)
+            dt_leap = unix_to_datetime(t_leap)
+            dt_utc = unix_to_datetime(t_utc)
+            print(dt_neg.year, dt_neg.month, dt_neg.day, dt_neg.hour, dt_neg.second, dt_neg.nanos, datetime_to_unix_ns(dt_neg))
+            print(dt_leap.year, dt_leap.month, dt_leap.day, dt_leap.hour, dt_leap.minute, dt_leap.second, datetime_to_unix_ns(dt_leap) == t_leap)
+            print(dt_utc.year, dt_utc.month, dt_utc.day, dt_utc.hour, datetime_to_unix_ns(dt_utc) == t_utc)
+
+            # Invalid non-leap date rejected
+            bad = iso8601_to_unix_ns("2023-02-29T00:00:00Z")
+            print(bad, io_last_error() != 0)
+            return 0
+        """,
+    )
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "1970-01-01T00:00:00Z 1969-12-31T23:59:59.500Z True 2024-02-29T12:34:56.789Z 2024-02-29T12:34:56.789000000Z True"
+    assert lines[1] == "1969 12 31 23 59 500000000 -500000000"
+    assert lines[2] == "2024 2 29 12 34 56 True"
+    assert lines[3] == "2026 12 6 11 True"
+    assert lines[4] == "0 True"
+

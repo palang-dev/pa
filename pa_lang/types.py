@@ -194,6 +194,11 @@ ARENA_T = HandleT("Arena", "pa_arena_free", reallocatable=True)
 JSON_DOC_T = HandleT("JsonDoc", "pa_json_free", reallocatable=False)
 CSV_DOC_T = HandleT("CsvDoc", "pa_csv_free", reallocatable=False)
 FS_DIR_T = HandleT("FsDir", "pa_fs_dir_free", reallocatable=False)
+FILE_T = HandleT("File", "pa_file_free", reallocatable=False)
+DIR_LIST_T = HandleT("DirList", "pa_dir_list_free", reallocatable=False)
+STR_BUF_T = HandleT("StrBuf", "pa_sb_free", reallocatable=True)
+JSON_WRITER_T = HandleT("JsonWriter", "pa_jw_free", reallocatable=True)
+CSV_WRITER_T = HandleT("CsvWriter", "pa_cw_free", reallocatable=True)
 HTTP_RESP_T = HandleT("HttpResponse", "pa_http_resp_free", reallocatable=False)
 TCP_STREAM_T = HandleT("TcpStream", "pa_tcp_free", reallocatable=False)
 
@@ -342,6 +347,11 @@ SCALARS["Arena"] = ARENA_T
 SCALARS["JsonDoc"] = JSON_DOC_T
 SCALARS["CsvDoc"] = CSV_DOC_T
 SCALARS["FsDir"] = FS_DIR_T
+SCALARS["File"] = FILE_T
+SCALARS["DirList"] = DIR_LIST_T
+SCALARS["StrBuf"] = STR_BUF_T
+SCALARS["JsonWriter"] = JSON_WRITER_T
+SCALARS["CsvWriter"] = CSV_WRITER_T
 SCALARS["HttpResponse"] = HTTP_RESP_T
 SCALARS["TcpStream"] = TCP_STREAM_T
 SCALARS["int"] = I64          # Python/NumPy-flavoured defaults and explicit widths

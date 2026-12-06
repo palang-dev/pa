@@ -23,3 +23,87 @@ def sleep_ms(ms) -> void:
 
 def elapsed_ms(t0_ns, t1_ns) -> float:
     return float(t1_ns - t0_ns) / 1000000.0
+
+
+@struct
+class DateTime:
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    nanos: int
+
+
+def unix_to_iso8601(unix_t_ns) -> String:
+    return __pa_time_to_iso8601(unix_t_ns, 0)
+
+
+def unix_to_iso8601_ms(unix_t_ns) -> String:
+    return __pa_time_to_iso8601(unix_t_ns, 3)
+
+
+def unix_to_iso8601_ns(unix_t_ns) -> String:
+    return __pa_time_to_iso8601(unix_t_ns, 9)
+
+
+def iso8601_to_unix_ns(s) -> int:
+    return __pa_time_parse_iso8601(s)
+
+
+def _floor_div(a, b) -> int:
+    q = a // b
+    r = a % b
+    if r < 0:
+        q -= 1
+    return q
+
+
+def _floor_mod(a, b) -> int:
+    r = a % b
+    if r < 0:
+        r += b
+    return r
+
+
+def unix_to_datetime(unix_t_ns) -> DateTime:
+    sec = _floor_div(unix_t_ns, 1000000000)
+    nsec = _floor_mod(unix_t_ns, 1000000000)
+    days = _floor_div(sec, 86400)
+    rem = _floor_mod(sec, 86400)
+    z = days + 719468
+    era = _floor_div(z, 146097)
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    if m <= 2:
+        y += 1
+    return DateTime(
+        year=y,
+        month=m,
+        day=d,
+        hour=rem // 3600,
+        minute=(rem % 3600) // 60,
+        second=rem % 60,
+        nanos=nsec,
+    )
+
+
+def datetime_to_unix_ns(dt) -> int:
+    y = dt.year
+    m = dt.month
+    if m <= 2:
+        y -= 1
+    era = _floor_div(y, 400)
+    yoe = y - era * 400
+    mp = m - 3 if m > 2 else m + 9
+    doy = (153 * mp + 2) // 5 + dt.day - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    days = era * 146097 + doe - 719468
+    total_sec = days * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
+    return total_sec * 1000000000 + dt.nanos

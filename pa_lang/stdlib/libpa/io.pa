@@ -61,6 +61,14 @@ def fs_exists(path) -> bool:
     return __pa_fs_exists(path)
 
 
+def fs_is_dir(path) -> bool:
+    return __pa_fs_is_dir(path)
+
+
+def fs_is_file(path) -> bool:
+    return __pa_fs_is_file(path)
+
+
 def fs_file_size(path) -> int:
     return __pa_fs_file_size(path)
 
@@ -71,6 +79,74 @@ def fs_remove(path) -> int:
 
 def fs_mkdir(path) -> int:
     return __pa_fs_mkdir(path)
+
+
+def fs_rename(src, dst) -> int:
+    return __pa_fs_rename(src, dst)
+
+
+def fs_list_dir(path) -> DirList:
+    return __pa_fs_list_dir(path)
+
+
+def dir_list_ok(dl) -> bool:
+    return __pa_dir_list_ok(dl)
+
+
+def dir_list_len(dl) -> int:
+    return __pa_dir_list_len(dl)
+
+
+def dir_list_name(dl, idx) -> str_view:
+    return __pa_dir_list_name(dl, idx)
+
+
+def dir_list_is_dir(dl, idx) -> bool:
+    return __pa_dir_list_is_dir(dl, idx)
+
+
+def file_open_read(path) -> File:
+    return __pa_file_open(path, 0)
+
+
+def file_open_write(path) -> File:
+    return __pa_file_open(path, 1)
+
+
+def file_open_append(path) -> File:
+    return __pa_file_open(path, 2)
+
+
+def file_ok(f) -> bool:
+    return __pa_file_ok(f)
+
+
+def file_eof(f) -> bool:
+    return __pa_file_eof(f)
+
+
+def file_read_line(f) -> String:
+    return __pa_file_read_line(mut(f))
+
+
+def file_read_bytes(f, max_n) -> Bytes:
+    return __pa_file_read_bytes(mut(f), max_n)
+
+
+def file_write(f, data) -> int:
+    return __pa_file_write(mut(f), data)
+
+
+def file_write_text(f, text) -> int:
+    return __pa_file_write(mut(f), text)
+
+
+def file_flush(f) -> int:
+    return __pa_file_flush(mut(f))
+
+
+def file_close(f) -> int:
+    return __pa_file_close(mut(f))
 
 
 def fs_open_dir(root, writable) -> FsDir:
@@ -95,6 +171,22 @@ def fs_dir_write_bytes(d, rel_path, data) -> int:
 
 def fs_dir_write_text(d, rel_path, text) -> int:
     return __pa_fs_dir_write_bytes(d, rel_path, text)
+
+
+def fs_dir_list(d, rel_path) -> DirList:
+    return __pa_fs_dir_list(d, rel_path)
+
+
+def fs_dir_rename(d, old_rel, new_rel) -> int:
+    return __pa_fs_dir_rename(d, old_rel, new_rel)
+
+
+def fs_dir_open_read(d, rel_path) -> File:
+    return __pa_fs_dir_open_file(d, rel_path, 0)
+
+
+def fs_dir_open_write(d, rel_path) -> File:
+    return __pa_fs_dir_open_file(d, rel_path, 1)
 
 
 def stdin_read_line() -> String:

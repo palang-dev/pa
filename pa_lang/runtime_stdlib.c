@@ -5,3 +5,4 @@
 #include "runtime/std_io.c"
 #include "runtime/std_crypto.c"
 #include "runtime/std_net.c"
+#include "runtime/std_compress.c"

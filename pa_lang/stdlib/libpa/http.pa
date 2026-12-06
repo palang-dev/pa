@@ -50,3 +50,11 @@ def http_header(resp, name) -> str_view:
 
 def http_error(resp) -> str_view:
     return __pa_http_error(resp)
+
+
+def url_encode(s) -> String:
+    return __pa_url_encode(s)
+
+
+def url_decode(s) -> String:
+    return __pa_url_decode(s)

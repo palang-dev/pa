@@ -372,6 +372,26 @@ int32_t pa_fs_exists(const char *p, int64_t n) {
     return ok;
 }
 
+int32_t pa_fs_is_dir(const char *p, int64_t n) {
+    if (pa_has_nul(p, n)) return 0;
+    char *path = pa_cstr_dup(p, n);
+    if (pa_policy_check_fs(path, 0) != 0) { free(path); return 0; }
+    struct stat st;
+    int ok = (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+    free(path);
+    return ok;
+}
+
+int32_t pa_fs_is_file(const char *p, int64_t n) {
+    if (pa_has_nul(p, n)) return 0;
+    char *path = pa_cstr_dup(p, n);
+    if (pa_policy_check_fs(path, 0) != 0) { free(path); return 0; }
+    struct stat st;
+    int ok = (stat(path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+    free(path);
+    return ok;
+}
+
 int64_t pa_fs_file_size(const char *p, int64_t n) {
     if (pa_has_nul(p, n)) { pa_io_set_err(-EINVAL, "invalid NUL byte in path"); return -EINVAL; }
     char *path = pa_cstr_dup(p, n);
@@ -421,6 +441,353 @@ int64_t pa_fs_mkdir(const char *p, int64_t n) {
     }
     free(path);
     pa_io_clear_err();
+    return 0;
+}
+
+static int64_t pa_rename_impl(const char *src, const char *dst) {
+    pa_io_clear_err();
+#ifdef _WIN32
+    if (!MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        pa_io_set_err(-EIO, "rename failed");
+        return -EIO;
+    }
+    return 0;
+#else
+    if (rename(src, dst) != 0) {
+        int e = errno ? errno : EIO;
+        pa_io_set_err(-e, strerror(e));
+        return -e;
+    }
+    return 0;
+#endif
+}
+
+int64_t pa_fs_rename(const char *sp, int64_t sn, const char *dp, int64_t dn) {
+    if (pa_has_nul(sp, sn) || pa_has_nul(dp, dn)) {
+        pa_io_set_err(-EINVAL, "invalid NUL byte in path");
+        return -EINVAL;
+    }
+    char *src = pa_cstr_dup(sp, sn);
+    char *dst = pa_cstr_dup(dp, dn);
+    int64_t rc = pa_policy_check_fs(src, 1);
+    if (rc == 0) rc = pa_policy_check_fs(dst, 1);
+    if (rc == 0) rc = pa_rename_impl(src, dst);
+    free(src);
+    free(dst);
+    return rc;
+}
+
+/* ============================================================================
+ * Directory Listing (RAII DirList, sorted deterministically)
+ * ============================================================================ */
+
+typedef struct {
+    char *name;
+    int64_t len;
+    int32_t is_dir;
+} PaDirEntry;
+
+typedef struct {
+    PaDirEntry *items;
+    int64_t len;
+    int64_t cap;
+    int32_t ok;
+} PaDirList;
+
+static int pa_dir_entry_cmp(const void *a, const void *b) {
+    const PaDirEntry *ea = (const PaDirEntry *)a;
+    const PaDirEntry *eb = (const PaDirEntry *)b;
+    return strcmp(ea->name, eb->name);
+}
+
+static void pa_dir_list_push(PaDirList *dl, const char *name, int32_t is_dir) {
+    if (dl->len >= dl->cap) {
+        int64_t nc = dl->cap == 0 ? 16 : dl->cap * 2;
+        dl->items = (PaDirEntry *)pa_realloc_checked(dl->items, nc, (int64_t)sizeof(PaDirEntry), 0, "fs_list_dir");
+        dl->cap = nc;
+    }
+    int64_t n = (int64_t)strlen(name);
+    dl->items[dl->len].name = pa_cstr_dup(name, n);
+    dl->items[dl->len].len = n;
+    dl->items[dl->len].is_dir = is_dir;
+    dl->len++;
+}
+
+static void *pa_list_dir_impl(const char *path) {
+    pa_io_clear_err();
+    PaDirList *dl = (PaDirList *)pa_alloc_checked(1, (int64_t)sizeof(PaDirList), 0, "fs_list_dir");
+    memset(dl, 0, sizeof(*dl));
+#ifdef _WIN32
+    size_t plen = strlen(path);
+    char *pat = (char *)pa_alloc_checked((int64_t)plen + 4, 1, 0, "fs_list_dir");
+    memcpy(pat, path, plen);
+    pat[plen] = '\\';
+    pat[plen + 1] = '*';
+    pat[plen + 2] = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    free(pat);
+    if (h == INVALID_HANDLE_VALUE) {
+        pa_io_set_err(-ENOENT, "unable to list directory");
+        return dl;
+    }
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        int32_t is_d = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+        pa_dir_list_push(dl, fd.cFileName, is_d);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *dir = opendir(path);
+    if (!dir) {
+        int e = errno ? errno : ENOENT;
+        pa_io_set_err(-e, strerror(e));
+        return dl;
+    }
+    size_t plen = strlen(path);
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        const char *name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        int32_t is_d = 0;
+#ifdef DT_DIR
+        if (ent->d_type == DT_DIR) {
+            is_d = 1;
+        } else if (ent->d_type == DT_UNKNOWN || ent->d_type == DT_LNK)
+#endif
+        {
+            size_t nlen = strlen(name);
+            char *full = (char *)pa_alloc_checked((int64_t)(plen + nlen + 2), 1, 0, "fs_list_dir");
+            memcpy(full, path, plen);
+            full[plen] = '/';
+            memcpy(full + plen + 1, name, nlen + 1);
+            struct stat st;
+            if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) is_d = 1;
+            free(full);
+        }
+        pa_dir_list_push(dl, name, is_d);
+    }
+    closedir(dir);
+#endif
+    if (dl->len > 1) {
+        qsort(dl->items, (size_t)dl->len, sizeof(PaDirEntry), pa_dir_entry_cmp);
+    }
+    dl->ok = 1;
+    return dl;
+}
+
+void *pa_fs_list_dir(const char *p, int64_t n) {
+    if (pa_has_nul(p, n)) {
+        pa_io_set_err(-EINVAL, "invalid NUL byte in path");
+        PaDirList *dl = (PaDirList *)pa_alloc_checked(1, (int64_t)sizeof(PaDirList), 0, "fs_list_dir");
+        memset(dl, 0, sizeof(*dl));
+        return dl;
+    }
+    char *path = pa_cstr_dup(p, n);
+    if (pa_policy_check_fs(path, 0) != 0) {
+        free(path);
+        PaDirList *dl = (PaDirList *)pa_alloc_checked(1, (int64_t)sizeof(PaDirList), 0, "fs_list_dir");
+        memset(dl, 0, sizeof(*dl));
+        return dl;
+    }
+    void *res = pa_list_dir_impl(path);
+    free(path);
+    return res;
+}
+
+void pa_dir_list_free(void *dlp) {
+    if (!dlp) return;
+    PaDirList *dl = (PaDirList *)dlp;
+    for (int64_t i = 0; i < dl->len; i++) free(dl->items[i].name);
+    free(dl->items);
+    free(dl);
+}
+
+int32_t pa_dir_list_ok(void *dlp) { return dlp ? ((PaDirList *)dlp)->ok : 0; }
+
+int64_t pa_dir_list_len(void *dlp) { return dlp ? ((PaDirList *)dlp)->len : 0; }
+
+void pa_dir_list_name(PaView *out, void *dlp, int64_t idx) {
+    PaDirList *dl = (PaDirList *)dlp;
+    if (!dl || idx < 0 || idx >= dl->len) {
+        pa_rt_index_fault(idx, dl ? dl->len : 0, 0, "dir_list_name");
+    }
+    out->p = dl->items[idx].name;
+    out->n = dl->items[idx].len;
+}
+
+int32_t pa_dir_list_is_dir(void *dlp, int64_t idx) {
+    PaDirList *dl = (PaDirList *)dlp;
+    if (!dl || idx < 0 || idx >= dl->len) {
+        pa_rt_index_fault(idx, dl ? dl->len : 0, 0, "dir_list_is_dir");
+    }
+    return dl->items[idx].is_dir;
+}
+
+/* ============================================================================
+ * Streaming RAII File Handle (PaFile)
+ * ============================================================================ */
+
+typedef struct {
+    FILE *fp;
+    int32_t ok;
+    int32_t eof;
+    int32_t writable;
+} PaFile;
+
+static void *pa_file_open_impl(const char *path, int64_t mode_code) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)pa_alloc_checked(1, (int64_t)sizeof(PaFile), 0, "file_open");
+    memset(f, 0, sizeof(*f));
+    const char *mode = "rb";
+    int writable = 0;
+    if (mode_code == 1) { mode = "wb"; writable = 1; }
+    else if (mode_code == 2) { mode = "ab"; writable = 1; }
+    FILE *fp = fopen(path, mode);
+    if (!fp) {
+        int e = errno ? errno : EIO;
+        pa_io_set_err(-e, strerror(e));
+        return f;
+    }
+    f->fp = fp;
+    f->ok = 1;
+    f->eof = 0;
+    f->writable = writable;
+    return f;
+}
+
+void *pa_file_open(const char *p, int64_t n, int64_t mode_code) {
+    if (pa_has_nul(p, n)) {
+        pa_io_set_err(-EINVAL, "invalid NUL byte in path");
+        PaFile *f = (PaFile *)pa_alloc_checked(1, (int64_t)sizeof(PaFile), 0, "file_open");
+        memset(f, 0, sizeof(*f));
+        return f;
+    }
+    int writable = (mode_code == 1 || mode_code == 2) ? 1 : 0;
+    char *path = pa_cstr_dup(p, n);
+    if (pa_policy_check_fs(path, writable) != 0) {
+        free(path);
+        PaFile *f = (PaFile *)pa_alloc_checked(1, (int64_t)sizeof(PaFile), 0, "file_open");
+        memset(f, 0, sizeof(*f));
+        return f;
+    }
+    void *res = pa_file_open_impl(path, mode_code);
+    free(path);
+    return res;
+}
+
+void pa_file_free(void *fp_in) {
+    if (!fp_in) return;
+    PaFile *f = (PaFile *)fp_in;
+    if (f->fp) {
+        fclose(f->fp);
+        f->fp = NULL;
+    }
+    free(f);
+}
+
+int32_t pa_file_ok(void *fp_in) {
+    PaFile *f = (PaFile *)fp_in;
+    return (f && f->ok && f->fp != NULL) ? 1 : 0;
+}
+
+int32_t pa_file_eof(void *fp_in) {
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp) return 1;
+    return f->eof ? 1 : 0;
+}
+
+void pa_file_read_line(PaVec *out, void *fp_in) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp || f->writable) {
+        pa_io_set_err(-EBADF, "File is not open for reading");
+        if (f) f->eof = 1;
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    pa_bytes_new(out, 128);
+    int ch;
+    int got_any = 0;
+    while ((ch = fgetc(f->fp)) != EOF) {
+        got_any = 1;
+        if (ch == '\n') break;
+        if (ch == '\r') {
+            int nxt = fgetc(f->fp);
+            if (nxt != '\n' && nxt != EOF) ungetc(nxt, f->fp);
+            break;
+        }
+        uint8_t b = (uint8_t)ch;
+        pa_bytes_append_view(out, &b, 1);
+    }
+    if (ch == EOF && !got_any) {
+        f->eof = 1;
+    } else if (out->n > 0 && !pa_utf8_valid((const uint8_t *)out->p, out->n)) {
+        free(out->p);
+        pa_vec_init_copy(out, "", 0);
+        pa_io_set_err(-EILSEQ, "ValueError: file line is not valid UTF-8");
+    }
+}
+
+void pa_file_read_bytes(PaVec *out, void *fp_in, int64_t max_n) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp || f->writable || max_n <= 0) {
+        if (!f || !f->fp || f->writable) pa_io_set_err(-EBADF, "File is not open for reading");
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    uint8_t *buf = (uint8_t *)pa_alloc_checked(max_n + 1, 1, 0, "file_read_bytes");
+    size_t got = fread(buf, 1, (size_t)max_n, f->fp);
+    buf[got] = 0;
+    if (got == 0 && feof(f->fp)) f->eof = 1;
+    out->p = buf;
+    out->n = (int64_t)got;
+    out->cap = max_n;
+}
+
+int64_t pa_file_write(void *fp_in, const uint8_t *dp, int64_t dn) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp || !f->writable) {
+        pa_io_set_err(-EBADF, "File is not open for writing");
+        return -EBADF;
+    }
+    if (dn <= 0) return 0;
+    size_t w = fwrite(dp, 1, (size_t)dn, f->fp);
+    if ((int64_t)w != dn) {
+        int e = errno ? errno : EIO;
+        pa_io_set_err(-e, strerror(e));
+        return -e;
+    }
+    return (int64_t)w;
+}
+
+int64_t pa_file_flush(void *fp_in) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp) { pa_io_set_err(-EBADF, "File is closed"); return -EBADF; }
+    if (fflush(f->fp) != 0) {
+        int e = errno ? errno : EIO;
+        pa_io_set_err(-e, strerror(e));
+        return -e;
+    }
+    return 0;
+}
+
+int64_t pa_file_close(void *fp_in) {
+    pa_io_clear_err();
+    PaFile *f = (PaFile *)fp_in;
+    if (!f || !f->fp) return 0;
+    FILE *fp = f->fp;
+    f->fp = NULL;
+    f->ok = 0;
+    f->eof = 1;
+    if (fclose(fp) != 0) {
+        int e = errno ? errno : EIO;
+        pa_io_set_err(-e, strerror(e));
+        return -e;
+    }
     return 0;
 }
 
@@ -536,6 +903,47 @@ int64_t pa_fs_dir_write_bytes(void *dp, const char *rp, int64_t rn, const uint8_
     int rc = pa_fs_dir_resolve((PaFsDir *)dp, rp, rn, 1, target, sizeof(target));
     if (rc != 0) return rc;
     return pa_write_file_impl(target, data, dn, "wb");
+}
+
+void *pa_fs_dir_list(void *dp, const char *rp, int64_t rn) {
+    PaFsDir *d = (PaFsDir *)dp;
+    if (!d || !d->ok) {
+        pa_io_set_err(-EBADF, "invalid FsDir handle");
+        PaDirList *dl = (PaDirList *)pa_alloc_checked(1, (int64_t)sizeof(PaDirList), 0, "fs_dir_list");
+        memset(dl, 0, sizeof(*dl));
+        return dl;
+    }
+    if (rn == 0 || (rn == 1 && rp[0] == '.')) {
+        return pa_list_dir_impl(d->root);
+    }
+    char target[4096];
+    if (pa_fs_dir_resolve(d, rp, rn, 0, target, sizeof(target)) != 0) {
+        PaDirList *dl = (PaDirList *)pa_alloc_checked(1, (int64_t)sizeof(PaDirList), 0, "fs_dir_list");
+        memset(dl, 0, sizeof(*dl));
+        return dl;
+    }
+    return pa_list_dir_impl(target);
+}
+
+int64_t pa_fs_dir_rename(void *dp, const char *op, int64_t on, const char *np, int64_t nn) {
+    char src[4096];
+    char dst[4096];
+    int rc = pa_fs_dir_resolve((PaFsDir *)dp, op, on, 1, src, sizeof(src));
+    if (rc != 0) return rc;
+    rc = pa_fs_dir_resolve((PaFsDir *)dp, np, nn, 1, dst, sizeof(dst));
+    if (rc != 0) return rc;
+    return pa_rename_impl(src, dst);
+}
+
+void *pa_fs_dir_open_file(void *dp, const char *rp, int64_t rn, int64_t mode_code) {
+    int writable = (mode_code == 1 || mode_code == 2) ? 1 : 0;
+    char target[4096];
+    if (pa_fs_dir_resolve((PaFsDir *)dp, rp, rn, writable, target, sizeof(target)) != 0) {
+        PaFile *f = (PaFile *)pa_alloc_checked(1, (int64_t)sizeof(PaFile), 0, "fs_dir_open_file");
+        memset(f, 0, sizeof(*f));
+        return f;
+    }
+    return pa_file_open_impl(target, mode_code);
 }
 
 /* ============================================================================

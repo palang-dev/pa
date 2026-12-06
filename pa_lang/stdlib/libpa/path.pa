@@ -1,0 +1,104 @@
+"""Pure-Pa zero-copy path manipulation and linear-time ReDoS-safe glob matching."""
+
+
+def _last_sep(p) -> int:
+    a = __pa_bytes_rfind(p, "/")
+    b = __pa_bytes_rfind(p, "\\")
+    return a if a > b else b
+
+
+def path_is_abs(p) -> bool:
+    n = len(p)
+    if n == 0:
+        return False
+    c0 = p[0]
+    if c0 == u8(47) or c0 == u8(92):
+        return True
+    return n >= 2 and p[1] == u8(58)
+
+
+def path_basename(p) -> str_view:
+    n = len(p)
+    while n > 1 and (p[n - 1] == u8(47) or p[n - 1] == u8(92)):
+        n -= 1
+    trimmed = span(p, 0, n)
+    idx = _last_sep(trimmed)
+    if idx < 0:
+        return trimmed
+    return span(trimmed, idx + 1, n - idx - 1)
+
+
+def path_dirname(p) -> str_view:
+    n = len(p)
+    while n > 1 and (p[n - 1] == u8(47) or p[n - 1] == u8(92)):
+        n -= 1
+    trimmed = span(p, 0, n)
+    idx = _last_sep(trimmed)
+    if idx < 0:
+        return "."
+    if idx == 0:
+        return span(trimmed, 0, 1)
+    return span(trimmed, 0, idx)
+
+
+def path_ext(p) -> str_view:
+    base = path_basename(p)
+    dot = __pa_bytes_rfind(base, ".")
+    if dot <= 0:
+        return ""
+    return span(base, dot, len(base) - dot)
+
+
+def path_stem(p) -> str_view:
+    base = path_basename(p)
+    dot = __pa_bytes_rfind(base, ".")
+    if dot <= 0:
+        return base
+    return span(base, 0, dot)
+
+
+def path_join(a, b) -> String:
+    if len(b) == 0:
+        sb = __pa_sb_new(len(a))
+        __pa_sb_push(mut(sb), a)
+        return __pa_sb_to_str(sb)
+    if len(a) == 0 or path_is_abs(b):
+        sb = __pa_sb_new(len(b))
+        __pa_sb_push(mut(sb), b)
+        return __pa_sb_to_str(sb)
+    an = len(a)
+    while an > 1 and (a[an - 1] == u8(47) or a[an - 1] == u8(92)):
+        an -= 1
+    sb = __pa_sb_new(an + 1 + len(b))
+    __pa_sb_push(mut(sb), span(a, 0, an))
+    if a[an - 1] != u8(47) and a[an - 1] != u8(92):
+        __pa_sb_push_byte(mut(sb), u8(47))
+    __pa_sb_push(mut(sb), b)
+    return __pa_sb_to_str(sb)
+
+
+def glob_match(pattern, text) -> bool:
+    """Two-pointer glob matcher supporting '*' and '?' (immune to exponential backtracking)."""
+    pn = len(pattern)
+    tn = len(text)
+    pi = 0
+    ti = 0
+    star_pi = -1
+    star_ti = 0
+    while ti < tn:
+        if pi < pn and (pattern[pi] == u8(63) or pattern[pi] == text[ti]):
+            pi += 1
+            ti += 1
+        elif pi < pn and pattern[pi] == u8(42):
+            star_pi = pi
+            star_ti = ti
+            pi += 1
+        elif star_pi >= 0:
+            star_ti += 1
+            ti = star_ti
+            pi = star_pi + 1
+        else:
+            return False
+    while pi < pn and pattern[pi] == u8(42):
+        pi += 1
+    return pi == pn

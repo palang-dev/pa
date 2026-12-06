@@ -180,7 +180,7 @@ class ModuleGen:
 
     def get_prim(self, spec: PrimSpec) -> ir.Function:
         self.stdlib_used = True
-        if spec.needs_net:
+        if spec.needs_net or spec.needs_dl:
             self.net_used = True
         if spec.c_name in self.prims:
             return self.prims[spec.c_name]

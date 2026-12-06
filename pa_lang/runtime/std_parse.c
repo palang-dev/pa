@@ -704,3 +704,294 @@ double pa_csv_field_f64(void *dp, int64_t row, int64_t col) {
     if (!f) return 0.0;
     return pa_str_parse_f64(d->src + f->start, f->len, 1, 0.0);
 }
+
+/* ============================================================================
+ * RAII RFC 8259 JSON Writer (JsonWriter)
+ * ============================================================================ */
+
+#define PA_JW_MAX_DEPTH 128
+
+typedef struct {
+    PaStrBuf sb;
+    uint8_t kind[PA_JW_MAX_DEPTH];      /* 0 = array, 1 = object */
+    uint8_t has_item[PA_JW_MAX_DEPTH];
+    int32_t depth;
+    int32_t expect_val;                 /* 1 right after jw_key inside object */
+} PaJsonWriter;
+
+static void pa_jw_write_escaped(PaStrBuf *sb, const char *p, int64_t n) {
+    static const char hex[] = "0123456789abcdef";
+    pa_sb_append_ch(sb, '"');
+    for (int64_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)p[i];
+        switch (c) {
+            case '"':  pa_sb_append_raw(sb, "\\\"", 2); break;
+            case '\\': pa_sb_append_raw(sb, "\\\\", 2); break;
+            case '\b': pa_sb_append_raw(sb, "\\b", 2); break;
+            case '\f': pa_sb_append_raw(sb, "\\f", 2); break;
+            case '\n': pa_sb_append_raw(sb, "\\n", 2); break;
+            case '\r': pa_sb_append_raw(sb, "\\r", 2); break;
+            case '\t': pa_sb_append_raw(sb, "\\t", 2); break;
+            default:
+                if (c < 0x20) {
+                    char esc[6] = {'\\', 'u', '0', '0', hex[(c >> 4) & 0xF], hex[c & 0xF]};
+                    pa_sb_append_raw(sb, esc, 6);
+                } else {
+                    pa_sb_append_ch(sb, (char)c);
+                }
+                break;
+        }
+    }
+    pa_sb_append_ch(sb, '"');
+}
+
+static void pa_jw_before_value(PaJsonWriter *w) {
+    if (w->depth > 0) {
+        int top = w->depth - 1;
+        if (w->kind[top] == 1) {
+            if (!w->expect_val) {
+                pa_rt_fault("ValueError", "JsonWriter: object value written without preceding key", 0, "JsonWriter");
+            }
+            w->expect_val = 0;
+        } else {
+            if (w->has_item[top]) pa_sb_append_ch(&w->sb, ',');
+            w->has_item[top] = 1;
+        }
+    }
+}
+
+void *pa_jw_new(int64_t cap) {
+    if (cap < 0) cap = 0;
+    PaJsonWriter *w = (PaJsonWriter *)pa_alloc_checked(1, (int64_t)sizeof(PaJsonWriter), 0, "jw_new");
+    memset(w, 0, sizeof(*w));
+    w->sb.cap = cap > 0 ? cap : 128;
+    w->sb.p = (char *)pa_alloc_checked(w->sb.cap + 1, 1, 0, "jw_new");
+    w->sb.p[0] = 0;
+    return w;
+}
+
+void pa_jw_free(void *wp) {
+    if (!wp) return;
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    free(w->sb.p);
+    free(w);
+}
+
+void pa_jw_reset(void *wp) {
+    if (!wp) return;
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    w->sb.n = 0;
+    if (w->sb.p) w->sb.p[0] = 0;
+    w->depth = 0;
+    w->expect_val = 0;
+}
+
+void pa_jw_begin_obj(void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    if (w->depth >= PA_JW_MAX_DEPTH) pa_rt_fault("ValueError", "JsonWriter: nesting depth limit exceeded", 0, "jw_begin_obj");
+    w->kind[w->depth] = 1;
+    w->has_item[w->depth] = 0;
+    w->depth++;
+    pa_sb_append_ch(&w->sb, '{');
+}
+
+void pa_jw_end_obj(void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    if (w->depth <= 0 || w->kind[w->depth - 1] != 1 || w->expect_val) {
+        pa_rt_fault("ValueError", "JsonWriter: mismatched end_obj", 0, "jw_end_obj");
+    }
+    w->depth--;
+    pa_sb_append_ch(&w->sb, '}');
+}
+
+void pa_jw_begin_arr(void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    if (w->depth >= PA_JW_MAX_DEPTH) pa_rt_fault("ValueError", "JsonWriter: nesting depth limit exceeded", 0, "jw_begin_arr");
+    w->kind[w->depth] = 0;
+    w->has_item[w->depth] = 0;
+    w->depth++;
+    pa_sb_append_ch(&w->sb, '[');
+}
+
+void pa_jw_end_arr(void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    if (w->depth <= 0 || w->kind[w->depth - 1] != 0) {
+        pa_rt_fault("ValueError", "JsonWriter: mismatched end_arr", 0, "jw_end_arr");
+    }
+    w->depth--;
+    pa_sb_append_ch(&w->sb, ']');
+}
+
+void pa_jw_key(void *wp, const char *kp, int64_t kn) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    if (w->depth <= 0 || w->kind[w->depth - 1] != 1 || w->expect_val) {
+        pa_rt_fault("ValueError", "JsonWriter: jw_key called outside object or awaiting value", 0, "jw_key");
+    }
+    int top = w->depth - 1;
+    if (w->has_item[top]) pa_sb_append_ch(&w->sb, ',');
+    w->has_item[top] = 1;
+    pa_jw_write_escaped(&w->sb, kp, kn);
+    pa_sb_append_ch(&w->sb, ':');
+    w->expect_val = 1;
+}
+
+void pa_jw_str(void *wp, const char *vp, int64_t vn) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    pa_jw_write_escaped(&w->sb, vp, vn);
+}
+
+void pa_jw_i64(void *wp, int64_t v) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
+    if (n > 0) pa_sb_append_raw(&w->sb, tmp, (int64_t)n);
+}
+
+void pa_jw_f64(void *wp, double v) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    if (!isfinite(v)) {
+        pa_sb_append_raw(&w->sb, "null", 4);
+        return;
+    }
+    char tmp[64];
+    pa_format_f64(v, tmp, sizeof(tmp));
+    pa_sb_append_raw(&w->sb, tmp, (int64_t)strlen(tmp));
+}
+
+void pa_jw_bool(void *wp, int32_t v) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    if (v) pa_sb_append_raw(&w->sb, "true", 4);
+    else pa_sb_append_raw(&w->sb, "false", 5);
+}
+
+void pa_jw_null(void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w) return;
+    pa_jw_before_value(w);
+    pa_sb_append_raw(&w->sb, "null", 4);
+}
+
+void pa_jw_view(PaView *out, void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w || !w->sb.p) { out->p = ""; out->n = 0; return; }
+    out->p = w->sb.p;
+    out->n = w->sb.n;
+}
+
+void pa_jw_to_str(PaVec *out, void *wp) {
+    PaJsonWriter *w = (PaJsonWriter *)wp;
+    if (!w || !w->sb.p || w->sb.n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    pa_vec_init_copy(out, w->sb.p, w->sb.n);
+}
+
+/* ============================================================================
+ * RAII RFC 4180 CSV Writer (CsvWriter)
+ * ============================================================================ */
+
+typedef struct {
+    PaStrBuf sb;
+    char delim;
+    int64_t col;
+} PaCsvWriter;
+
+void *pa_cw_new(int64_t delim) {
+    PaCsvWriter *w = (PaCsvWriter *)pa_alloc_checked(1, (int64_t)sizeof(PaCsvWriter), 0, "cw_new");
+    memset(w, 0, sizeof(*w));
+    w->delim = (delim > 0 && delim < 128) ? (char)delim : ',';
+    w->sb.cap = 128;
+    w->sb.p = (char *)pa_alloc_checked(w->sb.cap + 1, 1, 0, "cw_new");
+    w->sb.p[0] = 0;
+    return w;
+}
+
+void pa_cw_free(void *wp) {
+    if (!wp) return;
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    free(w->sb.p);
+    free(w);
+}
+
+void pa_cw_reset(void *wp) {
+    if (!wp) return;
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    w->sb.n = 0;
+    if (w->sb.p) w->sb.p[0] = 0;
+    w->col = 0;
+}
+
+void pa_cw_field(void *wp, const char *p, int64_t n) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w) return;
+    if (w->col > 0) pa_sb_append_ch(&w->sb, w->delim);
+    w->col++;
+    int needs_quote = 0;
+    for (int64_t i = 0; i < n; i++) {
+        char c = p[i];
+        if (c == w->delim || c == '"' || c == '\n' || c == '\r') { needs_quote = 1; break; }
+    }
+    if (!needs_quote) {
+        pa_sb_append_raw(&w->sb, p, n);
+        return;
+    }
+    pa_sb_append_ch(&w->sb, '"');
+    for (int64_t i = 0; i < n; i++) {
+        if (p[i] == '"') pa_sb_append_raw(&w->sb, "\"\"", 2);
+        else pa_sb_append_ch(&w->sb, p[i]);
+    }
+    pa_sb_append_ch(&w->sb, '"');
+}
+
+void pa_cw_i64(void *wp, int64_t v) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w) return;
+    if (w->col > 0) pa_sb_append_ch(&w->sb, w->delim);
+    w->col++;
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
+    if (n > 0) pa_sb_append_raw(&w->sb, tmp, (int64_t)n);
+}
+
+void pa_cw_f64(void *wp, double v) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w) return;
+    if (w->col > 0) pa_sb_append_ch(&w->sb, w->delim);
+    w->col++;
+    char tmp[64];
+    pa_format_f64(v, tmp, sizeof(tmp));
+    pa_sb_append_raw(&w->sb, tmp, (int64_t)strlen(tmp));
+}
+
+void pa_cw_end_row(void *wp) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w) return;
+    pa_sb_append_ch(&w->sb, '\n');
+    w->col = 0;
+}
+
+void pa_cw_view(PaView *out, void *wp) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w || !w->sb.p) { out->p = ""; out->n = 0; return; }
+    out->p = w->sb.p;
+    out->n = w->sb.n;
+}
+
+void pa_cw_to_str(PaVec *out, void *wp) {
+    PaCsvWriter *w = (PaCsvWriter *)wp;
+    if (!w || !w->sb.p || w->sb.n <= 0) { pa_vec_init_copy(out, "", 0); return; }
+    pa_vec_init_copy(out, w->sb.p, w->sb.n);
+}

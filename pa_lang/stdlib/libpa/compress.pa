@@ -1,0 +1,31 @@
+"""Lightweight gzip / zlib compression & decompression with zip-bomb max_bytes guard."""
+
+DEFAULT_MAX_DECOMPRESS = 67108864
+
+
+def gzip_compress(data) -> Bytes:
+    return __pa_compress(data, 1, 6)
+
+
+def gzip_compress_level(data, level) -> Bytes:
+    return __pa_compress(data, 1, level)
+
+
+def gzip_decompress(data) -> Bytes:
+    return __pa_decompress(data, 1, DEFAULT_MAX_DECOMPRESS)
+
+
+def gzip_decompress_max(data, max_bytes) -> Bytes:
+    return __pa_decompress(data, 1, max_bytes)
+
+
+def zlib_compress(data) -> Bytes:
+    return __pa_compress(data, 0, 6)
+
+
+def zlib_decompress(data) -> Bytes:
+    return __pa_decompress(data, 0, DEFAULT_MAX_DECOMPRESS)
+
+
+def zlib_decompress_max(data, max_bytes) -> Bytes:
+    return __pa_decompress(data, 0, max_bytes)
