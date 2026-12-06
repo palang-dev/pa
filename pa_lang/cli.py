@@ -42,10 +42,22 @@ def cmd_check(args) -> int:
     limit = args.max_tickets
     if limit is None and args.compact:
         limit = 1
-    shown = select_root_cause_tickets(diags, limit) if limit else diags
+    shown = (
+        select_root_cause_tickets(diags, limit, primary_files=set(files))
+        if limit
+        else diags
+    )
     if args.ai_diagnostic or args.compact:
         if args.compact:
-            print(json.dumps([d.to_compact_dict() for d in shown], ensure_ascii=False, separators=(",", ":")))
+            target_file = files[0] if len(files) == 1 else None
+            force_file = len(files) > 1
+            print(
+                json.dumps(
+                    [d.to_compact_dict(target_file=target_file, force_file=force_file) for d in shown],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
         else:
             print(json.dumps([d.to_dict() for d in shown], ensure_ascii=False, indent=2))
     else:

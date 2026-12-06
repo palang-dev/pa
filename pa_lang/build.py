@@ -437,7 +437,7 @@ def build_stdlib(tmp: str, mode: str, kind: str = "", cc: str = "") -> str:
 
 
 def c_type(t) -> str:
-    from .types import F32, F64, I32, I64, U8, U32, U64, BOOL, VOID, ViewT, Span, Vec, is_csr, resolve
+    from .types import F32, F64, I32, I64, U8, U32, U64, BOOL, VOID, ViewT, Span, Vec, is_csr, is_scalar_struct, resolve
     t = resolve(t)
     table = {I32: "int32_t", I64: "int64_t", U8: "uint8_t", U32: "uint32_t", U64: "uint64_t",
              F32: "float", F64: "double", BOOL: "_Bool", VOID: "void"}
@@ -449,7 +449,15 @@ def c_type(t) -> str:
         return "pa_csr"
     if isinstance(t, Vec):
         return "pa_vec"
+    if is_scalar_struct(t):
+        return f"pa_struct_{t.name}"
     return "void *"
+
+
+def _c_struct_field_type(t) -> str:
+    from .types import BOOL, resolve
+    rt = resolve(t)
+    return "uint8_t" if rt == BOOL else c_type(rt)
 
 
 def _pyext_mod_name(out_path: str) -> str:
@@ -464,7 +472,7 @@ def _pyext_source(info, mod_name: str, abi3: bool = False, mutated_map: Optional
     Supports bidirectional zero-copy interop via Python Buffer Protocol, __array_interface__ v3, and DLPack v0.8/v1.0.
     """
     from .paw import ELEM_CODES
-    from .types import BOOL, F32, F64, I32, I64, STR_VIEW, U8, U32, U64, VOID, Span, StrOwned, Vec, is_csr, resolve
+    from .types import BOOL, F32, F64, I32, I64, STR_VIEW, U8, U32, U64, VOID, Span, StrOwned, Vec, is_csr, is_scalar_struct, resolve
     scalars = (I32, I64, U8, U32, U64, F32, F64, BOOL)
     mutated_map = mutated_map or {}
 
@@ -480,7 +488,7 @@ def _pyext_source(info, mod_name: str, abi3: bool = False, mutated_map: Optional
 
     def ret_ok(t) -> bool:
         rt = resolve(t)
-        return rt in (*scalars, VOID, STR_VIEW) or is_scalar_vec(rt) or is_scalar_csr(rt)
+        return rt in (*scalars, VOID, STR_VIEW) or is_scalar_vec(rt) or is_scalar_csr(rt) or is_scalar_struct(rt)
 
     lines = [
         *(["#define Py_LIMITED_API 0x030B0000"] if abi3 else []),
@@ -610,6 +618,24 @@ def _pyext_source(info, mod_name: str, abi3: bool = False, mutated_map: Optional
                 f"    return _pa_csr_new_owned(_pa_csr_type, _pa_buf_type, "
                 f"r.data.p, r.data.n, r.data.cap, {ecode}, r.offsets.p, r.offsets.n, r.offsets.cap);"
             )
+        elif is_scalar_struct(rt):
+            nfields = len(rt.fields)
+            lines.append(f"    PyObject *tup = PyTuple_New({nfields});")
+            lines.append("    if (!tup) return NULL;")
+            for fi_idx, (_, ft) in enumerate(rt.fields):
+                rft = resolve(ft)
+                if rft == BOOL:
+                    box = f"PyBool_FromLong(r.f{fi_idx} != 0)"
+                elif rft == U64:
+                    box = f"PyLong_FromUnsignedLongLong((unsigned long long)r.f{fi_idx})"
+                elif rft in (I32, I64, U8, U32):
+                    box = f"PyLong_FromLongLong((long long)r.f{fi_idx})"
+                else:
+                    box = f"PyFloat_FromDouble((double)r.f{fi_idx})"
+                lines.append(
+                    f"    {{ PyObject *_fv = {box}; if (!_fv) {{ Py_DECREF(tup); return NULL; }} PyTuple_SetItem(tup, {fi_idx}, _fv); }}"
+                )
+            lines.append("    return tup;")
         lines.append("}")
         methods.append(f'    {{"{name}", pa_py_{name}, METH_VARARGS, NULL}},')
     lines.append("static PyMethodDef _pa_py_methods[] = {")
@@ -634,6 +660,7 @@ def _pyext_source(info, mod_name: str, abi3: bool = False, mutated_map: Optional
 
 def wrapper_source(info, py_mod_name: str = "", abi3: bool = False, mutated_map: Optional[dict] = None) -> str:
     """C wrappers for @export functions: guard (setjmp) + optional CPython PyInit_<mod> for direct `import`."""
+    from .types import is_scalar_struct, resolve
     out = [
         "#include <setjmp.h>",
         "#include <stdint.h>",
@@ -649,11 +676,23 @@ def wrapper_source(info, py_mod_name: str = "", abi3: bool = False, mutated_map:
         "typedef struct PaGuard { jmp_buf jb; struct PaGuard *prev; void *raii_mark; } PaGuard;",
         "extern void pa_guard_enter(PaGuard *); extern void pa_guard_leave(PaGuard *);",
     ]
+    seen_structs: set[str] = set()
+    for fi in info.funcs.values():
+        if not fi.exported:
+            continue
+        rt = resolve(fi.ret)
+        if is_scalar_struct(rt) and rt.name not in seen_structs:
+            seen_structs.add(rt.name)
+            fields_c = "; ".join(
+                f"{_c_struct_field_type(ft)} f{i} /* {fn_} */"
+                for i, (fn_, ft) in enumerate(rt.fields)
+            )
+            out.append(f"typedef struct {{ {fields_c}; }} pa_struct_{rt.name};")
     for name, fi in info.funcs.items():
         if not fi.exported:
             continue
         ret = c_type(fi.ret)
-        ret_by_out = ret in ("pa_span", "pa_vec", "pa_csr")
+        ret_by_out = ret in ("pa_span", "pa_vec", "pa_csr") or is_scalar_struct(fi.ret)
         params = [(c_type(t), f"a{i}") for i, t in enumerate(fi.params.values())]
         decl = ", ".join(f"{t} {n}" for t, n in params) or "void"
         abi_ret = "void" if ret_by_out else ret

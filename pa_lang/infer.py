@@ -346,9 +346,7 @@ class FuncInferer:
             if isinstance(t, (StrOwned, BytesOwned, HandleT)):
                 self.info.locals[name].storage = "heap"
 
-    def assign(self, s: ast.Assign) -> None:
-        target = s.targets[0]
-        val = s.value
+    def _assign_one(self, target, val, s) -> None:
         if isinstance(target, ast.Name):
             self.assign_name(target.id, val, s)
         else:
@@ -365,6 +363,24 @@ class FuncInferer:
                 )
             else:
                 self.expr(target)
+
+    def assign(self, s: ast.Assign) -> None:
+        target = s.targets[0]
+        val = s.value
+        if isinstance(target, ast.Tuple) and isinstance(val, ast.Tuple) and len(target.elts) == len(val.elts):
+            rhs_ts = [resolve(self.expr(v)) for v in val.elts]
+            for rt in rhs_ts:
+                if isinstance(rt, (Vec, StackVec, HandleT)):
+                    self.sink.report(
+                        "PA_E031", s,
+                        f"parallel tuple assignment does not support heap/handle type '{display(rt)}' (use sequential assignment)",
+                        inferred_context={"type": display(rt)},
+                    )
+                    return
+            for lt, rv in zip(target.elts, val.elts):
+                self._assign_one(lt, rv, s)
+            return
+        self._assign_one(target, val, s)
 
     def assign_name(self, name: str, val, s) -> None:
         if isinstance(val, ast.List) and not val.elts:
@@ -1329,22 +1345,29 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                 if isinstance(s, ast.Assign):
                     check_reads(s.value, invalid)
                     check_call_muts(s.value, active, invalid)
-                    for t in s.targets:
-                        if isinstance(t, ast.Name):
-                            src = _span_source(s.value, active, fi)
-                            if src is not None and _is_reallocatable(fi, src):
-                                active[t.id] = (src, s.lineno)
-                                invalid.pop(t.id, None)
+                    for raw_t in s.targets:
+                        elts = list(raw_t.elts) if isinstance(raw_t, ast.Tuple) else [raw_t]
+                        vals = (
+                            list(s.value.elts)
+                            if (isinstance(raw_t, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(raw_t.elts) == len(s.value.elts))
+                            else [s.value] * len(elts)
+                        )
+                        for t, rv in zip(elts, vals):
+                            if isinstance(t, ast.Name):
+                                src = _span_source(rv, active, fi)
+                                if src is not None and _is_reallocatable(fi, src):
+                                    active[t.id] = (src, s.lineno)
+                                    invalid.pop(t.id, None)
+                                else:
+                                    active.pop(t.id, None)
+                                    invalid.pop(t.id, None)
+                                    invalidate_owner(t.id, s.lineno, active, invalid)
                             else:
-                                active.pop(t.id, None)
-                                invalid.pop(t.id, None)
-                                invalidate_owner(t.id, s.lineno, active, invalid)
-                        else:
-                            check_reads(t, invalid)
-                            if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
-                                loc = fi.locals.get(t.value.id)
-                                if loc is not None and isinstance(resolve(loc.type), MapT):
-                                    invalidate_owner(t.value.id, s.lineno, active, invalid)
+                                check_reads(t, invalid)
+                                if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                                    loc = fi.locals.get(t.value.id)
+                                    if loc is not None and isinstance(resolve(loc.type), MapT):
+                                        invalidate_owner(t.value.id, s.lineno, active, invalid)
                 elif isinstance(s, ast.AugAssign):
                     check_reads(s.value, invalid)
                     check_call_muts(s.value, active, invalid)

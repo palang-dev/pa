@@ -238,4 +238,45 @@ def test_autofix_syncs_fixed_list_and_vec_return_annotations():
     assert check_source(fixed, "t.pa") == []
 
 
+def test_compact_includes_file_for_cross_module_and_multi_file(tmp_path, capsys):
+    # 1. Single file error -> omits "file" to save tokens
+    single = tmp_path / "single.pa"
+    single.write_text("import math\n\ndef f(x) -> float:\n    return sin(x)\n", encoding="utf-8")
+    assert pac_main(["check", "--ai-diagnostic", "--compact", str(single)]) == 1
+    t_single = json.loads(capsys.readouterr().out)
+    assert len(t_single) == 1 and "file" not in t_single[0]
+
+    # 2. Imported module hard error -> includes "file" pointing to dep.pa
+    dep_err = tmp_path / "dep_err.pa"
+    dep_err.write_text("import math\n\ndef helper(x) -> float:\n    return sin(x)\n", encoding="utf-8")
+    entry_err = tmp_path / "entry_err.pa"
+    entry_err.write_text("from dep_err import helper\n\ndef main() -> float:\n    return helper(1.0)\n", encoding="utf-8")
+    assert pac_main(["check", "--ai-diagnostic", "--compact", "-I", str(tmp_path), str(entry_err)]) == 1
+    t_dep = json.loads(capsys.readouterr().out)
+    assert len(t_dep) == 1
+    assert t_dep[0]["code"] == "PA_E001"
+    assert "file" in t_dep[0] and t_dep[0]["file"].endswith("dep_err.pa")
+
+    # 3. Imported module soft readability warning -> suppressed in non-strict, surfaced in --strict with "file"
+    w_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(11))
+    dep_warn = tmp_path / "dep_warn.pa"
+    dep_warn.write_text(f"def noisy(a) -> int:\n{w_branches}\n    return 0\n", encoding="utf-8")
+    entry_ok = tmp_path / "entry_ok.pa"
+    entry_ok.write_text("from dep_warn import noisy\n\ndef main() -> int:\n    return noisy(1)\n", encoding="utf-8")
+    assert pac_main(["check", "--ai-diagnostic", "--compact", "-I", str(tmp_path), str(entry_ok)]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert pac_main(["check", "--strict", "--ai-diagnostic", "--compact", "-I", str(tmp_path), str(entry_ok)]) == 1
+    t_strict = json.loads(capsys.readouterr().out)
+    assert len(t_strict) == 1 and t_strict[0]["code"] == "PA_W061"
+    assert "file" in t_strict[0] and t_strict[0]["file"].endswith("dep_warn.pa")
+
+    # 4. Multi-file CLI invocation -> always includes "file"
+    f2 = tmp_path / "second.pa"
+    f2.write_text("import math\n\ndef g(x) -> float:\n    return cos(x)\n", encoding="utf-8")
+    assert pac_main(["check", "--ai-diagnostic", "--compact", "--max-tickets", "0", str(single), str(f2)]) == 1
+    t_multi = json.loads(capsys.readouterr().out)
+    assert len(t_multi) == 2 and all("file" in item for item in t_multi)
+
+
+
 

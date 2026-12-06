@@ -191,3 +191,37 @@ def test_ai_diagnostic_ticket_shape():
         assert key in d["repair_plan"]
     assert any(l["mark"] and "[1," in l["text"] for l in d["source_context"])
     json.dumps(d)
+
+
+def test_guard_return_boolops_do_not_inflate_complexity():
+    # Compound boolean conditions inside flat early-return guards count as +1 per guard,
+    # not +1 per `or`/`and` operand.
+    src = (
+        "def validate_and_compute(a, b, c, xs, ys, out) -> int:\n"
+        "    n = len(xs)\n"
+        "    if len(ys) != n or len(out) != n or n <= 0:\n"
+        "        return -1\n"
+        "    if not isfinite(a) or not isfinite(b) or not isfinite(c) or a < 0.0 or b < 0.0 or c < 0.0:\n"
+        "        return -1\n"
+        "    total = 0\n"
+        "    for i in range(n):\n"
+        "        if xs[i] > a and ys[i] > b:\n"
+        "            out[i] = xs[i] + ys[i]\n"
+        "            total += 1\n"
+        "    return total\n"
+    )
+    diags = check_source(src, "t.pa")
+    assert not any(d.code in ("PA_W061", "PA_E061") for d in diags)
+
+    # Non-guard compound boolops inside loops still count toward PA_W061/PA_E061
+    loop_heavy = (
+        "def messy(xs) -> int:\n"
+        "    s = 0\n"
+        "    for i in range(len(xs)):\n"
+        "        v = xs[i]\n"
+        "        if v == 1 or v == 2 or v == 3 or v == 4 or v == 5 or v == 6 or v == 7 or v == 8 or v == 9 or v == 10:\n"
+        "            s += 1\n"
+        "    return s\n"
+    )
+    assert any(d.code == "PA_W061" for d in check_source(loop_heavy, "t.pa"))
+
