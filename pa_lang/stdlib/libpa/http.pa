@@ -1,0 +1,52 @@
+"""Lightweight synchronous HTTP/HTTPS client (libcurl thin wrapper + HTTP/1.1 socket fallback)."""
+
+DEFAULT_TIMEOUT_MS = 30000
+DEFAULT_MAX_BYTES = 16777216
+
+
+def http_get(url) -> HttpResponse:
+    return __pa_http_request("GET", url, "", b"", DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES)
+
+
+def http_get_with(url, headers, timeout_ms) -> HttpResponse:
+    return __pa_http_request("GET", url, headers, b"", timeout_ms, DEFAULT_MAX_BYTES)
+
+
+def http_post(url, body, content_type) -> HttpResponse:
+    hdr = "Content-Type: " + content_type
+    return __pa_http_request("POST", url, hdr, body, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES)
+
+
+def http_post_json(url, body) -> HttpResponse:
+    return __pa_http_request(
+        "POST", url, "Content-Type: application/json\nAccept: application/json", body,
+        DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES,
+    )
+
+
+def http_request(method, url, headers, body, timeout_ms) -> HttpResponse:
+    return __pa_http_request(method, url, headers, body, timeout_ms, DEFAULT_MAX_BYTES)
+
+
+def http_status(resp) -> int:
+    return __pa_http_status(resp)
+
+
+def http_ok(resp) -> bool:
+    return __pa_http_ok(resp)
+
+
+def http_body(resp) -> bytes_view:
+    return __pa_http_body(resp)
+
+
+def http_text(resp) -> str_view:
+    return __pa_http_text(resp)
+
+
+def http_header(resp, name) -> str_view:
+    return __pa_http_header(resp, name)
+
+
+def http_error(resp) -> str_view:
+    return __pa_http_error(resp)

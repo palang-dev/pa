@@ -1,0 +1,120 @@
+"""Zero-copy str_view and RAII String utilities."""
+
+
+@struct
+class SliceRange:
+    start: int
+    length: int
+
+
+def str_find(s, needle) -> int:
+    return __pa_bytes_find(s, needle, 0)
+
+
+def str_find_from(s, needle, start) -> int:
+    return __pa_bytes_find(s, needle, start)
+
+
+def str_rfind(s, needle) -> int:
+    return __pa_bytes_rfind(s, needle)
+
+
+def str_contains(s, needle) -> bool:
+    return __pa_bytes_find(s, needle, 0) >= 0
+
+
+def str_starts_with(s, prefix) -> bool:
+    pn = len(prefix)
+    if pn > len(s):
+        return False
+    return __pa_bytes_cmp(span(s, 0, pn), prefix) == 0
+
+
+def str_ends_with(s, suffix) -> bool:
+    sn = len(suffix)
+    n = len(s)
+    if sn > n:
+        return False
+    return __pa_bytes_cmp(span(s, n - sn, sn), suffix) == 0
+
+
+def str_trim(s) -> str_view:
+    return __pa_str_trim(s, 0)
+
+
+def str_trim_left(s) -> str_view:
+    return __pa_str_trim(s, 1)
+
+
+def str_trim_right(s) -> str_view:
+    return __pa_str_trim(s, 2)
+
+
+def str_cmp(a, b) -> int:
+    return __pa_bytes_cmp(a, b)
+
+
+def str_to_lower(s) -> String:
+    return __pa_str_to_lower(s)
+
+
+def str_to_upper(s) -> String:
+    return __pa_str_to_upper(s)
+
+
+def str_replace(s, old, new) -> String:
+    return __pa_str_replace(s, old, new)
+
+
+def str_parse_i64(s) -> int:
+    return __pa_str_parse_i64(s, 0, 0)
+
+
+def str_try_parse_i64(s, default) -> int:
+    return __pa_str_parse_i64(s, 1, default)
+
+
+def str_parse_f64(s) -> float:
+    return __pa_str_parse_f64(s, 0, 0.0)
+
+
+def str_try_parse_f64(s, default) -> float:
+    return __pa_str_parse_f64(s, 1, default)
+
+
+def str_from_i64(v) -> String:
+    return __pa_str_from_i64(v)
+
+
+def str_from_u64(v) -> String:
+    return __pa_str_from_u64(v)
+
+
+def str_from_f64(v) -> String:
+    return __pa_str_from_f64(v)
+
+
+def str_from_bool(v) -> str_view:
+    return "true" if v else "false"
+
+
+def str_split_ranges(s, sep) -> Vec[SliceRange]:
+    out = [SliceRange(start=0, length=0)] * 0
+    sn = len(s)
+    dn = len(sep)
+    if dn == 0:
+        out.append(SliceRange(start=0, length=sn))
+        return out
+    pos = 0
+    while pos <= sn:
+        hit = __pa_bytes_find(s, sep, pos)
+        if hit < 0:
+            out.append(SliceRange(start=pos, length=sn - pos))
+            break
+        out.append(SliceRange(start=pos, length=hit - pos))
+        pos = hit + dn
+    return out
+
+
+def str_slice_range(s, r) -> str_view:
+    return span(s, r.start, r.length)

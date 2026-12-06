@@ -1,0 +1,31 @@
+"""Math constants and helpers backed by LLVM intrinsics and C libm."""
+
+PI = 3.14159265358979323846
+TAU = 6.28318530717958647692
+E = 2.71828182845904523536
+LN2 = 0.69314718055994530942
+SQRT2 = 1.41421356237309504880
+
+
+def clamp(x, lo, hi) -> float:
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+
+def lerp(a, b, t) -> float:
+    return fma(b - a, t, a)
+
+
+def deg_to_rad(deg) -> float:
+    return deg * (PI / 180.0)
+
+
+def rad_to_deg(rad) -> float:
+    return rad * (180.0 / PI)
+
+
+def sigmoid(x) -> float:
+    return 1.0 / (1.0 + exp(-x))

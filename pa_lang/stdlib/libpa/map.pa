@@ -1,0 +1,21 @@
+"""Typed RAII hash map constructors (HashDoS-resistant, compact dense iteration)."""
+
+
+def map_str_int() -> Map[str_view, int]:
+    return __pa_map_str_i64()
+
+
+def map_str_float() -> Map[str_view, float]:
+    return __pa_map_str_f64()
+
+
+def map_str_str() -> Map[str_view, String]:
+    return __pa_map_str_str()
+
+
+def map_int_int() -> Map[int, int]:
+    return __pa_map_i64_i64()
+
+
+def map_int_float() -> Map[int, float]:
+    return __pa_map_i64_f64()

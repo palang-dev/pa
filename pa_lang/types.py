@@ -131,8 +131,77 @@ class StrOwned(Vec):
         return "String"
 
 
+@dataclass(frozen=True)
+class BytesOwned(Vec):
+    """Owned mutable heap byte buffer: {u8*, len, cap}, RAII like Vec<u8>."""
+    elem: Type = U8
+
+    def fmt(self) -> str:
+        return "Bytes"
+
+
+STR_OWNED = StrOwned()
+BYTES_OWNED = BytesOwned()
+
+
 def is_str(t: Type) -> bool:
     return t == STR_VIEW or isinstance(t, StrOwned)
+
+
+def is_bytes(t: Type) -> bool:
+    rt = resolve(t)
+    if rt == BYTES_VIEW or isinstance(rt, BytesOwned):
+        return True
+    if isinstance(rt, (Vec, StackVec, FixedList, Span)) and not isinstance(rt, StrOwned):
+        return resolve(rt.elem) == U8
+    return False
+
+
+def is_byte_like(t: Type) -> bool:
+    """True for str_view, String, bytes_view, Bytes, span[u8], Vec[u8], StackVec[u8], list[u8, N]."""
+    return is_str(t) or is_bytes(t)
+
+
+@dataclass(frozen=True)
+class HandleT(Type):
+    """RAII-managed opaque native resource handle (8-byte pointer with deterministic destructor)."""
+    name: str
+    dtor: str
+    size: int = 8
+    align: int = 8
+    reallocatable: bool = False
+
+    def fmt(self) -> str:
+        return self.name
+
+
+@dataclass(frozen=True)
+class MapT(HandleT):
+    """Typed RAII hash map handle."""
+    key: Type = STR_VIEW
+    val: Type = I64
+    name: str = "Map"
+    dtor: str = "pa_map_free"
+    reallocatable: bool = True
+
+    def fmt(self) -> str:
+        k = "str_view" if self.key == STR_VIEW else self.key.fmt()
+        v = "String" if isinstance(self.val, StrOwned) else self.val.fmt()
+        return f"Map[{k}, {v}]"
+
+
+ARENA_T = HandleT("Arena", "pa_arena_free", reallocatable=True)
+JSON_DOC_T = HandleT("JsonDoc", "pa_json_free", reallocatable=False)
+CSV_DOC_T = HandleT("CsvDoc", "pa_csv_free", reallocatable=False)
+FS_DIR_T = HandleT("FsDir", "pa_fs_dir_free", reallocatable=False)
+HTTP_RESP_T = HandleT("HttpResponse", "pa_http_resp_free", reallocatable=False)
+TCP_STREAM_T = HandleT("TcpStream", "pa_tcp_free", reallocatable=False)
+
+MAP_STR_I64 = MapT(key=STR_VIEW, val=I64)
+MAP_STR_F64 = MapT(key=STR_VIEW, val=F64)
+MAP_STR_STR = MapT(key=STR_VIEW, val=STR_OWNED)
+MAP_I64_I64 = MapT(key=I64, val=I64)
+MAP_I64_F64 = MapT(key=I64, val=F64)
 
 
 @dataclass(frozen=True)
@@ -220,6 +289,14 @@ def display(t: Type) -> str:
         return _PY_NAMES.get(t.name, t.name)
     if isinstance(t, StrOwned):
         return "String"
+    if isinstance(t, BytesOwned):
+        return "Bytes"
+    if isinstance(t, MapT):
+        k = "str_view" if t.key == STR_VIEW else display(t.key)
+        v = "String" if isinstance(t.val, StrOwned) else display(t.val)
+        return f"Map[{k}, {v}]"
+    if isinstance(t, HandleT):
+        return t.name
     if isinstance(t, FixedList):
         return f"list[{display(t.elem)}, {t.n}]"
     if isinstance(t, StackVec):
@@ -236,6 +313,12 @@ def simple_display(t: Type) -> str:
     t = resolve(t)
     if isinstance(t, (StrOwned, ViewT)) and t.fmt() in ("String", "str_view"):
         return "str"
+    if isinstance(t, BytesOwned) or t == BYTES_VIEW:
+        return "bytes"
+    if isinstance(t, MapT):
+        return display(t)
+    if isinstance(t, HandleT):
+        return t.name
     if isinstance(t, (FixedList, Vec, StackVec)):
         return f"list[{simple_display(t.elem)}]"
     if isinstance(t, (Ptr, Span)):
@@ -253,6 +336,14 @@ def resolve(t: Type) -> Type:
 SCALARS = {t.name: t for t in (I32, I64, U8, U32, U64, F32, F64, BOOL, VOID)}
 SCALARS["str_view"] = STR_VIEW
 SCALARS["bytes_view"] = BYTES_VIEW
+SCALARS["String"] = STR_OWNED
+SCALARS["Bytes"] = BYTES_OWNED
+SCALARS["Arena"] = ARENA_T
+SCALARS["JsonDoc"] = JSON_DOC_T
+SCALARS["CsvDoc"] = CSV_DOC_T
+SCALARS["FsDir"] = FS_DIR_T
+SCALARS["HttpResponse"] = HTTP_RESP_T
+SCALARS["TcpStream"] = TCP_STREAM_T
 SCALARS["int"] = I64          # Python/NumPy-flavoured defaults and explicit widths
 SCALARS["uint"] = U64
 SCALARS["float"] = F64
@@ -307,21 +398,44 @@ INTRINSICS = {
     "alloc": "alloc(T, n) -> ptr[T] (requires --allow-unsafe)",
     "free": "free(p) (requires --allow-unsafe)",
 }
-MATH_UNARY = ("sin", "cos", "tan", "sqrt", "atan", "exp", "log", "floor", "ceil")
-MATH_BINARY = ("atan2", "pow")
+MATH_UNARY = (
+    "sin", "cos", "tan", "asin", "acos", "atan",
+    "sinh", "cosh", "tanh",
+    "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
+    "floor", "ceil", "round", "trunc",
+)
+MATH_BINARY = ("atan2", "pow", "hypot", "copysign")
+MATH_TERNARY = ("fma",)
+MATH_PRED = ("isnan", "isinf", "isfinite")
+LLVM_MATH_INTRINSICS = {
+    "sin": "llvm.sin.f64",
+    "cos": "llvm.cos.f64",
+    "sqrt": "llvm.sqrt.f64",
+    "exp": "llvm.exp.f64",
+    "log": "llvm.log.f64",
+    "log2": "llvm.log2.f64",
+    "log10": "llvm.log10.f64",
+    "floor": "llvm.floor.f64",
+    "ceil": "llvm.ceil.f64",
+    "round": "llvm.round.f64",
+    "trunc": "llvm.trunc.f64",
+    "pow": "llvm.pow.f64",
+    "copysign": "llvm.copysign.f64",
+    "fma": "llvm.fma.f64",
+}
 BUILTINS_OK = {
     "range", "len", "min", "max", "abs", "print", "bool",
     "int", "uint", "float",
     "int32", "int64", "uint8", "uint32", "uint64", "float32", "float64",
     "i32", "i64", "u8", "u32", "u64", "f32", "f64",
-    *MATH_UNARY, *MATH_BINARY,
+    *MATH_UNARY, *MATH_BINARY, *MATH_TERNARY, *MATH_PRED,
 }
 FORBIDDEN_CALLS = {
     "eval", "exec", "compile", "getattr", "setattr", "hasattr", "delattr",
     "globals", "locals", "vars", "type", "__import__", "isinstance",
 }
-LIST_MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-ALLOWED_IMPORT_ROOTS = {"pa", "pa_lang"}  # plus project-local .paw modules
+LIST_MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "reserve", "set", "delete"}
+ALLOWED_IMPORT_ROOTS = {"pa", "pa_lang"}  # plus project-local .paw and stdlib .pa modules
 
 
 def parse_annotation(node, structs: dict) -> Type:
@@ -339,6 +453,12 @@ def parse_annotation(node, structs: dict) -> Type:
         head = node.value.id
         sl = node.slice
         args = list(sl.elts) if isinstance(sl, ast.Tuple) else [sl]
+        if head == "Map" and len(args) == 2:
+            kt = STR_VIEW if (isinstance(args[0], ast.Name) and args[0].id in ("str", "str_view", "String")) else parse_annotation(args[0], structs)
+            vt = STR_OWNED if (isinstance(args[1], ast.Name) and args[1].id in ("str", "str_view", "String")) else parse_annotation(args[1], structs)
+            if kt in (STR_VIEW, I64) and vt in (I64, F64, STR_OWNED):
+                return MapT(key=kt, val=vt)
+            return UNKNOWN
         elem = parse_annotation(args[0], structs)
         if head == "list" and len(args) == 2 and isinstance(args[1], ast.Constant):
             return FixedList(elem, int(args[1].value))

@@ -72,7 +72,7 @@ packages = ["pa_lang", "pa_lang.pa", "pa_lang._ir"]
 version = { attr = "pa_lang.__version__" }
 
 [tool.setuptools.package-data]
-pa_lang = ["*.c", "skills/core_cheatsheet.md", "skills/rules/*.md", "skills/*/SKILL.md"]
+pa_lang = ["*.c", "*.h", "runtime/*.c", "runtime/*.h", "stdlib/libpa/*.pa", "skills/core_cheatsheet.md", "skills/rules/*.md", "skills/*/SKILL.md"]
 "pa_lang._ir" = ["LICENSE"]
 
 [tool.pytest.ini_options]

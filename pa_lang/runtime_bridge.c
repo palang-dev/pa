@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "runtime_interop.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -65,6 +66,7 @@ void pa_fault_raise(const char *file_default, const char *summary, const char *j
 void pa_set_fault_hook(void (*hook)(void));
 
 static PyObject *g_bridge = NULL;
+static PyObject *g_bridge_buf_type = NULL;
 /* GIL bookkeeping so a fault can release the GIL before unwinding (shared libs longjmp out). */
 static PA_TLS int g_gil_held = 0;
 static PA_TLS PyGILState_STATE g_gil_state;
@@ -352,6 +354,10 @@ void pa_bridge_init(const char *pyhome, const char *pypath) {
     PyObject *r = PyRun_String(PRELUDE, Py_file_input, d, d);
     if (!r) { PyErr_Print(); exit(70); }
     Py_DECREF(r);
+    if (!g_bridge_buf_type) {
+        g_bridge_buf_type = _pa_create_buffer_type("_pa_bridge.PaBuffer");
+        if (!g_bridge_buf_type) { PyErr_Print(); exit(70); }
+    }
 
     PyObject *sys_path = PySys_GetObject("path");
     add_path_list(sys_path, getenv("PA_PYPATH"), 1);
@@ -415,7 +421,6 @@ static void check_out(const char *worker, const PaArg *args, int nargs, int allo
 }
 
 static PyObject *build_arg(const PaArg *a) {
-    static char dummy[8];
     switch (a->tag) {
     case T_INT:
         if (a->elem == E_U64) return PyLong_FromUnsignedLongLong((unsigned long long)(uint64_t)a->i);
@@ -423,13 +428,8 @@ static PyObject *build_arg(const PaArg *a) {
     case T_FLOAT: return PyFloat_FromDouble(a->f);
     case T_BOOL: return PyBool_FromLong(a->i != 0);
     case T_STR: return PyUnicode_DecodeUTF8(a->p ? (const char *)a->p : "", a->p ? a->n : 0, "strict");
-    default: {
-        PyObject *mv = PyMemoryView_FromMemory(a->p ? (char *)a->p : dummy, a->n * ELEM_SIZE[a->elem], PyBUF_READ);
-        if (!mv) return NULL;
-        PyObject *cast = PyObject_CallMethod(mv, "cast", "s", ELEM_FMT[a->elem]);
-        Py_DECREF(mv);
-        return cast;
-    }
+    default:
+        return _pa_buffer_new_borrowed(g_bridge_buf_type, a->p, a->n, a->elem, /*readonly=*/1);
     }
 }
 
@@ -442,29 +442,30 @@ static int is_np_bool(PyObject *o) {
 }
 
 static void unbox_buffer(PyObject *o, int elem, PaRet *out, const char *worker, const PaArg *args, int nargs, int allow_nan) {
-    char msg[200];
+    char msg[256];
     int is_float = elem == E_F32 || elem == E_F64;
-    Py_buffer view;
     int64_t n;
-    if (PyObject_GetBuffer(o, &view, PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) == 0) {
-        const char *f = view.format ? view.format : "B";
-        while (*f == '<' || *f == '=' || *f == '@' || *f == '>') f++;
-        int f_float = *f == 'd' || *f == 'f';
-        int f_bool = *f == '?';
-        if (f_float != is_float || (elem == E_BOOL) != f_bool || view.itemsize != ELEM_SIZE[elem]) {
-            PyBuffer_Release(&view);
-            IN_FAULT("return: buffer format '%s' (itemsize %zd) drifted from Vec[%s]", view.format ? view.format : "?", view.itemsize, ELEM_NAME[elem]);
+    if (PyObject_CheckBuffer(o) || PyObject_HasAttrString(o, "__dlpack__") || PyObject_HasAttrString(o, "__array_interface__")) {
+        PaSpanLease lease;
+        if (!_pa_acquire_span(o, elem, /*writable=*/0, &lease)) {
+            PyObject *et = NULL, *ev = NULL, *etb = NULL;
+            PyErr_Fetch(&et, &ev, &etb);
+            PyObject *es = ev ? PyObject_Str(ev) : NULL;
+            const char *cs = es ? PyUnicode_AsUTF8(es) : "incompatible buffer";
+            char err_copy[160];
+            snprintf(err_copy, sizeof err_copy, "%s", cs ? cs : "incompatible buffer");
+            Py_XDECREF(es); Py_XDECREF(et); Py_XDECREF(ev); Py_XDECREF(etb);
+            IN_FAULT("return: %s (drifted from Vec[%s])", err_copy, ELEM_NAME[elem]);
         }
-        n = view.len / view.itemsize;
-        out->p = malloc(view.len ? (size_t)view.len : 1);
+        n = lease.len;
+        out->p = malloc(lease.nbytes > 0 ? lease.nbytes : 1);
         if (!out->p) {
-            PyBuffer_Release(&view);
+            _pa_release_span(&lease);
             IN_FAULT("return: out of memory allocating Vec[%s]", ELEM_NAME[elem]);
         }
-        if (view.len > 0) memcpy(out->p, view.buf, (size_t)view.len);
-        PyBuffer_Release(&view);
+        if (lease.nbytes > 0) memcpy(out->p, lease.buf, lease.nbytes);
+        _pa_release_span(&lease);
     } else {
-        PyErr_Clear();
         PyObject *seq = PySequence_Fast(o, "x");
         if (!seq) { PyErr_Clear(); IN_FAULT("return: %s is not a Vec[%s] (no buffer/sequence)", Py_TYPE(o)->tp_name, ELEM_NAME[elem]); }
         n = PySequence_Fast_GET_SIZE(seq);
@@ -581,7 +582,13 @@ void pa_call_paw(const char *mod, const char *fn, PaArg *args, int32_t nargs, in
         fault("PY_TO_PA_OUT", worker, msg, args, nargs);
     }
     unbox(res, ret_tag, ret_elem, out, worker, args, nargs, allow_nan);
-    Py_DECREF(res); Py_DECREF(tup); Py_DECREF(f); Py_DECREF(m);
+    Py_DECREF(res);
+    for (int i = 0; i < nargs; i++) {
+        if (args[i].tag == T_BUF) {
+            _pa_buffer_invalidate(PyTuple_GetItem(tup, i));
+        }
+    }
+    Py_DECREF(tup); Py_DECREF(f); Py_DECREF(m);
     g_gil_held = 0;
     PyGILState_Release(g);
 }

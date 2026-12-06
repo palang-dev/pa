@@ -1,0 +1,33 @@
+"""Zero-copy RFC 4180 CSV parser."""
+
+
+def csv_parse(src) -> CsvDoc:
+    return __pa_csv_parse(src, 44)
+
+
+def csv_parse_delim(src, delim) -> CsvDoc:
+    return __pa_csv_parse(src, delim)
+
+
+def csv_rows(doc) -> int:
+    return __pa_csv_rows(doc)
+
+
+def csv_cols(doc, row) -> int:
+    return __pa_csv_cols(doc, row)
+
+
+def csv_field(doc, row, col) -> str_view:
+    return __pa_csv_field(doc, row, col)
+
+
+def csv_field_unescape(doc, row, col) -> String:
+    return __pa_csv_field_unescape(doc, row, col)
+
+
+def csv_field_i64(doc, row, col) -> int:
+    return __pa_csv_field_i64(doc, row, col)
+
+
+def csv_field_f64(doc, row, col) -> float:
+    return __pa_csv_field_f64(doc, row, col)

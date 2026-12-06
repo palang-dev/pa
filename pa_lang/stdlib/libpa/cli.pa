@@ -1,0 +1,29 @@
+"""Zero-copy CLI argument inspection and flag/option parsing."""
+
+
+def cli_argc() -> int:
+    return __pa_cli_argc()
+
+
+def cli_arg(idx) -> str_view:
+    return __pa_cli_arg(idx)
+
+
+def cli_has_flag(flag) -> bool:
+    n = __pa_cli_argc()
+    for i in range(1, n):
+        if __pa_cli_arg(i) == flag:
+            return True
+    return False
+
+
+def cli_get_opt(flag, default) -> str_view:
+    n = __pa_cli_argc()
+    fn = len(flag)
+    for i in range(1, n):
+        a = __pa_cli_arg(i)
+        if a == flag and i + 1 < n:
+            return __pa_cli_arg(i + 1)
+        if len(a) > fn and a[0:fn] == flag and a[fn] == u8(61):
+            return a[fn + 1:len(a)]
+    return default

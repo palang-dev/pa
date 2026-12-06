@@ -1,0 +1,120 @@
+"""Contiguous Vec algorithms (heapsort, binary search, reverse, reductions)."""
+
+
+def _sift_down_i64(a, start, end) -> void:
+    root = start
+    while root * 2 + 1 < end:
+        child = root * 2 + 1
+        swap = root
+        if a[swap] < a[child]:
+            swap = child
+        if child + 1 < end and a[swap] < a[child + 1]:
+            swap = child + 1
+        if swap == root:
+            return
+        tmp = a[root]
+        a[root] = a[swap]
+        a[swap] = tmp
+        root = swap
+
+
+def sort_i64(a) -> void:
+    n = len(a)
+    if n <= 1:
+        return
+    start = n // 2 - 1
+    while start >= 0:
+        _sift_down_i64(mut(a), start, n)
+        start -= 1
+    end = n - 1
+    while end > 0:
+        tmp = a[end]
+        a[end] = a[0]
+        a[0] = tmp
+        _sift_down_i64(mut(a), 0, end)
+        end -= 1
+
+
+def _sift_down_f64(a, start, end) -> void:
+    root = start
+    while root * 2 + 1 < end:
+        child = root * 2 + 1
+        swap = root
+        if a[swap] < a[child]:
+            swap = child
+        if child + 1 < end and a[swap] < a[child + 1]:
+            swap = child + 1
+        if swap == root:
+            return
+        tmp = a[root]
+        a[root] = a[swap]
+        a[swap] = tmp
+        root = swap
+
+
+def sort_f64(a) -> void:
+    n = len(a)
+    if n <= 1:
+        return
+    start = n // 2 - 1
+    while start >= 0:
+        _sift_down_f64(mut(a), start, n)
+        start -= 1
+    end = n - 1
+    while end > 0:
+        tmp = a[end]
+        a[end] = a[0]
+        a[0] = tmp
+        _sift_down_f64(mut(a), 0, end)
+        end -= 1
+
+
+def binary_search_i64(a, target) -> int:
+    lo = 0
+    hi = len(a)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        v = a[mid]
+        if v == target:
+            return mid
+        if v < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return -1
+
+
+def reverse_i64(a) -> void:
+    lo = 0
+    hi = len(a) - 1
+    while lo < hi:
+        tmp = a[lo]
+        a[lo] = a[hi]
+        a[hi] = tmp
+        lo += 1
+        hi -= 1
+
+
+def reverse_f64(a) -> void:
+    lo = 0
+    hi = len(a) - 1
+    while lo < hi:
+        tmp = a[lo]
+        a[lo] = a[hi]
+        a[hi] = tmp
+        lo += 1
+        hi -= 1
+
+
+def sum_i64(a) -> int:
+    acc = 0
+    for i in range(len(a)):
+        acc += a[i]
+    return acc
+
+
+def sum_f64(a) -> float:
+    acc = 0.0
+    for i in range(len(a)):
+        acc += a[i]
+    return acc

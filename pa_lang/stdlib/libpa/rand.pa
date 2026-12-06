@@ -1,0 +1,82 @@
+"""Deterministic Xoshiro256** PRNG (explicit Rng struct + thread-local default) and OS CSPRNG."""
+
+
+@struct
+class Rng:
+    s0: u64
+    s1: u64
+    s2: u64
+    s3: u64
+
+
+def _splitmix64(x) -> u64:
+    z = u64(x) + u64(11400714819323198485)
+    z = (z ^ (z >> u64(30))) * u64(13787848793156543929)
+    z = (z ^ (z >> u64(27))) * u64(10723151780598845931)
+    return z ^ (z >> u64(31))
+
+
+def _rotl64(x, k) -> u64:
+    return (x << u64(k)) | (x >> u64(64 - k))
+
+
+def rng_new(seed) -> Rng:
+    z0 = u64(seed)
+    s0 = _splitmix64(z0)
+    z1 = z0 + u64(11400714819323198485)
+    s1 = _splitmix64(z1)
+    z2 = z1 + u64(11400714819323198485)
+    s2 = _splitmix64(z2)
+    z3 = z2 + u64(11400714819323198485)
+    s3 = _splitmix64(z3)
+    return Rng(s0=s0, s1=s1, s2=s2, s3=s3)
+
+
+def rng_u64(r) -> u64:
+    res = _rotl64(r.s1 * u64(5), 7) * u64(9)
+    t = r.s1 << u64(17)
+    r.s2 = r.s2 ^ r.s0
+    r.s3 = r.s3 ^ r.s1
+    r.s1 = r.s1 ^ r.s2
+    r.s0 = r.s0 ^ r.s3
+    r.s2 = r.s2 ^ t
+    r.s3 = _rotl64(r.s3, 45)
+    return res
+
+
+def rng_f64(r) -> float:
+    return float(rng_u64(mut(r)) >> u64(11)) * (1.0 / 9007199254740992.0)
+
+
+def rng_range(r, lo, hi) -> int:
+    span_len = u64(hi - lo)
+    return lo + int(rng_u64(mut(r)) % span_len)
+
+
+def rand_seed(seed) -> void:
+    __pa_rand_seed(u64(seed))
+
+
+def rand_u64() -> u64:
+    return __pa_rand_u64()
+
+
+def rand_i64(lo, hi) -> int:
+    span_len = u64(hi - lo)
+    return lo + int(__pa_rand_u64() % span_len)
+
+
+def rand_f64() -> float:
+    return __pa_rand_f64()
+
+
+def rand_normal(mu, sigma) -> float:
+    return __pa_rand_normal(mu, sigma)
+
+
+def csprng_u64() -> u64:
+    return __pa_csprng_u64()
+
+
+def csprng_bytes(buf) -> int:
+    return __pa_csprng_bytes(mut(buf))
