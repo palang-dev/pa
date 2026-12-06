@@ -20,6 +20,7 @@ Implements core `pac check` rules directly on Flat AST pools:
 from libpa.io import fs_exists
 from libpa.map import map_int_int, map_str_int
 from libpa.path import path_dirname, path_join
+from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign, check_iter_mutation, check_parallel_races
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -170,6 +171,12 @@ def diag_code_str_hi(code_id) -> str_view:
         return "PA_E073"
     if code_id == DG_E081:
         return "PA_E081"
+    if code_id == DG_E042:
+        return "PA_E042"
+    if code_id == DG_E087:
+        return "PA_E087"
+    if code_id == DG_E088:
+        return "PA_E088"
     return "PA_E089"
 
 
@@ -812,6 +819,13 @@ def check_one_func(src, ctx, vctx, fm) -> void:
     elif nr.depth > WARN_NESTING:
         emit_diag(vctx=mut(vctx), code_id=DG_W062, is_err=0, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
     check_func_body_nodes(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid)
+    scodes = [0] * 0
+    slines = [0] * 0
+    check_iter_mutation(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(scodes), out_lines=mut(slines))
+    check_definite_assign(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(scodes), out_lines=mut(slines))
+    check_parallel_races(src=src, ctx=ctx, fn_nid=fn_nid, is_par_fn=(int(fm.dec_flags) & DEC_PARALLEL) != 0, out_codes=mut(scodes), out_lines=mut(slines))
+    for si in range(len(scodes)):
+        emit_diag(vctx=mut(vctx), code_id=scodes[si], is_err=1, line=slines[si], col=1, val_a=0, n_start=int(fm.name_start), n_len=int(fm.name_len))
 
 
 def check_struct_node(src, ctx, vctx, sid) -> void:

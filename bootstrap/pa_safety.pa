@@ -1,0 +1,545 @@
+"""Stage 1 Bootstrap safety checks: PA_E087 (iter-mutation), PA_E088 (definite assign), PA_E042 (@parallel races)."""
+
+from libpa.map import map_int_int, map_str_int
+from pa_ast import (
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BINOP,
+    ND_BOOLOP,
+    ND_BREAK,
+    ND_CALL,
+    ND_COMPARE,
+    ND_CONTINUE,
+    ND_EXPR_STMT,
+    ND_FOR,
+    ND_IF,
+    ND_IFEXP,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_MODULE,
+    ND_NAME,
+    ND_RETURN,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+    ND_UNARY,
+    ND_WHILE,
+)
+
+DG_E042 = 42
+DG_E087 = 87
+DG_E088 = 88
+
+
+@struct
+class FlowRes:
+    mask: int
+    terminated: int
+
+
+def _tok_s(src, ctx, tok_idx) -> str_view:
+    if tok_idx < 0 or tok_idx >= len(ctx.toks):
+        return ""
+    t = ctx.toks[tok_idx]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def _root_tok(ctx, nid) -> int:
+    cur = nid
+    while cur >= 0 and cur < len(ctx.nodes):
+        nd = ctx.nodes[cur]
+        tg = int(nd.tag)
+        if tg == ND_NAME:
+            return int(nd.tok_idx)
+        if tg == ND_ATTR or tg == ND_SUBSCRIPT:
+            cur = int(nd.a)
+            continue
+        return -1
+    return -1
+
+
+def _is_mut_call(src, ctx, nid) -> bool:
+    if nid < 0 or nid >= len(ctx.nodes):
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL or int(nd.extra_len) < 1:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    return int(cal.tag) == ND_NAME and _tok_s(src, ctx, int(cal.tok_idx)) == "mut"
+
+
+def _is_mut_method(name) -> bool:
+    return (
+        name == "append" or name == "extend" or name == "insert" or name == "pop"
+        or name == "remove" or name == "clear" or name == "sort" or name == "reverse"
+        or name == "reserve" or name == "set" or name == "delete"
+    )
+
+
+def _push_ab(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    if int(nd.a) >= 0:
+        stack.append(int(nd.a))
+    if int(nd.b) >= 0:
+        stack.append(int(nd.b))
+
+
+def _push_ex(ctx, ex_start, ex_len, stack) -> void:
+    for i in range(ex_len):
+        stack.append(int(ctx.extra[ex_start + i]))
+
+
+def _push_expr_kids(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_BINOP or tg == ND_BOOLOP or tg == ND_COMPARE or tg == ND_SUBSCRIPT:
+        _push_ab(ctx=ctx, nid=nid, stack=mut(stack))
+        return
+    if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        return
+    if tg == ND_IFEXP:
+        _push_ab(ctx=ctx, nid=nid, stack=mut(stack))
+        if int(nd.extra_len) >= 1:
+            stack.append(int(ctx.extra[int(nd.extra_start)]))
+        return
+    if tg == ND_CALL:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        _push_ex(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+        return
+    if tg == ND_LIST or tg == ND_TUPLE:
+        _push_ex(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+
+
+def _push_stmt_kids(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_MODULE:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        if int(nd.b) >= 0:
+            stack.append(int(nd.b))
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            stack.append(int(ctx.extra[ex + i]))
+        return
+    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        if int(nd.b) >= 0:
+            stack.append(int(nd.b))
+        return
+    if tg == ND_RETURN or tg == ND_EXPR_STMT:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        return
+    _push_expr_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _record_safety_diag(out_codes, out_lines, code_id, line) -> void:
+    out_codes.append(code_id)
+    out_lines.append(line)
+
+
+# ---- PA_E087: mutation while iterating `for x in xs:` --------------------
+
+def _target_rebinds_name(src, ctx, tgt_nid, iter_name) -> bool:
+    nd = ctx.nodes[tgt_nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        return _tok_s(src, ctx, int(nd.tok_idx)) == iter_name
+    if tg == ND_TUPLE or tg == ND_LIST:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            if _target_rebinds_name(src=src, ctx=ctx, tgt_nid=int(ctx.extra[ex + i]), iter_name=iter_name):
+                return True
+    return False
+
+
+def _check_one_for_iter_mut(src, ctx, loop_nid, out_codes, out_lines) -> void:
+    lp = ctx.nodes[loop_nid]
+    it_nd = ctx.nodes[int(lp.b)]
+    if int(it_nd.tag) != ND_NAME:
+        return
+    iter_name = _tok_s(src, ctx, int(it_nd.tok_idx))
+    stack = [0] * 0
+    ex = int(lp.extra_start)
+    for i in range(int(lp.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        hit = False
+        if tg == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            if int(cal.tag) == ND_ATTR and _is_mut_method(_tok_s(src, ctx, int(cal.tok_idx))):
+                recv = ctx.nodes[int(cal.a)]
+                if int(recv.tag) == ND_NAME and _tok_s(src, ctx, int(recv.tok_idx)) == iter_name:
+                    hit = True
+            elif _is_mut_call(src, ctx, nid):
+                inner = ctx.nodes[int(ctx.extra[int(nd.extra_start)])]
+                if int(inner.tag) == ND_NAME and _tok_s(src, ctx, int(inner.tok_idx)) == iter_name:
+                    hit = True
+        elif tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            if _target_rebinds_name(src=src, ctx=ctx, tgt_nid=int(nd.a), iter_name=iter_name):
+                hit = True
+        if hit:
+            _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E087, line=int(nd.line))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def check_iter_mutation(src, ctx, fn_nid, out_codes, out_lines) -> void:
+    fn = ctx.nodes[fn_nid]
+    stack = [0] * 0
+    ex = int(fn.extra_start)
+    for i in range(int(fn.a), int(fn.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        if int(ctx.nodes[nid].tag) == ND_FOR:
+            _check_one_for_iter_mut(src=src, ctx=ctx, loop_nid=nid, out_codes=mut(out_codes), out_lines=mut(out_lines))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+# ---- PA_E088: definite assignment bitmask dataflow -----------------------
+
+def _add_local_name(name, local_map) -> void:
+    if not local_map.has(name) and len(local_map) < 62:
+        idx = len(local_map)
+        local_map.set(name, idx)
+
+
+def _collect_fn_locals(src, ctx, fn_nid, local_map) -> int:
+    """Register all params + assigned local vars into local_map; return initial param bitmask."""
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    param_mask = 0
+    for i in range(pcount):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        nm = _tok_s(src, ctx, int(pnd.tok_idx))
+        _add_local_name(name=nm, local_map=mut(local_map))
+        if local_map.has(nm):
+            param_mask = param_mask | (1 << local_map[nm])
+
+    stack = [0] * 0
+    for i in range(pcount, int(fn.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN or tg == ND_FOR:
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                _add_local_name(name=_tok_s(src, ctx, int(tnd.tok_idx)), local_map=mut(local_map))
+            elif int(tnd.tag) == ND_TUPLE:
+                tex = int(tnd.extra_start)
+                for j in range(int(tnd.extra_len)):
+                    el = ctx.nodes[int(ctx.extra[tex + j])]
+                    if int(el.tag) == ND_NAME:
+                        _add_local_name(name=_tok_s(src, ctx, int(el.tok_idx)), local_map=mut(local_map))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+    return param_mask
+
+
+def _check_expr_reads(src, ctx, expr_nid, local_map, mask, reported, out_codes, out_lines) -> void:
+    if expr_nid < 0:
+        return
+    stack = [0] * 0
+    stack.append(expr_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_NAME:
+            nm = _tok_s(src, ctx, int(nd.tok_idx))
+            if local_map.has(nm):
+                bi = local_map[nm]
+                if ((mask >> bi) & 1) == 0:
+                    key = bi * 1000000 + int(nd.line)
+                    if not reported.has(key):
+                        reported.set(key, 1)
+                        _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd.line))
+        _push_expr_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _assign_lhs_def(src, ctx, tgt_nid, local_map, mask, reported, out_codes, out_lines) -> int:
+    nd = ctx.nodes[tgt_nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        nm = _tok_s(src, ctx, int(nd.tok_idx))
+        if local_map.has(nm):
+            return mask | (1 << local_map[nm])
+        return mask
+    if tg == ND_TUPLE:
+        m = mask
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            m = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(ctx.extra[ex + i]), local_map=local_map, mask=m, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        return m
+    _check_expr_reads(src=src, ctx=ctx, expr_nid=tgt_nid, local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    return mask
+
+
+def _flow_if(src, ctx, if_nid, local_map, mask, reported, out_codes, out_lines) -> FlowRes:
+    nd = ctx.nodes[if_nid]
+    _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    r1 = _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    r2 = FlowRes(mask=mask, terminated=0)
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            r2 = _flow_if(src=src, ctx=ctx, if_nid=int(nd.b), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        else:
+            r2 = _flow_stmts(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    if r1.terminated == 1 and r2.terminated == 1:
+        return FlowRes(mask=mask, terminated=1)
+    out_m = r2.mask if r1.terminated == 1 else (r1.mask if r2.terminated == 1 else (r1.mask & r2.mask))
+    return FlowRes(mask=out_m, terminated=0)
+
+
+def _flow_stmts(src, ctx, ex_start, ex_len, local_map, mask, reported, out_codes, out_lines) -> FlowRes:
+    cur = mask
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            cur = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_AUG_ASSIGN:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_EXPR_STMT:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_RETURN:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            return FlowRes(mask=cur, terminated=1)
+        elif tg == ND_BREAK or tg == ND_CONTINUE:
+            return FlowRes(mask=cur, terminated=1)
+        elif tg == ND_IF:
+            fr = _flow_if(src=src, ctx=ctx, if_nid=sid, local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            if fr.terminated == 1:
+                return fr
+            cur = fr.mask
+        elif tg == ND_WHILE:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_FOR:
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            bm = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=bm, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    return FlowRes(mask=cur, terminated=0)
+
+
+def check_definite_assign(src, ctx, fn_nid, out_codes, out_lines) -> void:
+    local_map = map_str_int()
+    reported = map_int_int()
+    param_mask = _collect_fn_locals(src=src, ctx=ctx, fn_nid=fn_nid, local_map=mut(local_map))
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    _flow_stmts(
+        src=src,
+        ctx=ctx,
+        ex_start=int(fn.extra_start) + pcount,
+        ex_len=int(fn.extra_len) - pcount,
+        local_map=local_map,
+        mask=param_mask,
+        reported=mut(reported),
+        out_codes=mut(out_codes),
+        out_lines=mut(out_lines),
+    )
+
+
+# ---- PA_E042: @parallel / parallel() data-race checks --------------------
+
+def _is_named_call(src, ctx, nid, name) -> bool:
+    if nid < 0 or nid >= len(ctx.nodes):
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    return int(cal.tag) == ND_NAME and _tok_s(src, ctx, int(cal.tok_idx)) == name
+
+
+def _primary_subscript_idx(ctx, nid) -> int:
+    """For root[idx] or root[idx].x or root[idx, j], return the first index node ID (or -1)."""
+    cur = nid
+    sub_nid = -1
+    while cur >= 0 and cur < len(ctx.nodes):
+        nd = ctx.nodes[cur]
+        tg = int(nd.tag)
+        if tg == ND_SUBSCRIPT:
+            sub_nid = cur
+            cur = int(nd.a)
+        elif tg == ND_ATTR:
+            cur = int(nd.a)
+        else:
+            break
+    if sub_nid < 0:
+        return -1
+    idx_id = int(ctx.nodes[sub_nid].b)
+    if idx_id >= 0 and int(ctx.nodes[idx_id].tag) == ND_TUPLE and int(ctx.nodes[idx_id].extra_len) >= 1:
+        return int(ctx.extra[int(ctx.nodes[idx_id].extra_start)])
+    return idx_id
+
+
+def _check_par_expr(src, ctx, expr_nid, outer_map, out_codes, out_lines) -> void:
+    if expr_nid < 0:
+        return
+    stack = [0] * 0
+    stack.append(expr_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            if int(cal.tag) == ND_NAME:
+                fnm = _tok_s(src, ctx, int(cal.tok_idx))
+                if fnm == "print":
+                    _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+                elif (fnm == "mut" or fnm == "copy" or fnm == "zeroize") and int(nd.extra_len) >= 1:
+                    a0 = int(ctx.extra[int(nd.extra_start)])
+                    inner = int(ctx.extra[int(ctx.nodes[a0].extra_start)]) if _is_mut_call(src, ctx, a0) else a0
+                    rt = _root_tok(ctx, inner)
+                    if rt >= 0 and outer_map.has(_tok_s(src, ctx, rt)):
+                        _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+            elif int(cal.tag) == ND_ATTR and _is_mut_method(_tok_s(src, ctx, int(cal.tok_idx))):
+                rt = _root_tok(ctx, int(cal.a))
+                if rt >= 0 and outer_map.has(_tok_s(src, ctx, rt)):
+                    _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        _push_expr_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _check_par_write_target(src, ctx, tgt_nid, iv, outer_map, written_map, out_codes, out_lines) -> void:
+    nd = ctx.nodes[tgt_nid]
+    tg = int(nd.tag)
+    if tg == ND_TUPLE or tg == ND_LIST:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            _check_par_write_target(src=src, ctx=ctx, tgt_nid=int(ctx.extra[ex + i]), iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        return
+    if tg == ND_NAME:
+        nm = _tok_s(src, ctx, int(nd.tok_idx))
+        if outer_map.has(nm) or nm == iv:
+            _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        return
+    if tg == ND_SUBSCRIPT or tg == ND_ATTR:
+        rt = _root_tok(ctx, tgt_nid)
+        if rt >= 0:
+            rname = _tok_s(src, ctx, rt)
+            if outer_map.has(rname):
+                idx_id = _primary_subscript_idx(ctx, tgt_nid)
+                ok = idx_id >= 0 and int(ctx.nodes[idx_id].tag) == ND_NAME and _tok_s(src, ctx, int(ctx.nodes[idx_id].tok_idx)) == iv
+                if ok:
+                    written_map.set(rname, 1)
+                else:
+                    _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        _check_par_expr(src=src, ctx=ctx, expr_nid=tgt_nid, outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+
+
+def _walk_par_body(src, ctx, ex_start, ex_len, in_inner_loop, iv, outer_map, written_map, out_codes, out_lines) -> void:
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_RETURN:
+            _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        elif tg == ND_BREAK and not in_inner_loop:
+            _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        elif tg == ND_FOR:
+            if _is_named_call(src, ctx, int(nd.b), "parallel"):
+                _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+            _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.b), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _walk_par_body(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), in_inner_loop=True, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_WHILE:
+            _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.a), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _walk_par_body(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), in_inner_loop=True, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_IF:
+            _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.a), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _walk_par_body(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if int(eb.tag) == ND_IF:
+                    _walk_par_if(src=src, ctx=ctx, if_nid=int(nd.b), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+                else:
+                    _walk_par_body(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.b), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_par_write_target(src=src, ctx=ctx, tgt_nid=int(nd.a), iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_EXPR_STMT:
+            _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.a), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+
+
+def _walk_par_if(src, ctx, if_nid, in_inner_loop, iv, outer_map, written_map, out_codes, out_lines) -> void:
+    nd = ctx.nodes[if_nid]
+    _check_par_expr(src=src, ctx=ctx, expr_nid=int(nd.a), outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+    _walk_par_body(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _walk_par_if(src=src, ctx=ctx, if_nid=int(nd.b), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+        else:
+            _walk_par_body(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), in_inner_loop=in_inner_loop, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+
+
+def _check_par_cross_reads(src, ctx, lp_nid, iv, written_map, out_codes, out_lines) -> void:
+    if len(written_map) == 0:
+        return
+    lp = ctx.nodes[lp_nid]
+    stack = [0] * 0
+    ex = int(lp.extra_start)
+    for i in range(int(lp.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            if int(nd.b) >= 0:
+                stack.append(int(nd.b))
+            continue
+        if tg == ND_SUBSCRIPT:
+            rt = _root_tok(ctx, nid)
+            if rt >= 0 and written_map.has(_tok_s(src, ctx, rt)):
+                idx_id = _primary_subscript_idx(ctx, nid)
+                ok = idx_id >= 0 and int(ctx.nodes[idx_id].tag) == ND_NAME and _tok_s(src, ctx, int(ctx.nodes[idx_id].tok_idx)) == iv
+                if not ok:
+                    _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(nd.line))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _check_one_par_loop(src, ctx, lp_nid, outer_map, out_codes, out_lines) -> void:
+    lp = ctx.nodes[lp_nid]
+    tnd = ctx.nodes[int(lp.a)]
+    if int(tnd.tag) != ND_NAME:
+        _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E042, line=int(lp.line))
+        return
+    iv = _tok_s(src, ctx, int(tnd.tok_idx))
+    written_map = map_str_int()
+    _walk_par_body(src=src, ctx=ctx, ex_start=int(lp.extra_start), ex_len=int(lp.extra_len), in_inner_loop=False, iv=iv, outer_map=outer_map, written_map=mut(written_map), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    _check_par_cross_reads(src=src, ctx=ctx, lp_nid=lp_nid, iv=iv, written_map=written_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+
+
+def check_parallel_races(src, ctx, fn_nid, is_par_fn, out_codes, out_lines) -> void:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    outer_map = map_str_int()
+    for i in range(pcount):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        outer_map.set(_tok_s(src, ctx, int(pnd.tok_idx)), 1)
+    for i in range(pcount, int(fn.extra_len)):
+        sid = int(ctx.extra[ex + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_FOR and ((is_par_fn and _is_named_call(src, ctx, int(nd.b), "range")) or _is_named_call(src, ctx, int(nd.b), "parallel")):
+            _check_one_par_loop(src=src, ctx=ctx, lp_nid=sid, outer_map=outer_map, out_codes=mut(out_codes), out_lines=mut(out_lines))
+        elif tg == ND_ASSIGN:
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                outer_map.set(_tok_s(src, ctx, int(tnd.tok_idx)), 1)

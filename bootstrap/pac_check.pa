@@ -24,6 +24,7 @@ from libpa.json import (
 from libpa.string import str_parse_i64
 from libpa.time import now_ns
 from pa_parse import parse_source
+from pa_safety import DG_E042, DG_E087, DG_E088
 from pa_validate import (
     DG_E000,
     DG_E001,
@@ -79,6 +80,12 @@ def diag_summary_hi(code_id) -> str_view:
         return "negative literal index is out of range in Pa"
     if code_id == DG_E081:
         return "@export function requires full annotations"
+    if code_id == DG_E042:
+        return "data race or forbidden construct in parallel loop"
+    if code_id == DG_E087:
+        return "mutating container while iterating over it"
+    if code_id == DG_E088:
+        return "variable may be used before assignment"
     return "aliased variable passed with mut() (PA_E089)"
 
 

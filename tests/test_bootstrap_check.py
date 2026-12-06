@@ -16,9 +16,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 STAGE1_CODES = {
     "PA_E000", "PA_E001", "PA_E003", "PA_E005", "PA_E031",
-    "PA_E050", "PA_W051", "PA_E051",
+    "PA_E042", "PA_E050", "PA_W051", "PA_E051",
     "PA_W060", "PA_E060", "PA_W061", "PA_E061", "PA_W062", "PA_E062",
-    "PA_E071", "PA_E073", "PA_E081", "PA_E089",
+    "PA_E071", "PA_E073", "PA_E081", "PA_E087", "PA_E088", "PA_E089",
 }
 
 
@@ -67,6 +67,10 @@ def test_bootstrap_stage1_pac_check_parity_and_rules(tmp_path: Path) -> None:
         ("e051.pa", "def g(a, b, c, d, e, f) -> int:\n    return a + b + c + d + e + f\ndef main() -> int:\n    return g(1, 2, 3, 4, 5, 6)\n", {"PA_E051"}),
         ("e071_e073.pa", "def f(xs) -> int:\n    xs.extend(xs)\n    return xs[-1]\n", {"PA_E071", "PA_E073"}),
         ("e081.pa", "@export\ndef bad_exp(x):\n    return x\n", {"PA_E081"}),
+        ("e087.pa", "def f() -> int:\n    xs = [1, 2, 3]\n    for x in xs:\n        xs.append(x)\n    return len(xs)\n", {"PA_E087"}),
+        ("e088.pa", "def f(flag) -> int:\n    if flag:\n        val = 10\n    return val\n", {"PA_E088"}),
+        ("e042_scalar.pa", "@parallel\ndef f(out) -> void:\n    acc = 0\n    for i in range(len(out)):\n        acc = acc + 1\n        out[i] = acc\n", {"PA_E042"}),
+        ("e042_raw.pa", "def f(out) -> void:\n    for i in parallel(1, len(out)):\n        out[i] = out[i - 1] + 1\n", {"PA_E042"}),
         ("e089.pa", "def f(a, b) -> int:\n    a.append(1)\n    return len(b)\ndef main() -> int:\n    v = [0] * 0\n    return f(mut(v), v)\n", {"PA_E089"}),
     ]
     for fname, src, want in cases:
