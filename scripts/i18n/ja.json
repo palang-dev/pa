@@ -626,8 +626,8 @@
         "content=\"Pa Programming Language (palang) の pac を導入し、同梱 AI Skills を使って60秒で LLVM ネイティブバイナリや直接 import 可能な Python .so をビルド。\""
       ],
       [
-        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.1.2 · CPython 3.10–3.14</span>",
-        "<span>Pa Programming Language (palang) · 60秒セットアップ · pac v0.1.2 · CPython 3.10–3.14</span>"
+        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.1.3 · CPython 3.10–3.14</span>",
+        "<span>Pa Programming Language (palang) · 60秒セットアップ · pac v0.1.3 · CPython 3.10–3.14</span>"
       ],
       [
         "              Get started with the <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> — written by AI, effortlessly reviewed by humans. Install <code class=\"font-mono text-xs text-ink-primary\">pac</code>,\n              load the bundled agent skills, and start shipping native LLVM binaries without memorizing a new syntax manual first.",
