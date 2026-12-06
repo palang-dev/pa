@@ -1548,9 +1548,9 @@ class FnGen:
         self.err(f"unknown name '{e.id}'", e)
 
     def v_UnaryOp(self, e):
-        v, t = self.value(e.operand), self.ty(e.operand)
         if isinstance(e.op, ast.Not):
             return self.b.xor(self.cond(e.operand), ir.Constant(I1, 1))
+        v, t = self.value(e.operand), self.ty(e.operand)
         if t == BOOL:
             v, t = self.coerce(v, t, I32), I32
         if isinstance(e.op, ast.USub):
