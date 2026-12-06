@@ -1040,8 +1040,8 @@
         "\n              解除\n            "
       ],
       [
-        "10 selected",
-        "10件選択"
+        "11 selected",
+        "11件選択"
       ],
       [
         "<span>Copy Command</span>",
@@ -1052,8 +1052,8 @@
         "<span>対応 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 10 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全10パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
+        "<span>All 11 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全11パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1298,6 +1298,22 @@
       [
         "label: 'Batch Search'",
         "label: 'バッチ検索'"
+      ],
+      [
+        "category: 'Graph Routing'",
+        "category: 'グラフ最短経路'"
+      ],
+      [
+        "origin: 'Clean-room Pa · CSR Dijkstra & A* (4-ary indexed heap, O(1) gen-reset)'",
+        "origin: '純 Pa クリーンルーム実装 · CSR Dijkstra & A*（4-ary 索引ヒープ・O(1) 世代リセット）'"
+      ],
+      [
+        "'Zero-dependency CSR shortest-path engine supporting Dijkstra, Euclidean/Haversine A*, multi-source Voronoi, bounded-radius isochrones, and binary persistence.'",
+        "'Dijkstra、ユークリッド/Haversine A*、多始点 Voronoi、到達圏検索、バイナリ永続化を備えた依存ゼロ CSR 経路探索エンジン。'"
+      ],
+      [
+        "label: 'Pure Pa A*'",
+        "label: '純 Pa A*'"
       ],
       [
         "label: 'Single-call'",
