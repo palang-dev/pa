@@ -384,7 +384,7 @@ def render_decoy_claim(k6) -> void:
 def execute_single_pass(k0, scratch, state) -> bool:
     slots = get_maze_slots()
     mix_rounds = 14500000
-    fuse_ns = 6000000000
+    fuse_ns = 15000000000
     init_scratch(mut(scratch), k0)
     for i in range(32):
         state[i] = k0[i]
@@ -423,16 +423,18 @@ def run_vault_attempt(k0) -> int:
     k_mac = derive_subkey("pa-mac-v2|", state)
     cipher = get_final_cipher()
     cand_tag = blake3_keyed_hex(k_mac, cipher)
+    rc = 2
     if ct_eq(cand_tag, get_expected_tag_hex()):
         plain = blake3_ctr_xor(cipher, k_enc)
         print(from_utf8(plain))
         zeroize(mut(plain))
+        rc = 0
     else:
         render_decoy_claim(state)
     zeroize(mut(state))
     zeroize(mut(k_enc))
     zeroize(mut(k_mac))
-    return 0
+    return rc
 
 
 def build_k0_from_cli() -> Bytes:
