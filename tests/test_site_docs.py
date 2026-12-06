@@ -235,7 +235,7 @@ def test_i18n_pages_are_up_to_date_and_preserve_code_and_taglines():
     # Hero pseudocode localization: retain Python/Pa keywords + valid Unicode identifiers
     for locale, expected_conds, expected_fallback in (
         ("zh", ["适合AI书写", "适合人类阅读", "高速执行", "高安全性", "乐于尝鲜"], '"视情况而定..."'),
-        ("ja", ["AIが書きやすい", "人間が読みやすい", "高速実行", "高い安全性", "新しいものが好き"], '"ケースバイケース..."'),
+        ("ja", ["AIが書きやすい", "人間が読みやすい", "実行速度が速い", "安全性が高い", "新しいものが好き"], '"ケースバイケース..."'),
     ):
         loc_index = (SITE / locale / "index.html").read_text(encoding="utf-8")
         hero_pre = re.search(r"<pre\b[^>]*data-i18n-localizable[^>]*>.*?</pre>", loc_index, re.S)

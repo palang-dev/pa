@@ -1297,11 +1297,11 @@
       ],
       [
         "<span class=\"hero-cond\">high_speed</span>",
-        "<span class=\"hero-cond\">高速実行</span>"
+        "<span class=\"hero-cond\">実行速度が速い</span>"
       ],
       [
         "<span class=\"hero-cond\">secure_by_default</span>",
-        "<span class=\"hero-cond\">高い安全性</span>"
+        "<span class=\"hero-cond\">安全性が高い</span>"
       ],
       [
         "<span class=\"hero-cond\">feeling_adventurous</span>",
