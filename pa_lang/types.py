@@ -356,10 +356,21 @@ SCALARS["float32"] = F32
 SCALARS["float64"] = F64
 
 AGGREGATES = (FixedList, StackVec, Vec, StructT)
+ABI_SCALARS = (I32, I64, U8, U32, U64, F32, F64, BOOL)
 
 
 def is_aggregate(t: Type) -> bool:
     return isinstance(resolve(t), AGGREGATES)
+
+
+def is_scalar_struct(t: Type) -> bool:
+    """True when `t` is a non-empty @struct whose fields are all C-ABI scalars."""
+    rt = resolve(t)
+    return (
+        isinstance(rt, StructT)
+        and len(rt.fields) > 0
+        and all(resolve(ft) in ABI_SCALARS for _, ft in rt.fields)
+    )
 
 
 def is_numeric(t: Type) -> bool:

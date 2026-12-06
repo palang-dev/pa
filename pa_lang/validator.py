@@ -40,12 +40,28 @@ def walk_code(node) -> Iterator[ast.AST]:
                     stack.append(c)
 
 
+def _is_guard_return(stmt: ast.AST) -> bool:
+    """True for flat early-return guard clauses (`if <cond>: return <expr>`)."""
+    return (
+        isinstance(stmt, ast.If)
+        and not stmt.orelse
+        and len(stmt.body) == 1
+        and isinstance(stmt.body[0], ast.Return)
+    )
+
+
 def complexity(fn: ast.FunctionDef) -> int:
     c = 1
+    guard_boolops: set[int] = set()
+    for stmt in fn.body:
+        if _is_guard_return(stmt):
+            for sub in ast.walk(stmt.test):
+                if isinstance(sub, ast.BoolOp):
+                    guard_boolops.add(id(sub))
     for n in walk_code(fn):
         if isinstance(n, (ast.If, ast.For, ast.While, ast.IfExp, ast.comprehension)):
             c += 1
-        elif isinstance(n, ast.BoolOp):
+        elif isinstance(n, ast.BoolOp) and id(n) not in guard_boolops:
             c += len(n.values) - 1
     return c
 
@@ -84,6 +100,20 @@ def max_nesting(stmts, depth: int = 0) -> tuple:
     return best
 
 
+def _is_parallel_assign(n: ast.AST) -> bool:
+    """True for balanced parallel assignment `a, b = x, y` (scalars/subscripts/attrs, no starred)."""
+    if not (isinstance(n, ast.Assign) and len(n.targets) == 1):
+        return False
+    lhs, rhs = n.targets[0], n.value
+    if not (isinstance(lhs, ast.Tuple) and isinstance(rhs, ast.Tuple)):
+        return False
+    if len(lhs.elts) != len(rhs.elts) or len(lhs.elts) < 2:
+        return False
+    if not all(isinstance(t, (ast.Name, ast.Subscript, ast.Attribute)) for t in lhs.elts):
+        return False
+    return not any(isinstance(v, ast.Starred) for v in rhs.elts)
+
+
 # ---------------------------------------------------------------------------
 class Validator:
     def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None, allow_unsafe: bool = False):
@@ -95,6 +125,9 @@ class Validator:
         for n in ast.walk(tree):
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Tuple):
                 n.slice._in_subscript = True
+            elif _is_parallel_assign(n):
+                n.targets[0]._in_parallel_assign = True
+                n.value._in_parallel_assign = True
         self.mutated = self.compute_mutated()
         self.boundary_funcs = self.compute_pycalling()
 
@@ -177,7 +210,9 @@ class Validator:
                              patches=[{"line": n.lineno, "replacement": "for x in src:\n    dst.append(x)"}])
 
     def check_data_literal(self, n) -> None:
-        if isinstance(n, ast.Tuple) and getattr(n, "_in_subscript", False):
+        if isinstance(n, ast.Tuple) and (
+            getattr(n, "_in_subscript", False) or getattr(n, "_in_parallel_assign", False)
+        ):
             return
         label = type(n).__name__.lower()
         self.sink.report("PA_E031", n, f"{label} is not an allowed Pa data type",
@@ -755,7 +790,11 @@ class Validator:
         for n in walk_code(fn):
             tgt = []
             if isinstance(n, ast.Assign):
-                tgt = n.targets
+                for raw_t in n.targets:
+                    if isinstance(raw_t, ast.Tuple):
+                        tgt.extend(raw_t.elts)
+                    else:
+                        tgt.append(raw_t)
             elif isinstance(n, ast.AugAssign):
                 tgt = [n.target]
             for t in tgt:
@@ -823,7 +862,10 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
             else:
                 dep_dirs = [os.path.dirname(os.path.abspath(dep_path))] + [d for d in dirs if d != os.path.dirname(os.path.abspath(dep_path))]
                 Validator(dep_tree, dep_sink, dep_dirs, allow_unsafe=allow_unsafe).run()
-            extra_diags.extend(dep_sink.items)
+            if strict:
+                extra_diags.extend(dep_sink.items)
+            else:
+                extra_diags.extend(d for d in dep_sink.items if d.code not in READABILITY_WARNINGS)
         if imported_pa:
             # Cross-module checks (mut() requirements, .paw calls in loops, >2 positional args) on entry functions
             lv = Validator(linked_tree, sink, dirs, allow_unsafe=allow_unsafe)

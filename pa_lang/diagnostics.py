@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
@@ -181,15 +182,29 @@ ROOT_CAUSE_PRIORITY: dict[str, int] = {
 }
 
 
-def select_root_cause_tickets(diags: list[Diagnostic], max_tickets: int) -> list[Diagnostic]:
+def select_root_cause_tickets(
+    diags: list[Diagnostic],
+    max_tickets: int,
+    *,
+    primary_files: Optional[set[str]] = None,
+) -> list[Diagnostic]:
     """Select up to `max_tickets` highest-priority root-cause diagnostics (errors before warnings)."""
     if max_tickets <= 0 or len(diags) <= max_tickets:
         return diags
+    abs_primary = {os.path.abspath(p) for p in primary_files} if primary_files else None
+
+    def _is_dep(d: Diagnostic) -> int:
+        if not abs_primary:
+            return 0
+        f = d.location.get("file", "")
+        return 0 if (not f or os.path.abspath(f) in abs_primary) else 1
+
     ranked = sorted(
         diags,
         key=lambda d: (
             0 if d.severity == "error" else 1,
             ROOT_CAUSE_PRIORITY.get(d.code, 90),
+            _is_dep(d),
             d.location["line"],
             d.location["col"],
         ),
@@ -213,14 +228,35 @@ class Diagnostic:
     def to_dict(self) -> dict:
         return asdict(self)
 
-    def to_compact_dict(self) -> dict:
-        """Minimal-token diagnostic ticket omitting repeated source_context windows."""
+    def to_compact_dict(
+        self,
+        *,
+        target_file: Optional[str] = None,
+        force_file: bool = False,
+    ) -> dict:
+        """Minimal-token diagnostic ticket omitting repeated source_context windows.
+
+        Includes `"file"` only when `force_file` is True (multi-file checks) or when
+        the diagnostic originates from a different file than `target_file` (e.g., an
+        imported `.pa` module), saving tokens on single-file checks while avoiding
+        ambiguous line numbers on cross-module failures.
+        """
         out: dict = {
             "code": self.code,
             "severity": self.severity,
-            "line": self.location["line"],
-            "summary": self.summary,
         }
+        loc_file = self.location.get("file", "")
+        if loc_file and (
+            force_file
+            or (target_file is not None and os.path.abspath(loc_file) != os.path.abspath(target_file))
+        ):
+            try:
+                rel = os.path.relpath(loc_file)
+                out["file"] = rel if len(rel) < len(loc_file) else loc_file
+            except ValueError:
+                out["file"] = loc_file
+        out["line"] = self.location["line"]
+        out["summary"] = self.summary
         if self.causal_chain:
             out["causal_chain"] = self.causal_chain[0]
         elif self.repair_plan.get("strategy"):

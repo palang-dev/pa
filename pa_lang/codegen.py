@@ -17,7 +17,7 @@ from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
 from .types import (
     BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
     STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
-    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, Scalar,
+    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, Scalar,
 )
 
 UNSIGNED = (U8, U32, U64)
@@ -253,7 +253,8 @@ class ModuleGen:
     def emit_abi_thunk(self, name: str, fi) -> None:
         """Pointer-safe C-ABI thunk for @export functions (avoids >8B struct-by-value ABI differences)."""
         ret_t = resolve(fi.ret)
-        ret_by_out = is_view(ret_t) or isinstance(ret_t, Vec)
+        scalar_st = is_scalar_struct(ret_t)
+        ret_by_out = is_view(ret_t) or isinstance(ret_t, Vec) or scalar_st
         pts = list(fi.params.values())
         abi_params = ([PTR] if ret_by_out else []) + [PTR if is_view(t) else self.param_lt(t, fi.node) for t in pts]
         abi_ret = VOIDT if ret_by_out else self.lt_ret(fi)
@@ -265,7 +266,18 @@ class ModuleGen:
         out_ptr = args.pop(0) if ret_by_out else None
         fwd = [b.load(a, typ=VIEW) if is_view(t) else a for a, t in zip(args, pts)]
         res = b.call(self.fns[name], fwd)
-        if ret_by_out:
+        if scalar_st:
+            abi_st_lt = ir.LiteralStructType(
+                [I8 if resolve(ft) == BOOL else self.lt(resolve(ft), fi.node) for _, ft in ret_t.fields]
+            )
+            for idx, (_, ft) in enumerate(ret_t.fields):
+                fv = b.extract_value(res, idx)
+                if resolve(ft) == BOOL:
+                    fv = b.zext(fv, I8)
+                fp = b.gep(out_ptr, [ci(0), ci(idx)], inbounds=True, source_etype=abi_st_lt)
+                b.store(fv, fp)
+            b.ret_void()
+        elif ret_by_out:
             b.store(res, out_ptr)
             b.ret_void()
         elif abi_ret == VOIDT:
@@ -547,6 +559,8 @@ class FnGen:
 
     def s_Assign(self, s) -> None:
         tgt = s.targets[0]
+        if isinstance(tgt, ast.Tuple) and isinstance(s.value, ast.Tuple) and len(tgt.elts) == len(s.value.elts):
+            return self.assign_parallel(tgt.elts, s.value.elts, s)
         if isinstance(tgt, ast.Name):
             return self.assign_name(tgt.id, s.value, s)
         if isinstance(tgt, ast.Subscript) and not isinstance(tgt.slice, ast.Slice):
@@ -555,6 +569,33 @@ class FnGen:
                 return self.map_set_item(tgt.value, bt, tgt.slice, s.value, s)
         ptr, t = self.lvalue(tgt)
         self.store_to(ptr, t, s.value)
+
+    def assign_parallel(self, lhs_elts, rhs_elts, s) -> None:
+        """Evaluate all RHS expressions first, then assign left-to-right (Python swap semantics)."""
+        evaled = []
+        for rv in rhs_elts:
+            rt = resolve(self.ty(rv))
+            if isinstance(rt, (Vec, StackVec, HandleT)):
+                self.err("parallel tuple assignment is only supported for scalars, views, and value @structs", s)
+            if is_agg(rt):
+                tmp = self.alloca(self.lt(rt, rv), "par_tmp")
+                self.memcpy(tmp, self.addr(rv), rt.size)
+                evaled.append((tmp, rt, True, rv))
+            else:
+                evaled.append((self.value(rv), rt, False, rv))
+        for lt, (val_or_tmp, vt, is_tmp_ptr, rv) in zip(lhs_elts, evaled):
+            if isinstance(lt, ast.Name):
+                ptr, dt = self.slots[lt.id]
+            else:
+                ptr, dt = self.lvalue(lt)
+            dt = resolve(dt)
+            if isinstance(dt, (Vec, StackVec, HandleT)):
+                self.err("parallel tuple assignment is only supported for scalars, views, and value @structs", s)
+            if is_tmp_ptr:
+                self.memcpy(ptr, val_or_tmp, dt.size)
+            else:
+                self.narrow_check(val_or_tmp, vt, dt, rv, False, "assignment")
+                self.b.store(self.coerce(val_or_tmp, vt, dt), ptr)
 
     def assign_name(self, name: str, val, s) -> None:
         slot, t = self.slots[name]
@@ -834,6 +875,10 @@ class FnGen:
                 for t in n.targets:
                     if isinstance(t, ast.Name):
                         priv_names.add(t.id)
+                    elif isinstance(t, ast.Tuple):
+                        for elt in t.elts:
+                            if isinstance(elt, ast.Name):
+                                priv_names.add(elt.id)
             elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
                 priv_names.add(n.target.id)
             elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
