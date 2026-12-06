@@ -38,7 +38,7 @@ def _build_and_run(
     run_env.setdefault("PA_FAULT_PATH", str(tmp_path / "pa_runtime_fault.json"))
     if env:
         run_env.update(env)
-    r = subprocess.run([built, *(args or [])], capture_output=True, text=True, env=run_env, timeout=30)
+    r = subprocess.run([built, *(args or [])], capture_output=True, text=True, encoding="utf-8", env=run_env, timeout=30)
     assert r.returncode == expect_code, f"rc={r.returncode} (want {expect_code})\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}"
     return built, r
 
