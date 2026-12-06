@@ -278,5 +278,67 @@ def test_compact_includes_file_for_cross_module_and_multi_file(tmp_path, capsys)
     assert len(t_multi) == 2 and all("file" in item for item in t_multi)
 
 
+def test_infer_reports_pa_e071_on_fixed_list_and_span_resize_methods():
+    src = (
+        "def bad_fixed() -> int:\n"
+        "    a = [0]\n"
+        "    a.append(1)\n"
+        "    b = [1, 2, 3]\n"
+        "    x = b.pop()\n"
+        "    c = [0] * 4\n"
+        "    c.clear()\n"
+        "    d = [0] * 2\n"
+        "    d.reserve(8)\n"
+        "    return x + len(a) + len(c) + len(d)\n\n"
+        "def bad_span() -> int:\n"
+        "    xs = [1, 2, 3, 4]\n"
+        "    s = span(xs, 0, 2)\n"
+        "    s.append(5)\n"
+        "    return len(s)\n"
+    )
+    diags = check_source(src, "t.pa")
+    e071 = [d for d in diags if d.code == "PA_E071"]
+    assert len(e071) == 5
+    assert "fixed-size stack array" in e071[0].summary
+    assert "borrowed view" in e071[-1].summary
+
+
+def test_autofix_converts_resized_fixed_list_and_compiles_end_to_end(tmp_path):
+    import subprocess
+    from pa_lang.build import compile_pa
+
+    src = (
+        "def push_one(xs, v) -> void:\n"
+        "    xs.append(v)\n\n"
+        "def main() -> int:\n"
+        "    indent_stack = [0]\n"
+        "    indent_stack.append(4)\n"
+        "    top = indent_stack.pop()\n"
+        "    buf = [1] * 3\n"
+        "    buf.append(9)\n"
+        "    via_helper = [10, 20]\n"
+        "    push_one(mut(via_helper), 30)\n"
+        "    print(top + buf[3] + via_helper[2])\n"
+        "    return 0\n"
+    )
+    # Before --fix: infer catches PA_E071 statically (no late PA_E100 codegen surprise)
+    before = [d for d in check_source(src, "t.pa") if d.code == "PA_E071"]
+    assert len(before) >= 3
+
+    fixed, applied = autofix_source(src, "t.pa")
+    assert sum(1 for fx in applied if fx["code"] == "PA_E071") == 3
+    assert "indent_stack = [0] * 0" in fixed
+    assert "via_helper = [10] * 0" in fixed
+    assert "__pa_len_buf = 3" in fixed
+    assert check_source(fixed, "t.pa") == []
+
+    p = tmp_path / "fixed_vec.pa"
+    p.write_text(fixed, encoding="utf-8")
+    exe = compile_pa(str(p), out=str(tmp_path / "fixed_vec"), mode="dev")
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.strip() == "43"  # 4 + 9 + 30
+
+
+
 
 

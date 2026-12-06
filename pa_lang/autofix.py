@@ -279,6 +279,148 @@ def _is_dynamic_vec_return(ret_ann: Optional[ast.AST]) -> bool:
     return False
 
 
+_VEC_RESIZE_METHODS = {"append", "pop", "clear", "reserve"}
+
+
+def _collect_vec_resize_params(tree: ast.Module) -> dict[str, set[str]]:
+    """Map func name -> set of param names resized via .append/.pop/.clear/.reserve (transitively)."""
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    resizing: dict[str, set[str]] = {}
+    for fname, fn in funcs.items():
+        pnames = {a.arg for a in fn.args.args}
+        hit: set[str] = set()
+        for n in walk_code(fn):
+            if (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr in _VEC_RESIZE_METHODS
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id in pnames
+            ):
+                hit.add(n.func.value.id)
+        resizing[fname] = hit
+
+    changed = True
+    while changed:
+        changed = False
+        for fname, fn in funcs.items():
+            pnames = {a.arg for a in fn.args.args}
+            for n in walk_code(fn):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funcs):
+                    continue
+                callee = n.func.id
+                if not resizing[callee]:
+                    continue
+                cparams = [a.arg for a in funcs[callee].args.args]
+                bound = list(zip(cparams, n.args)) + [(kw.arg, kw.value) for kw in n.keywords if kw.arg]
+                for cp, arg in bound:
+                    if cp not in resizing[callee]:
+                        continue
+                    inner = arg.args[0] if (Validator.is_mut_call(arg) and arg.args) else arg
+                    if isinstance(inner, ast.Name) and inner.id in pnames and inner.id not in resizing[fname]:
+                        resizing[fname].add(inner.id)
+                        changed = True
+    return resizing
+
+
+def _fix_fixed_list_mutated_as_vec(source: str, tree: ast.Module) -> tuple[str, list[dict]]:
+    """Rewrite local fixed-size list literals resized via .append/.pop/.clear/.reserve into dynamic Vec (`PA_E071`)."""
+    line_offs = _line_offsets(source)
+    edits: list[tuple[int, int, str]] = []
+    fixes: list[dict] = []
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    vec_params = _collect_vec_resize_params(tree)
+
+    for fn in funcs.values():
+        candidates: dict[str, tuple[ast.Assign, str, ast.AST]] = {}
+        assign_counts: dict[str, int] = {}
+        for st in fn.body:
+            if not (isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)):
+                continue
+            vname = st.targets[0].id
+            assign_counts[vname] = assign_counts.get(vname, 0) + 1
+            if isinstance(st.value, ast.List) and len(st.value.elts) >= 1 and not any(
+                isinstance(x, ast.List) for x in st.value.elts
+            ):
+                candidates[vname] = (st, "list", st.value)
+            elif (
+                isinstance(st.value, ast.BinOp)
+                and isinstance(st.value.op, ast.Mult)
+                and isinstance(st.value.left, ast.List)
+                and len(st.value.left.elts) == 1
+                and not isinstance(st.value.left.elts[0], ast.List)
+                and isinstance(st.value.right, ast.Constant)
+                and isinstance(st.value.right.value, int)
+                and not isinstance(st.value.right.value, bool)
+                and st.value.right.value > 0
+            ):
+                candidates[vname] = (st, "repeat", st.value)
+
+        if not candidates:
+            continue
+
+        resized_vars: set[str] = set()
+        for n in walk_code(fn):
+            if not isinstance(n, ast.Call):
+                continue
+            if (
+                isinstance(n.func, ast.Attribute)
+                and n.func.attr in _VEC_RESIZE_METHODS
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id in candidates
+            ):
+                resized_vars.add(n.func.value.id)
+            elif isinstance(n.func, ast.Name) and n.func.id in funcs and vec_params.get(n.func.id):
+                callee = n.func.id
+                cparams = [a.arg for a in funcs[callee].args.args]
+                bound = list(zip(cparams, n.args)) + [(kw.arg, kw.value) for kw in n.keywords if kw.arg]
+                for cp, arg in bound:
+                    if cp not in vec_params[callee]:
+                        continue
+                    inner = arg.args[0] if (Validator.is_mut_call(arg) and arg.args) else arg
+                    if isinstance(inner, ast.Name) and inner.id in candidates:
+                        resized_vars.add(inner.id)
+
+        for vname in sorted(resized_vars, key=lambda v: candidates[v][0].lineno):
+            if assign_counts.get(vname) != 1:
+                continue
+            assign_node, kind, val_node = candidates[vname]
+            as_span = _node_span(source, line_offs, assign_node)
+            if not as_span:
+                continue
+            indent = " " * assign_node.col_offset
+            if kind == "list":
+                assert isinstance(val_node, ast.List)
+                elem_srcs = []
+                for e in val_node.elts:
+                    es = _node_span(source, line_offs, e)
+                    if es:
+                        elem_srcs.append(source[es[0] : es[1]].strip())
+                if len(elem_srcs) != len(val_node.elts):
+                    continue
+                built = [f"{vname} = [{elem_srcs[0]}] * 0"]
+                for esrc in elem_srcs:
+                    built.append(f"{indent}{vname}.append({esrc})")
+                edits.append((as_span[0], as_span[1], "\n".join(built)))
+            else:
+                assert isinstance(val_node, ast.BinOp) and isinstance(val_node.left, ast.List)
+                es = _node_span(source, line_offs, val_node.left.elts[0])
+                if not es:
+                    continue
+                esrc = source[es[0] : es[1]].strip()
+                kval = val_node.right.value
+                len_var = f"__pa_len_{vname}"
+                built = [f"{len_var} = {kval}", f"{indent}{vname} = [{esrc}] * {len_var}"]
+                edits.append((as_span[0], as_span[1], "\n".join(built)))
+            fixes.append({
+                "code": "PA_E071",
+                "line": assign_node.lineno,
+                "description": f"converted fixed list `{vname}` in `{fn.name}()` to dynamic Vec for resize methods",
+            })
+
+    return _apply_edits(source, edits), fixes
+
+
 def _fix_fixed_list_return_for_vec(source: str, tree: ast.Module) -> tuple[str, list[dict]]:
     """Rewrite non-empty list literal returned from `-> list[T]`/`-> Vec[T]` into dynamic Vec (`PA_E085`)."""
     line_offs = _line_offsets(source)
@@ -459,6 +601,7 @@ def autofix_source(source: str, filename: str = "<mem>", search_dirs: Optional[l
         lambda s, t: _fix_negative_index(s, t),
         lambda s, t: _fix_missing_mut(s, t, filename, search_dirs),
         lambda s, t: _fix_positional_args_to_kwargs(s, t),
+        lambda s, t: _fix_fixed_list_mutated_as_vec(s, t),
         lambda s, t: _fix_fixed_list_return_for_vec(s, t),
         lambda s, t: _fix_vec_fixedlist_return_mismatch(s, t, filename, search_dirs),
     ]

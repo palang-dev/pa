@@ -14,7 +14,7 @@ from .types import (
     BOOL, BYTES_OWNED, BYTES_VIEW, COPY_WARN_LIMIT, F32, F64, I32, I64, STACK_LIMIT, STR_OWNED, STR_VIEW, UNKNOWN, VOID,
     BUILTINS_OK, FORBIDDEN_CALLS, INTRINSICS, MATH_UNARY, MATH_BINARY, MATH_TERNARY, MATH_PRED,
     BytesOwned, DynList, FixedList, HandleT, MapT, Ptr, Span, StackVec, StructT, Type, Vec,
-    is_aggregate, is_bytes, is_csr, is_numeric, has_view_field, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
+    is_aggregate, is_bytes, is_csr, is_numeric, has_owned_field, has_view_field, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
     U8, U32, U64, display, simple_display, Scalar,
 )
 
@@ -346,6 +346,8 @@ class FuncInferer:
         expr = self._unwrap_mut(expr)
         if isinstance(expr, ast.Name):
             return self._span_root(expr.id)
+        if isinstance(expr, ast.Attribute):
+            return self._expr_borrow_root(expr.value)
         if isinstance(expr, ast.Subscript):
             if isinstance(expr.slice, ast.Slice):
                 return self._expr_borrow_root(expr.value)
@@ -461,7 +463,7 @@ class FuncInferer:
         if isinstance(target, ast.Name):
             self.assign_name(target.id, val, s)
         else:
-            self.expr(val)
+            vt = resolve(self.expr(val))
             if isinstance(target, ast.Subscript) and not isinstance(target.slice, ast.Tuple) \
                     and is_csr(resolve(self.expr(target.value))):
                 self.sink.report(
@@ -473,7 +475,25 @@ class FuncInferer:
                     patches=[{"line": s.lineno, "replacement": "# modify elements in-place with g[i][j] = val, or build a new list"}],
                 )
             else:
-                self.expr(target)
+                tt = resolve(self.expr(target))
+                if isinstance(target, ast.Attribute) and isinstance(val, (ast.Name, ast.Attribute)):
+                    if isinstance(tt, HandleT) or isinstance(vt, HandleT):
+                        self.sink.report(
+                            "PA_E070", s,
+                            f"'{ast.unparse(target)} = {ast.unparse(val)}' aliases owned {(tt if isinstance(tt, HandleT) else vt).fmt()} handle (double-free risk)",
+                            inferred_context={"type": (tt if isinstance(tt, HandleT) else vt).fmt()},
+                            causal_chain=["bare assignment from an existing handle duplicates ownership"],
+                            patches=[{"line": s.lineno, "replacement": f"# construct a fresh handle inline on the RHS instead of aliasing `{ast.unparse(val)}`"}],
+                        )
+                    elif has_owned_field(tt) or has_owned_field(vt):
+                        ot = tt if has_owned_field(tt) else vt
+                        self.sink.report(
+                            "PA_E070", s,
+                            f"'{ast.unparse(target)} = {ast.unparse(val)}' aliases owned RAII @struct {ot.fmt()} (double-free risk)",
+                            inferred_context={"type": ot.fmt()},
+                            causal_chain=[f"{ot.fmt()} contains owned heap/handle fields and is non-copyable"],
+                            patches=[{"line": s.lineno, "replacement": f"# construct {ot.fmt()}(...) inline or mutate fields in place"}],
+                        )
 
     def assign(self, s: ast.Assign) -> None:
         target = s.targets[0]
@@ -481,7 +501,7 @@ class FuncInferer:
         if isinstance(target, ast.Tuple) and isinstance(val, ast.Tuple) and len(target.elts) == len(val.elts):
             rhs_ts = [resolve(self.expr(v)) for v in val.elts]
             for rt in rhs_ts:
-                if isinstance(rt, (Vec, StackVec, HandleT)):
+                if isinstance(rt, (Vec, StackVec, HandleT)) or has_owned_field(rt):
                     self.sink.report(
                         "PA_E031", s,
                         f"parallel tuple assignment does not support heap/handle type '{display(rt)}' (use sequential assignment)",
@@ -518,19 +538,28 @@ class FuncInferer:
                              inferred_context={"type": resolve(t).fmt()},
                              causal_chain=[f"{val.id} is {t.fmt()}", f"bare assignment duplicates ownership of {name}"],
                              patches=[{"line": s.lineno, "replacement": f"copy({name}, {val.id}, count)"}])
-        if isinstance(t, HandleT) and isinstance(val, ast.Name):
-            self.sink.report("PA_E070", s, f"'{name} = {val.id}' aliases owned {t.fmt()} handle (double-free risk)",
+        if isinstance(t, HandleT) and isinstance(val, (ast.Name, ast.Attribute)):
+            vsrc = ast.unparse(val)
+            self.sink.report("PA_E070", s, f"'{name} = {vsrc}' aliases owned {t.fmt()} handle (double-free risk)",
                              inferred_context={"type": t.fmt()},
-                             causal_chain=[f"{val.id} is an RAII-owned {t.fmt()}", f"bare assignment would duplicate ownership"],
-                             patches=[{"line": s.lineno, "replacement": f"# pass {val.id} by borrow or mut({val.id}) instead of copying the handle"}])
+                             causal_chain=[f"{vsrc} is an RAII-owned {t.fmt()}", "bare assignment would duplicate ownership"],
+                             patches=[{"line": s.lineno, "replacement": f"# pass {vsrc} by borrow or mut({vsrc}) instead of copying the handle"}])
+        if has_owned_field(t) and isinstance(val, (ast.Name, ast.Attribute)):
+            vsrc = ast.unparse(val)
+            self.sink.report("PA_E070", s, f"'{name} = {vsrc}' aliases owned RAII @struct {t.fmt()} (double-free risk)",
+                             inferred_context={"type": t.fmt()},
+                             causal_chain=[f"{vsrc} is an RAII-owned @struct {t.fmt()}", "owned structs are non-copyable"],
+                             patches=[{"line": s.lineno, "replacement": f"# pass {vsrc} by borrow or mut({vsrc}) instead of copying"}])
         rt_ = resolve(t)
-        st_kind = "heap" if (isinstance(rt_, (Vec, HandleT)) and not isinstance(t, DynList)) else None
+        st_kind = "heap" if ((isinstance(rt_, (Vec, HandleT)) and not isinstance(t, DynList)) or has_owned_field(rt_)) else None
         self.bind(name, t, s.lineno, st_kind)
         if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in self.mod.structs:
-            self.info.locals[name].storage = "stack"
+            self.info.locals[name].storage = "heap" if has_owned_field(rt_) else "stack"
 
     def value_copy(self, name: str, val: ast.Name, t: Type, s) -> Type:
         rt = resolve(t)
+        if has_owned_field(rt):
+            return t
         if isinstance(t, DynList):
             return Vec(t.elem or UNKNOWN)
         if not is_aggregate(rt):
@@ -632,6 +661,10 @@ class FuncInferer:
         el = elem.elem if isinstance(elem, FixedList) else UNKNOWN
         if el == UNKNOWN:
             return UNKNOWN
+        if has_owned_field(el):
+            self.sink.report("PA_E031", e, f"lists/Vecs of owned RAII @struct '{el.fmt()}' are not supported",
+                             inferred_context={"element": el.fmt()})
+            return UNKNOWN
         n = const_value(e.right, self.mod.consts)
         if n is None or n <= 0:
             return Vec(el)
@@ -649,6 +682,10 @@ class FuncInferer:
         elem = self.unify(ts)
         if elem is None:
             return self.hetero(e, [list(e.elts)] if True else [], ts)
+        if has_owned_field(elem):
+            self.sink.report("PA_E031", e, f"lists/Vecs of owned RAII @struct '{elem.fmt()}' are not supported",
+                             inferred_context={"element": elem.fmt()})
+            return UNKNOWN
         return self.fixed_or_vec(FixedList(elem, len(ts)))
 
     def nested_list(self, e: ast.List) -> Type:
@@ -783,7 +820,25 @@ class FuncInferer:
             return UNKNOWN
         n = e.func.id
         if n in self.mod.structs:
-            return self.mod.structs[n]
+            st = self.mod.structs[n]
+            if has_owned_field(st):
+                names = [fn for fn, _ in st.fields]
+                bound = list(zip(names, e.args)) + [(k.arg, k.value) for k in e.keywords if k.arg]
+                for fname, fval in bound:
+                    ft = st.field_type(fname)
+                    if ft is None:
+                        continue
+                    rft = resolve(ft)
+                    if (isinstance(rft, HandleT) or has_owned_field(rft)) and isinstance(fval, (ast.Name, ast.Attribute)):
+                        self.sink.report(
+                            "PA_E070", fval,
+                            f"cannot alias existing '{ast.unparse(fval)}' into owned @struct field '{st.name}.{fname}' (double-free risk)",
+                            inferred_context={"struct": st.name, "field": fname, "type": rft.fmt()},
+                            causal_chain=[f"'{st.name}.{fname}' takes ownership of an RAII {rft.fmt()}",
+                                          f"passing existing '{ast.unparse(fval)}' would duplicate ownership"],
+                            patches=[{"line": fval.lineno, "replacement": f"# construct {rft.fmt()} inline inside {st.name}({fname}=...)"}],
+                        )
+            return st
         if n in self.mod.funcs:
             return self.local_call(n, arg_ts, kw_ts)
         return self.builtin_call(n, e, arg_ts)
@@ -926,6 +981,31 @@ class FuncInferer:
             )
         return UNKNOWN
 
+    def _report_fixed_or_span_resize(self, node, method: str, target_label: str, rt: Type) -> None:
+        if isinstance(rt, FixedList):
+            self.sink.report(
+                "PA_E071", node,
+                f"cannot call .{method}() on fixed-size stack array '{target_label}' ({rt.fmt()}); initialize as a dynamic Vec with `[]` or `[x] * 0` first",
+                inferred_context={"target": target_label, "method": method, "type": rt.fmt()},
+                causal_chain=[
+                    f"'{target_label}' was inferred as fixed-size stack array {rt.fmt()}",
+                    f".{method}() requires a dynamic Vec/StackVec built from `[]` or `[elem] * 0`",
+                ],
+                strategy=f"Initialize `{target_label}` as a dynamic Vec (`{target_label} = [x] * 0` then `.append(...)`, or `{target_label} = []`), or run `pac check --fix`.",
+                patches=[{"line": node.lineno, "replacement": f"# initialize `{target_label}` with `[x] * 0` then append initial elements (or run `pac check --fix`)"}],
+            )
+        elif isinstance(rt, Span):
+            self.sink.report(
+                "PA_E071", node,
+                f"cannot call .{method}() on borrowed view '{target_label}' ({rt.fmt()})",
+                inferred_context={"target": target_label, "method": method, "type": rt.fmt()},
+                causal_chain=[
+                    f"'{target_label}' is a non-owning span view {rt.fmt()}",
+                    f"borrowed views cannot resize their backing storage via .{method}()",
+                ],
+                strategy="Pass a mutable Vec (`mut(vec)`) to resize, or write into an existing span index.",
+            )
+
     def method_call(self, e: ast.Call) -> Type:
         recv = e.func.value
         attr = e.func.attr
@@ -946,11 +1026,17 @@ class FuncInferer:
             )
             return VOID
         rt = resolve(self.expr(recv))
+        if attr == "append" and isinstance(rt, (FixedList, Span)):
+            self._report_fixed_or_span_resize(e, "append", ast.unparse(recv), rt)
+            return VOID
         if isinstance(rt, (Vec, StackVec, DynList)):
             if attr == "pop":
                 return resolve(rt.elem) if rt.elem is not None else UNKNOWN
             if attr in ("clear", "reserve"):
                 return VOID
+        if attr in ("pop", "clear", "reserve") and isinstance(rt, (FixedList, Span)):
+            self._report_fixed_or_span_resize(e, attr, ast.unparse(recv), rt)
+            return resolve(rt.elem) if attr == "pop" else VOID
         if isinstance(rt, MapT):
             if attr in ("set", "clear", "reserve"):
                 return VOID
@@ -966,7 +1052,15 @@ class FuncInferer:
 
     def on_append(self, name: str, t: Type, node) -> None:
         container = self.env.get(name)
+        rc = resolve(container) if container is not None and not isinstance(container, DynList) else None
+        if isinstance(rc, (FixedList, Span)):
+            self._report_fixed_or_span_resize(node, "append", name, rc)
+            return
         rt = resolve(t)
+        if has_owned_field(rt):
+            self.sink.report("PA_E031", node, f"cannot append owned RAII @struct '{rt.fmt()}' into a Vec",
+                             inferred_context={"appended": rt.fmt()})
+            return
         if is_csr(rt):
             self.sink.report("PA_E031", node, "only 1-level ragged lists Vec[Vec[T]] are supported (cannot nest Vec[Vec[T]] inside Vec)",
                              inferred_context={"appended": rt.fmt()})
@@ -1141,6 +1235,15 @@ class FuncInferer:
             if r.value is None:
                 continue
             rrt = resolve(rt)
+            if has_owned_field(rrt):
+                self.sink.report(
+                    "PA_E070", r,
+                    f"returning owned RAII @struct '{rrt.fmt()}' is not yet supported; initialize in caller and pass via mut()",
+                    inferred_context={"struct": rrt.fmt()},
+                    causal_chain=[f"'{rrt.fmt()}' contains owned RAII fields",
+                                  "create the struct in the caller and mutate it via mut(ctx)"],
+                )
+                continue
             if has_view_field(rrt):
                 for base in sorted(self._struct_borrow_roots(r.value)):
                     if base in local_names:
@@ -1227,7 +1330,12 @@ def collect_module(tree: ast.Module, sink: DiagnosticSink, search_dirs=None, paw
             fields = []
             for st in node.body:
                 if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                    fields.append((st.target.id, parse_annotation(st.annotation, mod.structs)))
+                    ft = parse_annotation(st.annotation, mod.structs)
+                    rft = resolve(ft)
+                    if isinstance(rft, (Vec, FixedList)) and has_owned_field(rft.elem):
+                        sink.report("PA_E031", st, f"field '{node.name}.{st.target.id}' cannot be a list/Vec of owned RAII @struct '{rft.elem.fmt()}'",
+                                    inferred_context={"struct": node.name, "field": st.target.id, "element": rft.elem.fmt()})
+                    fields.append((st.target.id, ft))
             mod.structs[node.name] = StructT(node.name, tuple(fields))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -1385,15 +1493,26 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
         if loc is None:
             return False
         rt = resolve(loc.type)
-        return isinstance(rt, (Vec, StackVec)) or (isinstance(rt, HandleT) and rt.reallocatable)
+        return isinstance(rt, (Vec, StackVec)) or (isinstance(rt, HandleT) and rt.reallocatable) or has_owned_field(rt)
 
     def _unwrap_mut(expr):
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "mut" and expr.args:
             return expr.args[0]
         return expr
 
+    def _attr_root(expr) -> Optional[str]:
+        cur = _unwrap_mut(expr)
+        while isinstance(cur, ast.Attribute):
+            cur = cur.value
+        return cur.id if isinstance(cur, ast.Name) else None
+
     def _span_source(expr, active: dict, fi: FuncInfo) -> Optional[str]:
         expr = _unwrap_mut(expr)
+        if isinstance(expr, ast.Attribute):
+            r = _attr_root(expr)
+            if r is not None:
+                return active[r][0] if r in active else r
+            return None
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
             fname = expr.func.id
             if fname == "span" and expr.args:
@@ -1418,21 +1537,24 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                         return active[a.id][0] if a.id in active else a.id
                     return _span_source(a, active, fi)
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) \
-                and expr.func.attr in ("get", "key_at", "val_at") and isinstance(expr.func.value, ast.Name):
-            base = expr.func.value.id
-            loc = fi.locals.get(base)
-            if loc is not None and isinstance(resolve(loc.type), MapT):
+                and expr.func.attr in ("get", "key_at", "val_at"):
+            bt = resolve(mod.expr_types.get(id(expr.func.value), UNKNOWN))
+            if isinstance(bt, MapT):
                 rt = resolve(mod.expr_types.get(id(expr), UNKNOWN))
                 if rt in (STR_VIEW, BYTES_VIEW):
-                    return active[base][0] if base in active else base
-        if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice) and isinstance(expr.value, ast.Name):
-            base = expr.value.id
-            return active[base][0] if base in active else base
-        if isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Tuple) and isinstance(expr.value, ast.Name):
-            base = expr.value.id
-            loc = fi.locals.get(base)
-            if loc is not None and (is_csr(loc.type) or (isinstance(resolve(loc.type), MapT) and isinstance(resolve(loc.type).val, StrOwned))):
-                return base
+                    base = _attr_root(expr.func.value)
+                    if base is not None:
+                        return active[base][0] if base in active else base
+        if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
+            base = _attr_root(expr.value)
+            if base is not None:
+                return active[base][0] if base in active else base
+        if isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Tuple):
+            bt = resolve(mod.expr_types.get(id(expr.value), UNKNOWN))
+            if is_csr(bt) or (isinstance(bt, MapT) and isinstance(bt.val, StrOwned)):
+                base = _attr_root(expr.value)
+                if base is not None:
+                    return base
         if isinstance(expr, ast.Name) and expr.id in active:
             return active[expr.id][0]
         return None
@@ -1487,12 +1609,14 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                             skip_mut_ids.add(id(a))
             for x in ast.walk(expr):
                 if isinstance(x, ast.Call):
-                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete") \
-                            and isinstance(x.func.value, ast.Name):
-                        invalidate_owner(x.func.value.id, x.lineno, active, invalid)
-                    elif isinstance(x.func, ast.Name) and x.func.id == "mut" and id(x) not in skip_mut_ids and x.args \
-                            and isinstance(x.args[0], ast.Name):
-                        invalidate_owner(x.args[0].id, x.lineno, active, invalid)
+                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete"):
+                        r = _attr_root(x.func.value)
+                        if r is not None:
+                            invalidate_owner(r, x.lineno, active, invalid)
+                    elif isinstance(x.func, ast.Name) and x.func.id == "mut" and id(x) not in skip_mut_ids and x.args:
+                        r = _attr_root(x.args[0])
+                        if r is not None:
+                            invalidate_owner(r, x.lineno, active, invalid)
 
         def flow(stmts, active: dict, invalid: dict):
             active = dict(active)
@@ -1560,7 +1684,32 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
 
 
 def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
-    """PA_E072: a fresh owned String / Bytes / HandleT must be assigned, returned, or fused into a concat."""
+    """PA_E072: a fresh owned String / Bytes / HandleT / owned @struct must be assigned, returned, or constructed into a bound owned @struct."""
+    def _is_bound_owned_node(node, parents) -> bool:
+        par = parents.get(id(node))
+        if isinstance(par, ast.Return):
+            return True
+        if isinstance(par, ast.Assign) and par.value is node and all(isinstance(t, (ast.Name, ast.Attribute)) for t in par.targets):
+            return True
+        kw_name = None
+        if isinstance(par, ast.keyword) and par.value is node:
+            kw_name = par.arg
+            par = parents.get(id(par))
+        if isinstance(par, ast.Call) and isinstance(par.func, ast.Name) and par.func.id in mod.structs:
+            st = mod.structs[par.func.id]
+            ft = None
+            if kw_name is not None:
+                ft = st.field_type(kw_name)
+            else:
+                for idx, a in enumerate(par.args):
+                    if a is node and idx < len(st.fields):
+                        ft = st.fields[idx][1]
+                        break
+            rft = resolve(ft) if ft is not None else UNKNOWN
+            if isinstance(rft, (Vec, HandleT)) or has_owned_field(rft):
+                return _is_bound_owned_node(par, parents)
+        return False
+
     for fi in mod.funcs.values():
         parents = {}
         for n in ast.walk(fi.node):
@@ -1572,13 +1721,12 @@ def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "mut":
                 continue
             nt = resolve(mod.expr_types.get(id(n), UNKNOWN))
-            if not isinstance(nt, (StrOwned, BytesOwned, HandleT)):
+            if not (isinstance(nt, (StrOwned, BytesOwned, HandleT)) or has_owned_field(nt)):
                 continue
             par = parents.get(id(n))
             fused = isinstance(par, ast.BinOp) and isinstance(par.op, ast.Add) and isinstance(n, ast.BinOp) \
                 and isinstance(resolve(mod.expr_types.get(id(par), UNKNOWN)), StrOwned)
-            ok = fused or isinstance(par, ast.Return) or (isinstance(par, ast.Assign) and par.value is n
-                                                           and all(isinstance(t, ast.Name) for t in par.targets))
+            ok = fused or _is_bound_owned_node(n, parents)
             if ok:
                 continue
             tlabel = nt.fmt()
@@ -1602,7 +1750,7 @@ def build_hints(fi: FuncInfo) -> None:
             text = f": {display(t)} ({t.size}B flat)"
         elif isinstance(t, StackVec):
             text = f": {display(t)} (Zero-Heap)"
-        elif isinstance(t, (Vec, HandleT)):
+        elif isinstance(t, (Vec, HandleT)) or has_owned_field(t):
             text = f": {display(t)} ({'RAII' if not loc.escapes else 'ownership -> caller'})"
         else:
             text = f": {display(t)}"
