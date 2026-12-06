@@ -108,7 +108,7 @@ pac run --mode prod hello.pa   # prod モード（AOT LLVM -O2 最適化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（17 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`json`/`csv`/`io`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
+- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（19 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
 - **AI コーディングスキル導入と構造化自己修復チェック**：
   ```bash
   pac skill --install claude     # cursor, codex, copilot, antigravity にも対応
@@ -133,7 +133,7 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/)、同梱軽量 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 障害/出力コア、pthread/Win32 プール、組込み CPython .paw ブリッジ
 │   ├── runtime_interop.h                  # 双方向ゼロコピー Buffer Protocol・__array_interface__ v3・DLPack（PaBuffer/PaCSR）
-│   ├── runtime_stdlib.c, stdlib/libpa/    # 同梱 Python 不要ネイティブ標準ライブラリ（17 .pa モジュール + runtime/std_*.c）
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 同梱 Python 不要ネイティブ標準ライブラリ（19 .pa モジュール + runtime/std_*.c）
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # 自動リロード対応 LSP サーバー（インレイヒント、ホバーメモリ監査カード）
 │   ├── pa/                                # Python Fast Lane（`from pa_lang import pa` + 0700 隔離キャッシュ）

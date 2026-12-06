@@ -150,17 +150,17 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
 | `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
 | `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`, supports nested structs & fixed-list fields. |
-| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
+| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
 
 ### Bundled `libpa` native standard library
 
 Standalone `.pa` programs can import the bundled zero-Python standard library (`from libpa.<mod> import ...`, inspectable via `pac sig libpa.<mod>`) with zero `-I` flags and zero `libpython` linkage:
 
-- **Containers & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex), `libpa.string`, `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator).
-- **Zero-copy parsing & capability I/O:** `libpa.json` (RFC 8259 tape), `libpa.csv` (RFC 4180), `libpa.io` (sandboxed file I/O + scoped `FsDir`), `libpa.env`, `libpa.cli`.
-- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns).
-- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
+- **Containers, codecs & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex/Base64/Base64URL/URL codecs), `libpa.string` (zero-copy split/trim + RAII `StrBuf`), `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator), `libpa.compress` (gzip/zlib via runtime `libz` with zip-bomb `max_bytes` guard).
+- **Zero-copy parsing, serialization & capability I/O:** `libpa.json` (RFC 8259 tape + `JsonWriter`), `libpa.csv` (RFC 4180 + `CsvWriter`), `libpa.io` (sandboxed whole & streaming `File`, sorted `DirList`, atomic `fs_rename`, scoped `FsDir`), `libpa.path` (`path_join`/`basename`/`dirname`/`ext`/`glob_match`), `libpa.env`, `libpa.cli`.
+- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns + pure-UTC ISO-8601 / RFC 3339 & `DateTime`).
+- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification, `url_encode`/`url_decode` & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
 
 ### Bidirectional fixed-point inference
 
@@ -202,12 +202,12 @@ def main() -> int:
 | Storage Tier | Condition | Compiled Representation |
 | :--- | :--- | :--- |
 | Tier 1 · Stack | Scalars, structs, constant lists (<= 64 KB), or non-escaping dynamic lists with a known constant append bound | `[N x T]` or stack-backed `StackVec`: zero `malloc`, O(1) stack pointer release. |
-| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, or `libpa` RAII handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | `Vec[T]` / `HandleT` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
+| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, or `libpa` RAII handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`) | `Vec[T]` / `HandleT` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
 | Tier 3 · Hard Error | Heterogeneous list (`PA_E030`), uninferable `[]` (`PA_E011`), escaping/invalidated `span` or borrowed view (`PA_E040`/`PA_E041`), bare handle/ptr alias (`PA_E070`), unbound owned temp (`PA_E072`), raw `alloc`/`free` (`PA_E006` unless `--allow-unsafe`; leak/UAF `PA_E004`) | Compilation stops with a structured JSON repair ticket. |
 
 ### Strings, bytes & RAII handles
 
-Strings (`str_view`/`String`) and byte streams (`bytes_view`/`Bytes`) are contiguous UTF-8 / raw-byte slices (`s[i]` is `u8`, zero-copy `s[a:b]` and `b[a:b]`). Concatenation (`a + b`, `s += x`) and `libpa` constructors allocate RAII-owned heap resources; unbound owned temporaries are rejected (`PA_E072`), bare handle copies are forbidden (`PA_E070`), and views borrowed from local `Arena`/`Map`/`JsonDoc`/`CsvDoc`/`HttpResponse` owners are tracked statically across wrapper functions (`PA_E040`/`PA_E041`). For secrets and keys in mutable byte buffers, use built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte comparison).
+Strings (`str_view`/`String`) and byte streams (`bytes_view`/`Bytes`) are contiguous UTF-8 / raw-byte slices (`s[i]` is `u8`, zero-copy `s[a:b]` and `b[a:b]`). Concatenation (`a + b`, `s += x`) and `libpa` constructors allocate RAII-owned heap resources; unbound owned temporaries are rejected (`PA_E072`), bare handle copies are forbidden (`PA_E070`), and views borrowed from local `Arena`/`Map`/`StrBuf`/`JsonDoc`/`JsonWriter`/`CsvDoc`/`CsvWriter`/`DirList`/`HttpResponse` owners are tracked statically across wrapper functions (`PA_E040`/`PA_E041`). For secrets and keys in mutable byte buffers, use built-in `zeroize(mut(buf))` (non-elidable wipe) and `ct_eq(a, b)` (constant-time byte comparison).
 
 ## 06 · Runtime semantics, modes & parallelism
 

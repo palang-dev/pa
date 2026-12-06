@@ -108,7 +108,7 @@ pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (17 modules: `bytes`, `string`, `vec`, `map`, `arena`, `json`, `csv`, `io`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
+- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (19 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
 - **Enable AI coding skills & structured self-healing**:
   ```bash
   pac skill --install claude     # also: cursor, codex, copilot, antigravity
@@ -133,7 +133,7 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/), bundled host LLVM / llvmlite, @export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core, pthread/Win32 pool & embedded CPython .paw bridge
 │   ├── runtime_interop.h                  # Bidirectional zero-copy Buffer Protocol, __array_interface__ v3 & DLPack (PaBuffer/PaCSR)
-│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (17 .pa modules + runtime/std_*.c)
+│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (19 .pa modules + runtime/std_*.c)
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + 0700 cache)

@@ -108,7 +108,7 @@ pac run --mode prod hello.pa   # prod 模式（AOT LLVM -O2 优化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（17 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`json`/`csv`/`io`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
+- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（19 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
 - **安装内置 AI Skills 并运行结构化自愈检查**：
   ```bash
   pac skill --install claude     # 也支持：cursor, codex, copilot, antigravity
@@ -133,7 +133,7 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # 纯 Python LLVM IR (_ir/)、内置裁剪 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 故障/打印核心、pthread/Win32 线程池与内嵌 CPython .paw 桥接
 │   ├── runtime_interop.h                  # 双向零拷贝 Buffer Protocol、__array_interface__ v3 与 DLPack（PaBuffer/PaCSR）
-│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（17 个 .pa 模块 + runtime/std_*.c）
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（19 个 .pa 模块 + runtime/std_*.c）
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # 自动重载 LSP 服务（内联类型提示、悬停内存审计卡片）
 │   ├── pa/                                # Python 原地快车道（`from pa_lang import pa` + 0700 私有缓存）

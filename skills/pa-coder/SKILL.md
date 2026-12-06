@@ -15,7 +15,7 @@ description: Write new Pa (.pa) projects from scratch with Host-First architectu
 
 ## Architecture Essentials
 - **Host-First & `.paw` boundary**: Hot loops live in `.pa`. Python libs (`numpy`, `requests`, `PIL`, `cryptography`) live in stateless `<tool>.paw` with typed `In -> Out` headers (never resolve output paths via `os.path.dirname(__file__)` inside embedded `.paw`; pass paths from `.pa`). Never call `.paw` inside loops (`PA_E002` -> `../rules/PA_E002_paw_batching.md`).
-- **Zero-Python native stdlib (`libpa.*`)**: For standalone native apps without Python, import the 17 bundled modules directly (`libpa.bytes`, `string`, `vec`, `map`, `arena`, `json`, `csv`, `io`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net`) and inspect signatures with `pac sig libpa.<mod>`.
+- **Zero-Python native stdlib (`libpa.*`)**: For standalone native apps without Python, import the 19 bundled modules directly (`libpa.bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net`) and inspect signatures with `pac sig libpa.<mod>`.
 - **Contiguous layouts**: Prefer `[0.0] * N` (stack if <= 64 KB), `[0.0] * n` (RAII `Vec`), `[0] * 0` + `.append()`, 1-level ragged `Vec[Vec[T]]` (CSR), and `@struct` records.
 - **Data-parallel loops (`@parallel`)**: Stack `@parallel` with `@export` only for compute-heavy, independent per-index loops writing disjoint `out[i]` (`PA_E042` -> `../rules/PA_E042_parallel_race.md`).
 - **Security**: Never roll custom crypto; wipe sensitive buffers with `zeroize(mut(buf))` and compare secrets with `ct_eq(a, b)`. Keep `.paw` free of `eval`/`exec`/`pickle`/`shell=True` (`PA_E091`).
