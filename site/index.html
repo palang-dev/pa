@@ -1075,6 +1075,115 @@
           </div>
         </div>
 
+        <!-- Compact Sub-Table: .pa -> .paw NumPy Zero-Copy & SQLite Batch Pipeline -->
+        <div id="paw-interop-bench" class="mt-10">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+                .pa &rarr; .paw Ecosystem Interop &amp; End-to-End Pipeline
+              </p>
+              <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
+                Native Compute in .pa. Zero-Copy NumPy &amp; Batched SQLite in .paw.
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                Read-only <code class="font-mono text-ink-primary">PaBuffer</code> (<code class="font-mono text-ink-primary">DLPack</code> / <code class="font-mono text-ink-primary">PyBUF_READ</code>) hands native buffers to NumPy with <span class="font-mono text-ink-primary">0 B</span> copy, while single-crossing <code class="font-mono text-ink-primary">.paw</code> batching keeps hot loops out of Python.
+              </p>
+            </div>
+            <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
+              .pa &rarr; .paw --mode prod · 3&times; median
+            </span>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+                    <th class="px-5 py-3 font-medium">Pipeline Workload / Implementation</th>
+                    <th class="px-4 py-3 font-medium text-right">Total Time</th>
+                    <th class="px-4 py-3 font-medium text-right">vs Pa</th>
+                    <th class="px-4 py-3 font-medium text-right">Stage Detail</th>
+                    <th class="px-4 py-3 font-medium text-right">Peak RSS</th>
+                    <th class="px-5 py-3 font-medium text-right">Boundary Copy</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/[0.08] font-mono tabular-nums">
+                  <tr class="bg-canvas/50">
+                    <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
+                      Workload A: 10M-Float .pa &rarr; NumPy Percentile (p95) &middot; 80,000,000 B (76.29 MiB) native buffer
+                    </td>
+                  </tr>
+                  <tr class="bg-accent/[0.02]">
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pa Zero-Copy (<code class="font-mono text-xs text-accent">PaBuffer</code> &rarr; <code class="font-mono text-xs text-ink-primary">np.from_dlpack</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Read-only DLPack / PyBUF_READ view (ptr verified identical)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">175.25 ms</td>
+                    <td class="px-4 py-3 text-right text-accent font-semibold">1.0&times;</td>
+                    <td class="px-4 py-3 text-right text-[#5EEAD4]">84.52 ms p95</td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">186.78 MB</td>
+                    <td class="px-5 py-3 text-right text-[#5EEAD4] font-semibold">0 B</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Buffer Deep-Copy Baseline (<code class="font-mono text-xs">memcpy 76.29 MB</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">np.from_dlpack(xs, copy=True) full boundary copy (+76.18 MB RSS)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">226.08 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">1.3&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">133.21 ms copy+p95</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">262.96 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">76.29 MB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Sequence Boxing Baseline (<code class="font-mono text-xs">PyList</code> &rarr; <code class="font-mono text-xs">np.asarray</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">C -O2 PyFloat_FromDouble boxing + np.asarray (3.5&times; peak RAM)</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">1,100.58 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">6.3&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-muted">1,008.58 ms box+p95</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">645.59 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">76.29 MB + PyList</td>
+                  </tr>
+                  <tr class="bg-canvas/50">
+                    <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
+                      Workload B: 1M-Record End-to-End Pipeline &middot; .pa Filter &rarr; NumPy Quantiles &rarr; SQLite Batch (114,492 rows)
+                    </td>
+                  </tr>
+                  <tr class="bg-accent/[0.02]">
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pa (<code class="font-mono text-xs text-accent">.pa</code> + <code class="font-mono text-xs text-ink-primary">.paw</code> NumPy / SQLite)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">Single-crossing batch: 19.62 ms filter + 2.56 ms NumPy + 97.45 ms SQLite</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">119.53 ms</td>
+                    <td class="px-4 py-3 text-right text-accent font-semibold">1.0&times;</td>
+                    <td class="px-4 py-3 text-right text-[#5EEAD4]">19.62 ms filter</td>
+                    <td class="px-4 py-3 text-right text-ink-primary font-semibold">39.73 MB</td>
+                    <td class="px-5 py-3 text-right text-[#5EEAD4] font-semibold">0 B</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3 font-sans">
+                      <div class="font-medium text-ink-primary">Pure Python 3.12 (<code class="font-mono text-xs">list</code> + NumPy + SQLite)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">402.26 ms filter (20.5&times;) + 7.90 ms NumPy (3.1&times;) + 85.10 ms SQLite</div>
+                    </td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">495.03 ms</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">4.1&times; slower</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">402.26 ms filter</td>
+                    <td class="px-4 py-3 text-right text-ink-secondary">51.13 MB</td>
+                    <td class="px-5 py-3 text-right text-ink-secondary">list &rarr; array</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+              <span>Reproduce: <code class="text-ink-secondary">python benchmarks/paw_interop_bench.py --mode prod --runs 3</code> &middot; Isolated <code class="text-ink-secondary">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9.</span>
+              <span>Boundary spec: <a href="architecture-paw.html#paw-dataflow" class="text-ink-secondary underline hover:text-ink-primary">At-a-glance .paw data flow &rarr;</a></span>
+            </div>
+          </div>
+        </div>
+
         <!-- Compact Sub-Table: Toolchain & Deployment Footprint -->
         <div id="toolchain-footprint" class="mt-10">
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">

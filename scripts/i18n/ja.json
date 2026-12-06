@@ -440,6 +440,66 @@
         "<span>設計詳細：<a href=\"../architecture.html#memory-flow\" class=\"text-ink-secondary underline hover:text-ink-primary\">3段階メモリフロー (EN) &rarr;</a></span>"
       ],
       [
+        ".pa &rarr; .paw Ecosystem Interop &amp; End-to-End Pipeline",
+        ".pa &rarr; .paw エコシステム連携 &amp; E2E パイプライン"
+      ],
+      [
+        "Native Compute in .pa. Zero-Copy NumPy &amp; Batched SQLite in .paw.",
+        ".pa でネイティブ計算。<wbr>.paw でゼロコピー NumPy &amp; 一括 SQLite。"
+      ],
+      [
+        "                Read-only <code class=\"font-mono text-ink-primary\">PaBuffer</code> (<code class=\"font-mono text-ink-primary\">DLPack</code> / <code class=\"font-mono text-ink-primary\">PyBUF_READ</code>) hands native buffers to NumPy with <span class=\"font-mono text-ink-primary\">0 B</span> copy, while single-crossing <code class=\"font-mono text-ink-primary\">.paw</code> batching keeps hot loops out of Python.",
+        "                読み取り専用 <code class=\"font-mono text-ink-primary\">PaBuffer</code>（<code class=\"font-mono text-ink-primary\">DLPack</code> / <code class=\"font-mono text-ink-primary\">PyBUF_READ</code>）によりネイティブバッファを <span class=\"font-mono text-ink-primary\">0 B</span> コピーで NumPy へ渡し、1回の境界越えによる <code class=\"font-mono text-ink-primary\">.paw</code> バッチ処理でホットループを Python の外に隔離。"
+      ],
+      [
+        ".pa &rarr; .paw --mode prod · 3&times; median",
+        ".pa &rarr; .paw --mode prod · 3回中央値"
+      ],
+      [
+        ">Pipeline Workload / Implementation<",
+        ">パイプライン負荷 / 実装<"
+      ],
+      [
+        ">Stage Detail<",
+        ">内訳<"
+      ],
+      [
+        "Workload A: 10M-Float .pa &rarr; NumPy Percentile (p95) &middot; 80,000,000 B (76.29 MiB) native buffer",
+        "負荷 A：1,000万 float .pa &rarr; NumPy パーセンタイル（p95）&middot; 80,000,000 B（76.29 MiB）ネイティブバッファ"
+      ],
+      [
+        "Workload B: 1M-Record End-to-End Pipeline &middot; .pa Filter &rarr; NumPy Quantiles &rarr; SQLite Batch (114,492 rows)",
+        "負荷 B：100万件 E2E パイプライン &middot; .pa フィルタ &rarr; NumPy 分位点 &rarr; SQLite 一括投入（114,492 行）"
+      ],
+      [
+        "1.3&times; slower",
+        "1.3&times; 低速"
+      ],
+      [
+        "6.3&times; slower",
+        "6.3&times; 低速"
+      ],
+      [
+        "4.1&times; slower",
+        "4.1&times; 低速"
+      ],
+      [
+        "19.62 ms filter",
+        "フィルタ 19.62 ms"
+      ],
+      [
+        "402.26 ms filter",
+        "フィルタ 402.26 ms"
+      ],
+      [
+        "<span>Reproduce: <code class=\"text-ink-secondary\">python benchmarks/paw_interop_bench.py --mode prod --runs 3</code> &middot; Isolated <code class=\"text-ink-secondary\">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9.</span>",
+        "<span>再現：<code class=\"text-ink-secondary\">python benchmarks/paw_interop_bench.py --mode prod --runs 3</code> &middot; 独立プロセス <code class=\"text-ink-secondary\">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9。</span>"
+      ],
+      [
+        "<span>Boundary spec: <a href=\"../architecture-paw.html#paw-dataflow\" class=\"text-ink-secondary underline hover:text-ink-primary\">At-a-glance .paw data flow &rarr;</a></span>",
+        "<span>境界仕様：<a href=\"../architecture-paw.html#paw-dataflow\" class=\"text-ink-secondary underline hover:text-ink-primary\">.paw データフロー一覧 (EN) &rarr;</a></span>"
+      ],
+      [
         "Toolchain &amp; Deployment Footprint",
         "ツールチェイン規模 &amp; デプロイ負荷"
       ],
