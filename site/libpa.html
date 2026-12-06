@@ -917,15 +917,15 @@
         description:
           'Zero-dependency flat-array HNSW vector index with heuristic pruning, soft delete, zero-copy batch search, and SHA-256 verified binary persistence.',
         metrics: [
-          { label: 'Batch Search', value: '719.2×', accent: false },
-          { label: 'Pure Pa Binary', value: '804.1×', accent: true },
+          { label: 'Batch Search', value: '1,178×', accent: false },
+          { label: 'Pure Pa Binary', value: '1,240×', accent: true },
           { label: 'Pure Pa RSS', value: '5.9 MB', accent: false },
         ],
         snippet:
           '<span class="tok-kw">import</span> <span class="tok-id">hnsw_pa</span> <span class="tok-kw">as</span> <span class="tok-id">hp</span>\n' +
           '<span class="tok-id">idx</span> <span class="tok-op">=</span> <span class="tok-id">hp</span><span class="tok-op">.</span><span class="tok-id">HNSWIndex</span><span class="tok-op">(</span><span class="tok-id">dim</span><span class="tok-op">=</span><span class="tok-id">384</span><span class="tok-op">,</span> <span class="tok-id">metric</span><span class="tok-op">=</span><span class="tok-id">"cosine"</span><span class="tok-op">)</span>\n' +
           '<span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">add_batch</span><span class="tok-op">(</span><span class="tok-id">embeddings</span><span class="tok-op">)</span>\n' +
-          '<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">search</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">k</span><span class="tok-op">=</span><span class="tok-id">10</span><span class="tok-op">)</span>  <span class="tok-cm"># 100% Recall@10, 60 KB wheel</span>',
+          '<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">search</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">k</span><span class="tok-op">=</span><span class="tok-id">10</span><span class="tok-op">)</span>  <span class="tok-cm"># SIMD 66 µs/query (384-D), 62 KB wheel</span>',
         pypiUrl: 'https://pypi.org/project/hnsw-pa/',
         sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/hnsw-pa',
       },
