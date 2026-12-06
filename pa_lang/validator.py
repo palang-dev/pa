@@ -9,6 +9,7 @@ from .diagnostics import Diagnostic, DiagnosticSink
 from .infer import _decorators, analyze
 from .modules import is_pa_import_node, link_modules
 from .paw import find_paw, parse_paw
+from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import ALLOWED_IMPORT_ROOTS, FORBIDDEN_CALLS, INTRINSICS, LIST_MUTATORS
 
 WARN_FUNC_LINES = 50
@@ -205,6 +206,16 @@ class Validator:
                                  inferred_context={"callee": "zeroize"},
                                  patches=[{"line": n.lineno, "original": ast.unparse(n.args[0]),
                                            "replacement": f"mut({ast.unparse(n.args[0])})"}])
+            if name in STDLIB_PRIMITIVES:
+                for midx in STDLIB_PRIMITIVES[name].mut_args:
+                    if midx < len(n.args) and not self.is_mut_call(n.args[midx]):
+                        self.sink.report(
+                            "PA_E050", n,
+                            f"'{name}' mutates argument {midx} in place; wrap it in mut(...)",
+                            inferred_context={"callee": name, "arg_index": midx},
+                            patches=[{"line": n.lineno, "original": ast.unparse(n.args[midx]),
+                                      "replacement": f"mut({ast.unparse(n.args[midx])})"}],
+                        )
             if name in ("dict", "set", "tuple"):
                 self.sink.report("PA_E031", n, f"{name}() is not an allowed Pa data type",
                                  inferred_context={"construct": name})
@@ -552,6 +563,13 @@ class Validator:
                             r = self.root_name(a0)
                             if r in outer_names:
                                 self.sink.report("PA_E042", n, f"cannot {fname}() outer container '{r}' inside a parallel loop")
+                        elif fname in STDLIB_PRIMITIVES and STDLIB_PRIMITIVES[fname].mut_args:
+                            for midx in STDLIB_PRIMITIVES[fname].mut_args:
+                                if midx < len(n.args):
+                                    am = n.args[midx].args[0] if self.is_mut_call(n.args[midx]) and n.args[midx].args else n.args[midx]
+                                    r = self.root_name(am)
+                                    if r in outer_names:
+                                        self.sink.report("PA_E042", n, f"cannot mutate outer '{r}' via '{fname}()' inside a parallel loop")
                     elif isinstance(n.func, ast.Attribute) and n.func.attr in LIST_MUTATORS:
                         r = self.root_name(n.func.value)
                         if r in outer_names:
@@ -755,6 +773,15 @@ class Validator:
                 r = Validator.root_name(arg0)
                 if r in params:
                     out.add(r)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in STDLIB_PRIMITIVES:
+                for midx in STDLIB_PRIMITIVES[n.func.id].mut_args:
+                    if midx < len(n.args):
+                        argm = n.args[midx]
+                        if Validator.is_mut_call(argm) and argm.args:
+                            argm = argm.args[0]
+                        r = Validator.root_name(argm)
+                        if r in params:
+                            out.add(r)
         return out
 
 

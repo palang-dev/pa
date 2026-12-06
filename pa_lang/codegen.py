@@ -13,8 +13,12 @@ from . import _ir as ir
 
 from .infer import FuncInferer, ModuleInfo, _decorators, const_value, analyze
 from .paw import ELEM_CODES, PawFunc
-from .types import (BOOL, F32, F64, I32, I64, MATH_BINARY, MATH_UNARY, STR_VIEW, U8, U32, U64, UNKNOWN, VOID, FixedList, Ptr, Span, StackVec,
-                    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_csr, Scalar)
+from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
+from .types import (
+    BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
+    STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
+    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, Scalar,
+)
 
 UNSIGNED = (U8, U32, U64)
 INT_SCALARS = (I32, I64, U8, U32, U64)
@@ -25,7 +29,7 @@ F32T, F64T, VOIDT = ir.FloatType(), ir.DoubleType(), ir.VoidType()
 VEC = ir.LiteralStructType([PTR, I64T, I64T])
 CSR = ir.LiteralStructType([VEC, VEC])
 VIEW = ir.LiteralStructType([PTR, I64T])
-RAII_NODE = ir.LiteralStructType([PTR, PTR])
+RAII_NODE = ir.LiteralStructType([PTR, PTR, PTR])
 PAARG = ir.LiteralStructType([I32T, I32T, I64T, F64T, PTR, I64T])
 PARET = ir.LiteralStructType([I64T, F64T, PTR, I64T])
 TAG_INT, TAG_FLOAT, TAG_BOOL, TAG_STR, TAG_BUF, TAG_VOID = range(6)
@@ -57,7 +61,7 @@ def is_agg(t: Type) -> bool:
 
 def is_view(t: Type) -> bool:
     r = resolve(t)
-    return isinstance(r, Span) or r == STR_VIEW
+    return isinstance(r, Span) or r in (STR_VIEW, BYTES_VIEW)
 
 
 def is_int(t: Type) -> bool:
@@ -76,8 +80,14 @@ class ModuleGen:
         self.m = ir.Module(name=filename)
         self.struct_cache: dict = {}
         self.strings: dict = {}
+        self.bstrs: dict = {}
         self.fns: dict = {}
+        self.dtors: dict = {}
+        self.prims: dict = {}
+        self.map_fns: dict = {}
         self.paw_used: set = set()
+        self.stdlib_used: bool = False
+        self.net_used: bool = False
         self.par_counter = 0
         d = lambda name, ret, args, va=False: ir.Function(self.m, ir.FunctionType(ret, args, var_arg=va), name)
         self.malloc = d("malloc", PTR, [I64T])
@@ -87,7 +97,9 @@ class ModuleGen:
         self.realloc_checked = d("pa_realloc_checked", PTR, [PTR, I64T, I64T, I64T, PTR])
         self.raii_mark = d("pa_raii_mark", PTR, [])
         self.raii_push = d("pa_raii_push", VOIDT, [PTR, PTR])
+        self.raii_push_dtor = d("pa_raii_push_dtor", VOIDT, [PTR, PTR, PTR])
         self.raii_restore = d("pa_raii_restore", VOIDT, [PTR])
+        self.cli_init = d("pa_cli_init", VOIDT, [I32T, PTR])
         self.pa_zeroize = d("pa_zeroize", VOIDT, [PTR, I64T])
         self.pa_ct_eq = d("pa_ct_eq", I32T, [PTR, I64T, PTR, I64T])
         self.parallel_for = d("pa_parallel_for", VOIDT, [I64T, I64T, PTR, PTR])
@@ -104,9 +116,11 @@ class ModuleGen:
         self.p_nl = d("pa_print_nl", VOIDT, [])
         self.memcpy = d("llvm.memcpy.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
         self.memmove = d("llvm.memmove.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
+        self.llvm_fabs = d("llvm.fabs.f64", F64T, [F64T])
         self.call_paw = d("pa_call_paw", VOIDT, [PTR, PTR, PTR, I32T, I32T, I32T, I32T, PTR])
-        self.math_fns = {n: d(n, F64T, [F64T]) for n in MATH_UNARY}
-        self.math_fns.update({n: d(n, F64T, [F64T, F64T]) for n in MATH_BINARY})
+        self.math_fns = {n: d(LLVM_MATH_INTRINSICS.get(n, n), F64T, [F64T]) for n in MATH_UNARY}
+        self.math_fns.update({n: d(LLVM_MATH_INTRINSICS.get(n, n), F64T, [F64T, F64T]) for n in MATH_BINARY})
+        self.math_fns.update({n: d(LLVM_MATH_INTRINSICS.get(n, n), F64T, [F64T, F64T, F64T]) for n in MATH_TERNARY})
 
     # ---- type lowering ----------------------------------------------
     def lt(self, t: Type, node=None) -> ir.Type:
@@ -121,8 +135,8 @@ class ModuleGen:
         if is_csr(t): return CSR
         if isinstance(t, (Vec, StackVec)): return VEC
         if isinstance(t, FixedList): return ir.ArrayType(self.lt(t.elem, node), t.n)
-        if isinstance(t, (Ptr,)): return PTR
-        if isinstance(t, Span) or t == STR_VIEW: return VIEW
+        if isinstance(t, (Ptr, HandleT)): return PTR
+        if isinstance(t, Span) or t in (STR_VIEW, BYTES_VIEW): return VIEW
         if isinstance(t, StructT):
             if t.name not in self.struct_cache:
                 self.struct_cache[t.name] = ir.LiteralStructType([self.lt(ft, node) for _, ft in t.fields])
@@ -141,6 +155,57 @@ class ModuleGen:
             g.type = PTR
             self.strings[s] = g
         return self.strings[s]
+
+    def cbytes(self, raw: bytes) -> ir.Value:
+        if raw not in self.bstrs:
+            data = bytearray(raw + b"\0")
+            g = ir.GlobalVariable(self.m, ir.ArrayType(I8, len(data)), f".bytes.{len(self.bstrs)}")
+            g.global_constant, g.linkage = True, "private"
+            g.initializer = ir.Constant(ir.ArrayType(I8, len(data)), data)
+            g.type = PTR
+            self.bstrs[raw] = g
+        return self.bstrs[raw]
+
+    def get_dtor(self, dtor_name: str) -> ir.Function:
+        self.stdlib_used = True
+        if dtor_name not in self.dtors:
+            self.dtors[dtor_name] = ir.Function(self.m, ir.FunctionType(VOIDT, [PTR]), dtor_name)
+        return self.dtors[dtor_name]
+
+    def get_map_fn(self, c_name: str, ret_ty: ir.Type, arg_tys: list[ir.Type]) -> ir.Function:
+        self.stdlib_used = True
+        if c_name not in self.map_fns:
+            self.map_fns[c_name] = ir.Function(self.m, ir.FunctionType(ret_ty, arg_tys), c_name)
+        return self.map_fns[c_name]
+
+    def get_prim(self, spec: PrimSpec) -> ir.Function:
+        self.stdlib_used = True
+        if spec.needs_net:
+            self.net_used = True
+        if spec.c_name in self.prims:
+            return self.prims[spec.c_name]
+        c_args: list[ir.Type] = []
+        if is_agg(spec.ret) or is_view(spec.ret):
+            c_args.append(PTR)
+            c_ret = VOIDT
+        elif spec.ret == BOOL:
+            c_ret = I32T
+        elif spec.ret == VOID:
+            c_ret = VOIDT
+        else:
+            c_ret = self.lt(spec.ret)
+        for kind, pt in spec.params:
+            if kind in ("view", "mut_view"):
+                c_args.extend([PTR, I64T])
+            elif kind == "mut_vec":
+                c_args.append(PTR)
+            elif pt == BOOL:
+                c_args.append(I32T)
+            else:
+                c_args.append(self.lt(pt))
+        fn = ir.Function(self.m, ir.FunctionType(c_ret, c_args), spec.c_name)
+        self.prims[spec.c_name] = fn
+        return fn
 
     def symbol(self, name: str, exported: bool) -> str:
         if name == "main":
@@ -187,19 +252,20 @@ class ModuleGen:
 
     def emit_abi_thunk(self, name: str, fi) -> None:
         """Pointer-safe C-ABI thunk for @export functions (avoids >8B struct-by-value ABI differences)."""
-        ret_view = is_view(fi.ret)
+        ret_t = resolve(fi.ret)
+        ret_by_out = is_view(ret_t) or isinstance(ret_t, Vec)
         pts = list(fi.params.values())
-        abi_params = ([PTR] if ret_view else []) + [PTR if is_view(t) else self.param_lt(t, fi.node) for t in pts]
-        abi_ret = VOIDT if ret_view else self.lt_ret(fi)
+        abi_params = ([PTR] if ret_by_out else []) + [PTR if is_view(t) else self.param_lt(t, fi.node) for t in pts]
+        abi_ret = VOIDT if ret_by_out else self.lt_ret(fi)
         fn = ir.Function(self.m, ir.FunctionType(abi_ret, abi_params), f"pa_abi_{name}")
         if abi_ret == I1:
             fn.return_value.add_attribute("zeroext")
         b = PBuilder(fn.append_basic_block("entry"))
         args = list(fn.args)
-        out_ptr = args.pop(0) if ret_view else None
+        out_ptr = args.pop(0) if ret_by_out else None
         fwd = [b.load(a, typ=VIEW) if is_view(t) else a for a, t in zip(args, pts)]
         res = b.call(self.fns[name], fwd)
-        if ret_view:
+        if ret_by_out:
             b.store(res, out_ptr)
             b.ret_void()
         elif abi_ret == VOIDT:
@@ -214,6 +280,7 @@ class ModuleGen:
         fi = self.info.funcs["main"]
         f = ir.Function(self.m, ir.FunctionType(I32T, [I32T, PTR]), "main")
         b = PBuilder(f.append_basic_block("entry"))
+        b.call(self.cli_init, [f.args[0], f.args[1]])
         r = b.call(self.fns["main"], [])
         if fi.ret in (VOID, UNKNOWN):
             b.ret(ci(0))
@@ -351,18 +418,25 @@ class FnGen:
         for name, loc in fi.locals.items():
             if name not in self.slots:
                 self.init_local(name, loc.type)
-        # Register non-escaping local heap Vecs on the TLS RAII stack so --shared longjmp never leaks them.
+        # Register all local heap Vecs (returned ones null their pointer on move-out in s_Return)
+        # and non-escaping RAII Handles on the TLS RAII stack so --shared longjmp never leaks them.
         self.raii_mark = None
         raii_locals = [
             (name, slot, t)
             for name, (slot, t) in self.slots.items()
-            if (loc := fi.locals.get(name)) and name not in fi.params and isinstance(t, Vec)
-            and not loc.escapes and name not in self.returned
+            if name not in fi.params and (
+                isinstance(t, Vec)
+                or ((loc := fi.locals.get(name)) and isinstance(t, HandleT) and not loc.escapes and name not in self.returned)
+            )
         ]
         if raii_locals:
             self.raii_mark = self.entry_b.call(self.mg.raii_mark, [])
             for name, slot, t in raii_locals:
-                if is_csr(t):
+                if isinstance(t, HandleT):
+                    nd = self.alloca(RAII_NODE, name + ".raii_h")
+                    dtor = self.mg.get_dtor(t.dtor)
+                    self.entry_b.call(self.mg.raii_push_dtor, [nd, slot, dtor])
+                elif is_csr(t):
                     n1 = self.alloca(RAII_NODE, name + ".raii_d")
                     n2 = self.alloca(RAII_NODE, name + ".raii_o")
                     self.entry_b.call(self.mg.raii_push, [n1, self.csr_data(slot, self.entry_b)])
@@ -381,7 +455,9 @@ class FnGen:
             self.err(f"cannot infer the type of local '{name}'", self.fi.node)
         slot = self.alloca(self.lt(t, self.fi.node), name)
         self.slots[name] = (slot, t)
-        if is_csr(t):
+        if isinstance(t, HandleT):
+            self.entry_b.store(ir.Constant(PTR, None), slot)
+        elif is_csr(t):
             self.store_vec_header(self.entry_b, self.csr_data(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
             self.store_vec_header(self.entry_b, self.csr_offs(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
         elif isinstance(t, (Vec, StackVec)):
@@ -439,8 +515,27 @@ class FnGen:
         self.call_stmt(s.value)
 
     def call_stmt(self, e) -> None:
-        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "append":
-            return self.append(e)
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute):
+            if isinstance(e.func.value, ast.Name) and e.func.value.id in self.info.paw:
+                self.paw_call(e)
+                return
+            attr = e.func.attr
+            if attr == "append":
+                return self.append(e)
+            rt = self.ty(e.func.value)
+            if isinstance(rt, (Vec, StackVec)) and attr in ("pop", "clear", "reserve"):
+                if attr == "pop" and is_agg(rt.elem):
+                    self.vec_pop_agg(e)
+                elif attr == "pop":
+                    self.vec_pop_scalar(e)
+                elif attr == "clear":
+                    self.vec_clear(e)
+                else:
+                    self.vec_reserve(e)
+                return
+            if isinstance(rt, MapT) and attr in ("set", "delete", "clear", "reserve"):
+                self.map_method(e, rt)
+                return
         if is_agg(self.ty_or_void(e)):
             self.addr(e)
         else:
@@ -454,6 +549,10 @@ class FnGen:
         tgt = s.targets[0]
         if isinstance(tgt, ast.Name):
             return self.assign_name(tgt.id, s.value, s)
+        if isinstance(tgt, ast.Subscript) and not isinstance(tgt.slice, ast.Slice):
+            bt = self.ty(tgt.value)
+            if isinstance(bt, MapT):
+                return self.map_set_item(tgt.value, bt, tgt.slice, s.value, s)
         ptr, t = self.lvalue(tgt)
         self.store_to(ptr, t, s.value)
 
@@ -480,15 +579,27 @@ class FnGen:
         self.b.call(self.mg.free, [p])
         self.b.store(ir.Constant(PTR, None), hp0)
 
+    def free_handle(self, slot, t: HandleT) -> None:
+        p = self.b.load(slot, typ=PTR)
+        self.b.store(ir.Constant(PTR, None), slot)
+        self.b.call(self.mg.get_dtor(t.dtor), [p])
+
     def store_to(self, ptr, t: Type, val, fresh_ok: bool = False) -> None:
         """Store expression `val` into memory at `ptr` of declared type t (value semantics)."""
         t = resolve(t)
+        if isinstance(t, HandleT):
+            nv = self.value(val)
+            self.free_handle(ptr, t)
+            self.b.store(nv, ptr)
+            return
         if not is_agg(t):
             v, vt = self.value(val), self.ty(val)
             self.narrow_check(v, vt, t, val, False, "assignment")
             self.b.store(self.coerce(v, vt, t), ptr)
             return
         if isinstance(t, StrOwned) and self.ty(val) == STR_VIEW:
+            return self.string_from_view(ptr, self.value(val))
+        if isinstance(t, BytesOwned) and self.ty(val) == BYTES_VIEW:
             return self.string_from_view(ptr, self.value(val))
         src = self.addr(val)
         if isinstance(t, (Vec, StackVec)):
@@ -597,21 +708,46 @@ class FnGen:
             return self.emit_return_value(None)
         rt = resolve(self.fi.ret)
         if is_agg(rt):
-            src = self.addr(s.value)
-            v = self.b.load(src, typ=self.lt(rt))
+            if isinstance(rt, Vec) and isinstance(s.value, ast.Name) and s.value.id in self.slots:
+                vname = s.value.id
+                vslot, vt = self.slots[vname]
+                if vname in self.fi.params or isinstance(vt, StackVec):
+                    tmp = self.alloca(self.lt(rt), "ret_copy")
+                    if is_csr(rt):
+                        self.store_vec_header(self.b, self.csr_data(tmp), ir.Constant(PTR, None), 0, 0)
+                        self.store_vec_header(self.b, self.csr_offs(tmp), ir.Constant(PTR, None), 0, 0)
+                        self.vec_assign(self.csr_data(tmp), resolve(rt.elem), self.csr_data(vslot), resolve(vt.elem))
+                        self.vec_assign(self.csr_offs(tmp), Vec(I64), self.csr_offs(vslot), Vec(I64))
+                    else:
+                        self.store_vec_header(self.b, tmp, ir.Constant(PTR, None), 0, 0)
+                        self.vec_assign(tmp, rt, vslot, vt)
+                    v = self.b.load(tmp, typ=self.lt(rt))
+                else:
+                    v = self.b.load(vslot, typ=self.lt(rt))
+                    if is_csr(rt):
+                        self.b.store(ir.Constant(PTR, None), self.b.gep(self.csr_data(vslot), [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+                        self.b.store(ir.Constant(PTR, None), self.b.gep(self.csr_offs(vslot), [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+                    else:
+                        self.b.store(ir.Constant(PTR, None), self.b.gep(vslot, [ci(0), ci(0)], inbounds=True, source_etype=VEC))
+            else:
+                src = self.addr(s.value)
+                v = self.b.load(src, typ=self.lt(rt))
         else:
             v = self.coerce(self.value(s.value), self.ty(s.value), rt)
         self.emit_return_value(v)
 
     def emit_return_value(self, v) -> None:
         for name, (slot, t) in self.slots.items():
-            loc = self.fi.locals.get(name)
-            if loc and name not in self.fi.params and isinstance(t, Vec) and not loc.escapes \
-                    and name not in self.returned:
-                if is_csr(t):
-                    self.free_csr(slot)
-                else:
-                    self.free_vec(slot)
+            if name not in self.fi.params:
+                if isinstance(t, Vec):
+                    if is_csr(t):
+                        self.free_csr(slot)
+                    else:
+                        self.free_vec(slot)
+                elif isinstance(t, HandleT):
+                    loc = self.fi.locals.get(name)
+                    if loc and not loc.escapes and name not in self.returned:
+                        self.free_handle(slot, t)
         if self.raii_mark is not None:
             self.b.call(self.mg.raii_restore, [self.raii_mark])
         rt = self.fn.function_type.return_type
@@ -727,13 +863,16 @@ class FnGen:
                 continue
             pt = resolve(self.slots[pname][1])
             worker.init_local(pname, pt)
-            if isinstance(pt, Vec):
+            if isinstance(pt, (Vec, HandleT)):
                 priv_heap.append((pname, worker.slots[pname][0], pt))
 
         if priv_heap:
             worker.raii_mark = worker.entry_b.call(self.mg.raii_mark, [])
             for pname, pslot, pt in priv_heap:
-                if is_csr(pt):
+                if isinstance(pt, HandleT):
+                    nd = worker.alloca(RAII_NODE, pname + ".raii_h")
+                    worker.entry_b.call(self.mg.raii_push_dtor, [nd, pslot, self.mg.get_dtor(pt.dtor)])
+                elif is_csr(pt):
                     n1 = worker.alloca(RAII_NODE, pname + ".raii_d")
                     n2 = worker.alloca(RAII_NODE, pname + ".raii_o")
                     worker.entry_b.call(self.mg.raii_push, [n1, worker.csr_data(pslot, worker.entry_b)])
@@ -747,7 +886,10 @@ class FnGen:
 
         def step_fn() -> None:
             for _, pslot, pt in priv_heap:
-                worker.reset_vec(pslot, pt)
+                if isinstance(pt, HandleT):
+                    worker.free_handle(pslot, pt)
+                else:
+                    worker.reset_vec(pslot, pt)
             worker.b.store(worker.b.add(worker.b.load(iv_slot, typ=I64T), ci(1, I64T)), iv_slot)
 
         worker.loop(
@@ -1066,6 +1208,10 @@ class FnGen:
             view = ir.Constant(VIEW, ir.Undefined)
             view = self.b.insert_value(view, self.mg.cstr(v), 0)
             return self.b.insert_value(view, ci(len(raw), I64T), 1)
+        if isinstance(v, bytes):
+            view = ir.Constant(VIEW, ir.Undefined)
+            view = self.b.insert_value(view, self.mg.cbytes(v), 0)
+            return self.b.insert_value(view, ci(len(v), I64T), 1)
         self.err("unsupported constant", e)
 
     def v_Name(self, e):
@@ -1114,6 +1260,8 @@ class FnGen:
         at, bt = self.ty(a), self.ty(bnode)
         if is_str(at) and is_str(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
             return self.str_equal(a, bnode, isinstance(op, ast.NotEq))
+        if is_bytes(at) and is_bytes(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
+            return self.bytes_equal(a, bnode, isinstance(op, ast.NotEq))
         t = promote(at, bt)
         l, r = self.coerce(self.value(a), at, t), self.coerce(self.value(bnode), bt, t)
         name = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!="}.get(type(op))
@@ -1124,6 +1272,23 @@ class FnGen:
         if t in (U8, U32, U64, BOOL):
             return self.b.icmp_unsigned(name, l, r)
         return self.b.icmp_signed(name, l, r)
+
+    def bytes_view_of(self, e):
+        """bytes_view / str_view value {ptr, i64} of any byte-like or string-like expression."""
+        b = self.b
+        p, n, _ = self.seq_view(e)
+        v = b.insert_value(ir.Constant(VIEW, ir.Undefined), p, 0)
+        return b.insert_value(v, n, 1)
+
+    def bytes_equal(self, a, bnode, negate: bool):
+        b = self.b
+        pa, la, _ = self.seq_view(a)
+        pb, lb, _ = self.seq_view(bnode)
+        same_len = b.icmp_signed("==", la, lb)
+        n = b.select(same_len, la, ci(0, I64T))
+        r = b.call(self.mg.memcmp, [pa, pb, n])
+        eq = b.and_(same_len, b.icmp_signed("==", r, ci(0)))
+        return b.xor(eq, ir.Constant(I1, 1)) if negate else eq
 
     def str_equal(self, a, bnode, negate: bool):
         b = self.b
@@ -1168,19 +1333,21 @@ class FnGen:
         if isinstance(e.slice, ast.Slice):
             return self.str_slice(e)
         bt = self.ty(e.value)
+        if isinstance(bt, MapT):
+            return self.map_get_item(e.value, bt, e.slice, e)
         if is_csr(bt) and not isinstance(e.slice, ast.Tuple):
             return self.csr_row_view_val(self.addr(e.value), resolve(bt.elem).elem, self.index_value(e.slice), e)
         t = self.ty(e)
         return self.b.load(self.addr_of(e), typ=self.lt(t, e))
 
     def str_slice(self, e):
-        """Zero-copy str_view slice s[a:b] with Python-compatible negative-index and [0, len] clamping."""
+        """Zero-copy str_view / bytes_view slice s[a:b] with Python-compatible negative-index and [0, len] clamping."""
         b = self.b
         t = self.ty(e.value)
-        if not is_str(t):
-            self.err("slices are only supported on strings (use span(arr, start, len) for lists)", e)
+        if not (is_str(t) or is_bytes(t)):
+            self.err("slices are only supported on strings/bytes (use span(arr, start, len) for lists)", e)
         if e.slice.step is not None:
-            self.err("stepped string slicing is not supported (not contiguous)", e)
+            self.err("stepped slicing is not supported (not contiguous)", e)
         ptr, n, _ = self.seq_view(e.value)
         zero = ci(0, I64T)
 
@@ -1209,24 +1376,243 @@ class FnGen:
         if isinstance(f, ast.Attribute):
             if isinstance(f.value, ast.Name) and f.value.id in self.info.paw:
                 return self.paw_call(e)
+            rt = self.ty(f.value)
+            if isinstance(rt, (Vec, StackVec)):
+                if f.attr == "pop":
+                    return self.vec_pop_scalar(e)
+                if f.attr == "clear":
+                    self.vec_clear(e)
+                    return ci(0, I32T)
+                if f.attr == "reserve":
+                    self.vec_reserve(e)
+                    return ci(0, I32T)
+            if isinstance(rt, MapT):
+                return self.map_method(e, rt)
             self.err(f"method call '.{f.attr}()' is not supported", e)
         name = f.id
         if name in self.info.funcs:
             return self.local_call(e, name)
+        if name in STDLIB_PRIMITIVES:
+            return self.emit_stdlib_prim(STDLIB_PRIMITIVES[name], e)
         if name in self.mg.math_fns:
-            want = 2 if name in MATH_BINARY else 1
+            want = 3 if name in MATH_TERNARY else (2 if name in MATH_BINARY else 1)
             if len(e.args) != want or e.keywords:
                 self.err(f"{name}() expects {want} positional argument(s)", e)
             args = [self.coerce(self.value(a), self.ty(a), F64) for a in e.args]
             return self.b.call(self.mg.math_fns[name], args)
+        if name in MATH_PRED:
+            return self.emit_math_pred(name, e)
         h = getattr(self, "i_" + name, None)
         if h is None:
             self.err(f"call to unknown function '{name}'", e)
         return h(e)
 
+    def emit_math_pred(self, name: str, e):
+        if len(e.args) != 1 or e.keywords:
+            self.err(f"{name}() expects 1 positional argument", e)
+        b = self.b
+        x = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), F64)
+        if name == "isnan":
+            return b.fcmp_unordered("!=", x, x)
+        inf = ir.Constant(F64T, float("inf"))
+        ax = b.call(self.mg.llvm_fabs, [x])
+        if name == "isinf":
+            return b.fcmp_ordered("==", ax, inf)
+        return b.fcmp_ordered("<", ax, inf)
+
+    # ---- Vec methods (pop, clear, reserve) ---------------------------
+    def vec_pop_ptr(self, e):
+        recv = e.func.value
+        t = self.ty(recv)
+        if not isinstance(t, (Vec, StackVec)):
+            self.err("pop() requires a Vec/StackVec", e)
+        base = self.addr(recv)
+        b = self.b
+        hp = lambda i: b.gep(base, [ci(0), ci(i)], inbounds=True, source_etype=VEC)
+        n = b.load(hp(1), typ=I64T)
+        self.guard(b.icmp_signed(">", n, ci(0, I64T)), "IndexError", "pop from empty list", e)
+        new_n = b.sub(n, ci(1, I64T))
+        b.store(new_n, hp(1))
+        ptr = b.load(hp(0), typ=PTR)
+        return b.gep(ptr, [new_n], inbounds=True, source_etype=self.lt(t.elem)), t.elem
+
+    def vec_pop_scalar(self, e):
+        ep, elem = self.vec_pop_ptr(e)
+        return self.b.load(ep, typ=self.lt(elem, e))
+
+    def vec_pop_agg(self, e):
+        ep, elem = self.vec_pop_ptr(e)
+        tmp = self.alloca(self.lt(elem, e), "popv")
+        self.memcpy(tmp, ep, elem.size)
+        return tmp
+
+    def vec_clear(self, e) -> None:
+        recv = e.func.value
+        t = self.ty(recv)
+        base = self.addr(recv)
+        if is_csr(t):
+            self.b.store(ci(0, I64T), self.b.gep(self.csr_data(base), [ci(0), ci(1)], inbounds=True, source_etype=VEC))
+            self.b.store(ci(0, I64T), self.b.gep(self.csr_offs(base), [ci(0), ci(1)], inbounds=True, source_etype=VEC))
+        else:
+            self.b.store(ci(0, I64T), self.b.gep(base, [ci(0), ci(1)], inbounds=True, source_etype=VEC))
+
+    def vec_reserve(self, e) -> None:
+        recv = e.func.value
+        t = self.ty(recv)
+        cap = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)
+        self.guard(self.b.icmp_signed(">=", cap, ci(0, I64T)), "ValueError", "reserve capacity must be non-negative", e)
+        if isinstance(t, Vec) and not is_csr(t):
+            self._ensure_vec_cap(self.addr(recv), cap, t.elem.size)
+
+    # ---- Map[K, V] lowering ------------------------------------------
+    def _map_key_args(self, mt: MapT, kexpr):
+        if mt.key == STR_VIEW:
+            v = self.view_of(kexpr)
+            return [self.b.extract_value(v, 0), self.b.extract_value(v, 1)], [PTR, I64T], "str"
+        kv = self.coerce(self.value(kexpr), self.ty(kexpr), I64)
+        return [kv], [I64T], "i64"
+
+    def _map_val_suffix(self, mt: MapT):
+        if isinstance(mt.val, StrOwned):
+            return "str", VIEW
+        if mt.val == F64:
+            return "f64", F64T
+        return "i64", I64T
+
+    def map_set_item(self, m_expr, mt: MapT, k_expr, v_expr, node) -> None:
+        mv = self.value(m_expr)
+        kargs, ktys, ksuf = self._map_key_args(mt, k_expr)
+        vsuf, _ = self._map_val_suffix(mt)
+        if vsuf == "str":
+            vv = self.view_of(v_expr)
+            vargs, vtys = [self.b.extract_value(vv, 0), self.b.extract_value(vv, 1)], [PTR, I64T]
+        elif vsuf == "f64":
+            vargs, vtys = [self.coerce(self.value(v_expr), self.ty(v_expr), F64)], [F64T]
+        else:
+            vargs, vtys = [self.coerce(self.value(v_expr), self.ty(v_expr), I64)], [I64T]
+        fn = self.mg.get_map_fn(f"pa_map_set_{ksuf}_{vsuf}", VOIDT, [PTR, *ktys, *vtys])
+        self.b.call(fn, [mv, *kargs, *vargs])
+
+    def map_get_item(self, m_expr, mt: MapT, k_expr, node):
+        mv = self.value(m_expr)
+        kargs, ktys, ksuf = self._map_key_args(mt, k_expr)
+        vsuf, vlt = self._map_val_suffix(mt)
+        line = ci(getattr(node, "lineno", 0), I64T)
+        fn_str = self.mg.cstr(self.fi.name)
+        if vsuf == "str":
+            out = self.alloca(VIEW, "mval")
+            fn = self.mg.get_map_fn(f"pa_map_get_{ksuf}_str_checked", VOIDT, [PTR, PTR, *ktys, I64T, PTR])
+            self.b.call(fn, [out, mv, *kargs, line, fn_str])
+            return self.b.load(out, typ=VIEW)
+        fn = self.mg.get_map_fn(f"pa_map_get_{ksuf}_{vsuf}_checked", vlt, [PTR, *ktys, I64T, PTR])
+        return self.b.call(fn, [mv, *kargs, line, fn_str])
+
+    def map_method(self, e: ast.Call, mt: MapT):
+        attr = e.func.attr
+        mv = self.value(e.func.value)
+        vsuf, vlt = self._map_val_suffix(mt)
+        if attr == "set":
+            self.map_set_item(e.func.value, mt, e.args[0], e.args[1], e)
+            return ci(0, I32T)
+        if attr == "clear":
+            fn = self.mg.get_map_fn("pa_map_clear", VOIDT, [PTR])
+            self.b.call(fn, [mv])
+            return ci(0, I32T)
+        if attr == "reserve":
+            cap = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)
+            fn = self.mg.get_map_fn("pa_map_reserve", VOIDT, [PTR, I64T])
+            self.b.call(fn, [mv, cap])
+            return ci(0, I32T)
+        if attr == "has":
+            kargs, ktys, ksuf = self._map_key_args(mt, e.args[0])
+            fn = self.mg.get_map_fn(f"pa_map_has_{ksuf}", I32T, [PTR, *ktys])
+            r = self.b.call(fn, [mv, *kargs])
+            return self.b.icmp_signed("!=", r, ci(0, I32T))
+        if attr == "delete":
+            kargs, ktys, ksuf = self._map_key_args(mt, e.args[0])
+            fn = self.mg.get_map_fn(f"pa_map_del_{ksuf}", I32T, [PTR, *ktys])
+            r = self.b.call(fn, [mv, *kargs])
+            return self.b.icmp_signed("!=", r, ci(0, I32T))
+        if attr == "get":
+            kargs, ktys, ksuf = self._map_key_args(mt, e.args[0])
+            if vsuf == "str":
+                dv = self.view_of(e.args[1])
+                out = self.alloca(VIEW, "mget")
+                fn = self.mg.get_map_fn(f"pa_map_get_{ksuf}_str_or", VOIDT, [PTR, PTR, *ktys, PTR, I64T])
+                self.b.call(fn, [out, mv, *kargs, self.b.extract_value(dv, 0), self.b.extract_value(dv, 1)])
+                return self.b.load(out, typ=VIEW)
+            dv = self.coerce(self.value(e.args[1]), self.ty(e.args[1]), F64 if vsuf == "f64" else I64)
+            fn = self.mg.get_map_fn(f"pa_map_get_{ksuf}_{vsuf}_or", vlt, [PTR, *ktys, vlt])
+            return self.b.call(fn, [mv, *kargs, dv])
+        if attr == "key_at":
+            idx = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)
+            line = ci(getattr(e, "lineno", 0), I64T)
+            fn_str = self.mg.cstr(self.fi.name)
+            if mt.key == STR_VIEW:
+                out = self.alloca(VIEW, "mkey")
+                fn = self.mg.get_map_fn("pa_map_key_at_str", VOIDT, [PTR, PTR, I64T, I64T, PTR])
+                self.b.call(fn, [out, mv, idx, line, fn_str])
+                return self.b.load(out, typ=VIEW)
+            fn = self.mg.get_map_fn("pa_map_key_at_i64", I64T, [PTR, I64T, I64T, PTR])
+            return self.b.call(fn, [mv, idx, line, fn_str])
+        if attr == "val_at":
+            idx = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)
+            line = ci(getattr(e, "lineno", 0), I64T)
+            fn_str = self.mg.cstr(self.fi.name)
+            if vsuf == "str":
+                out = self.alloca(VIEW, "mval")
+                fn = self.mg.get_map_fn("pa_map_val_at_str", VOIDT, [PTR, PTR, I64T, I64T, PTR])
+                self.b.call(fn, [out, mv, idx, line, fn_str])
+                return self.b.load(out, typ=VIEW)
+            fn = self.mg.get_map_fn(f"pa_map_val_at_{vsuf}", vlt, [PTR, I64T, I64T, PTR])
+            return self.b.call(fn, [mv, idx, line, fn_str])
+        self.err(f"unsupported Map method '.{attr}()'", e)
+
+    # ---- Stdlib runtime primitives -----------------------------------
+    def emit_stdlib_prim(self, spec: PrimSpec, e: ast.Call, *, want_addr: bool = False):
+        if len(e.args) != len(spec.params) or e.keywords:
+            self.err(f"{spec.name}() expects {len(spec.params)} positional argument(s)", e)
+        fn = self.mg.get_prim(spec)
+        b = self.b
+        c_args: list[ir.Value] = []
+        out_slot = None
+        if is_agg(spec.ret):
+            out_slot = self.alloca(self.lt(spec.ret, e), "prim_vec")
+            c_args.append(out_slot)
+        elif is_view(spec.ret):
+            out_slot = self.alloca(VIEW, "prim_view")
+            c_args.append(out_slot)
+        for (kind, pt), a in zip(spec.params, e.args):
+            a_raw = a.args[0] if (isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut" and a.args) else a
+            if kind in ("view", "mut_view"):
+                p, n, elem = self.seq_view(a_raw)
+                c_args.extend([p, b.mul(n, ci(elem.size, I64T)) if elem.size != 1 else n])
+            elif kind == "mut_vec":
+                c_args.append(self.addr(a_raw))
+            elif pt == BOOL:
+                c_args.append(b.zext(self.cond(a_raw), I32T))
+            elif isinstance(pt, HandleT):
+                c_args.append(self.value(a_raw))
+            else:
+                c_args.append(self.coerce(self.value(a_raw), self.ty(a_raw), pt))
+        r = b.call(fn, c_args)
+        if is_agg(spec.ret):
+            return out_slot if want_addr else b.load(out_slot, typ=self.lt(spec.ret, e))
+        if is_view(spec.ret):
+            return b.load(out_slot, typ=VIEW)
+        if spec.ret == BOOL:
+            return b.icmp_signed("!=", r, ci(0, I32T))
+        if spec.ret == VOID:
+            return ci(0, I32T)
+        return r
+
     # ---- intrinsics --------------------------------------------------
     def i_len(self, e):
-        if is_csr(self.ty(e.args[0])):
+        t0 = self.ty(e.args[0])
+        if isinstance(t0, MapT):
+            fn = self.mg.get_map_fn("pa_map_len", I64T, [PTR])
+            return self.b.call(fn, [self.value(e.args[0])])
+        if is_csr(t0):
             return self.csr_nrows(self.addr(e.args[0]))
         _, n, _ = self.seq_view(e.args[0])
         return n
@@ -1355,6 +1741,9 @@ class FnGen:
             if is_str(t):
                 v = self.view_of(a)
                 b.call(mg.p_str, [b.extract_value(v, 0), b.extract_value(v, 1)])
+            elif t == BYTES_VIEW or isinstance(t, BytesOwned):
+                p, n, _ = self.seq_view(a)
+                b.call(mg.p_str, [p, n])
             elif t == BOOL:
                 b.call(mg.p_bool, [b.zext(self.value(a), I32T)])
             elif t in (F32, F64):
@@ -1380,10 +1769,27 @@ class FnGen:
             if a is None:
                 self.err(f"missing argument '{pname}' in call to '{name}'", e)
             pt = callee.params[pname]
+            at = self.ty(a)
             if is_agg(pt):
-                args.append(self.addr(a))
+                if isinstance(pt, StrOwned) and at == STR_VIEW:
+                    v = self.view_of(a)
+                    tmp = self.alloca(VEC, "sv_hdr")
+                    ln = self.b.extract_value(v, 1)
+                    self.store_vec_header(self.b, tmp, self.b.extract_value(v, 0), ln, ln)
+                    args.append(tmp)
+                elif isinstance(pt, Vec) and pt.elem == U8 and not is_agg(at) and (is_bytes(at) or is_str(at)):
+                    p, ln, _ = self.seq_view(a)
+                    tmp = self.alloca(VEC, "bv_hdr")
+                    self.store_vec_header(self.b, tmp, p, ln, ln)
+                    args.append(tmp)
+                else:
+                    args.append(self.addr(a))
+            elif pt == STR_VIEW and is_str(at):
+                args.append(self.view_of(a))
+            elif pt == BYTES_VIEW and (is_bytes(at) or is_str(at)):
+                args.append(self.bytes_view_of(a))
             else:
-                v, at = self.value(a), self.ty(a)
+                v = self.value(a)
                 self.narrow_check(v, at, pt, a, False, f"argument '{pname}' of {name}()")
                 args.append(self.coerce(v, at, pt))
         return self.b.call(self.mg.fns[name], args)
@@ -1479,6 +1885,10 @@ class FnGen:
         t = self.ty(e)
         if isinstance(f, ast.Name) and f.id in self.info.structs:
             return self.struct_ctor(e, self.info.structs[f.id])
+        if isinstance(f, ast.Name) and f.id in STDLIB_PRIMITIVES:
+            return self.emit_stdlib_prim(STDLIB_PRIMITIVES[f.id], e, want_addr=True)
+        if isinstance(f, ast.Attribute) and f.attr == "pop" and isinstance(self.ty(f.value), (Vec, StackVec)):
+            return self.vec_pop_agg(e)
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.info.paw:
             return self.paw_call(e)       # Vec result: already an address
         v = self.value(e)
@@ -1633,9 +2043,9 @@ class FnGen:
             p = b.load(b.gep(base, [ci(0), ci(0)], inbounds=True, source_etype=VEC), typ=PTR)
             n = b.load(b.gep(base, [ci(0), ci(1)], inbounds=True, source_etype=VEC), typ=I64T)
             return p, n, t.elem
-        if isinstance(t, Span) or t == STR_VIEW:
+        if isinstance(t, Span) or t in (STR_VIEW, BYTES_VIEW):
             v = self.value(e)
-            return b.extract_value(v, 0), b.extract_value(v, 1), (U8 if t == STR_VIEW else t.elem)
+            return b.extract_value(v, 0), b.extract_value(v, 1), (U8 if t in (STR_VIEW, BYTES_VIEW) else t.elem)
         if isinstance(t, Ptr):
             return self.value(e), ci(0, I64T), t.elem
         self.err(f"'{ast.unparse(e)}' of type {t.fmt()} is not list-like", e)
@@ -1647,3 +2057,11 @@ def generate(tree: ast.Module, info: ModuleInfo, filename: str = "<mem>", shared
     mg = ModuleGen(tree, info, filename, shared, mode, bounds_check=bounds_check)
     text = mg.emit()
     return text, mg.paw_used
+
+
+def generate_with_meta(tree: ast.Module, info: ModuleInfo, filename: str = "<mem>", shared: bool = False,
+                       mode: str = "dev", bounds_check: bool = False) -> tuple:
+    """Return (llvm_ir_text, set_of_paw_modules_used, stdlib_used, net_used)."""
+    mg = ModuleGen(tree, info, filename, shared, mode, bounds_check=bounds_check)
+    text = mg.emit()
+    return text, mg.paw_used, mg.stdlib_used, mg.net_used

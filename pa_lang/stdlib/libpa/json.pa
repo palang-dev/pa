@@ -1,0 +1,72 @@
+"""Zero-copy RFC 8259 JSON tape parser and string escaper."""
+
+JSON_NULL = 0
+JSON_BOOL = 1
+JSON_NUMBER = 2
+JSON_STRING = 3
+JSON_ARRAY = 4
+JSON_OBJECT = 5
+
+
+def json_parse(src) -> JsonDoc:
+    return __pa_json_parse(src)
+
+
+def json_ok(doc) -> bool:
+    return __pa_json_ok(doc)
+
+
+def json_error(doc) -> str_view:
+    return __pa_json_error(doc)
+
+
+def json_root(doc) -> int:
+    return __pa_json_root(doc)
+
+
+def json_type(doc, tok) -> int:
+    return __pa_json_type(doc, tok)
+
+
+def json_len(doc, tok) -> int:
+    return __pa_json_len(doc, tok)
+
+
+def json_get(doc, obj_tok, key) -> int:
+    return __pa_json_get(doc, obj_tok, key)
+
+
+def json_at(doc, arr_tok, idx) -> int:
+    return __pa_json_at(doc, arr_tok, idx)
+
+
+def json_key_at(doc, obj_tok, idx) -> str_view:
+    return __pa_json_key_at(doc, obj_tok, idx)
+
+
+def json_val_at(doc, obj_tok, idx) -> int:
+    return __pa_json_val_at(doc, obj_tok, idx)
+
+
+def json_str(doc, tok) -> str_view:
+    return __pa_json_str(doc, tok)
+
+
+def json_unescape(doc, tok) -> String:
+    return __pa_json_unescape(doc, tok)
+
+
+def json_i64(doc, tok) -> int:
+    return __pa_json_i64(doc, tok)
+
+
+def json_f64(doc, tok) -> float:
+    return __pa_json_f64(doc, tok)
+
+
+def json_bool(doc, tok) -> bool:
+    return __pa_json_bool(doc, tok)
+
+
+def json_escape(s) -> String:
+    return __pa_json_escape(s)

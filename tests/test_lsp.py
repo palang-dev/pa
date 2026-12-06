@@ -176,7 +176,7 @@ def test_completion_import_and_decorator_contexts(tmp_path):
     da = DocAnalysis(src, str(main))                # syntax-invalid on purpose: completion must still work
     assert da.tree is None
 
-    assert _labels(da.completions(0, 7)) == {"stats", "np_ops"}          # `import |` -> project modules
+    assert _labels(da.completions(0, 7)) == {"stats", "np_ops", "libpa"} # `import |` -> project + bundled stdlib modules
     assert _labels(da.completions(1, 18)) == {"mean", "median"}          # `from stats import |`
     assert _labels(da.completions(2, 1)) == {"export", "struct", "parallel", "allow_nan"}         # `@|`
 

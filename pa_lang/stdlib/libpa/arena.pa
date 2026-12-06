@@ -1,0 +1,29 @@
+"""RAII chained-chunk bump allocator with compile-time lifetime-checked slice views."""
+
+
+def arena_new(cap) -> Arena:
+    return __pa_arena_new(cap)
+
+
+def arena_alloc_bytes(a, n) -> span[u8]:
+    return __pa_arena_alloc_bytes(mut(a), n)
+
+
+def arena_copy_bytes(a, b) -> bytes_view:
+    return __pa_arena_copy_bytes(mut(a), b)
+
+
+def arena_copy_str(a, s) -> str_view:
+    return __pa_arena_copy_str(mut(a), s)
+
+
+def arena_used(a) -> int:
+    return __pa_arena_used(a)
+
+
+def arena_capacity(a) -> int:
+    return __pa_arena_capacity(a)
+
+
+def arena_reset(a) -> void:
+    __pa_arena_reset(mut(a))

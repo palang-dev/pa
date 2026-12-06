@@ -112,9 +112,50 @@ def _is_numpy_array(obj: Any) -> bool:
     return np_mod is not None and isinstance(obj, np_mod.ndarray)
 
 
+def _adopt_zero_copy_protocol(buf: Any) -> Any | None:
+    """Adopt a DLPack or __array_interface__ producer as a zero-copy numpy.ndarray view."""
+    has_dl = hasattr(buf, "__dlpack__")
+    has_ai = hasattr(buf, "__array_interface__")
+    if not (has_dl or has_ai):
+        return None
+    np_mod = sys.modules.get("numpy")
+    if np_mod is None:
+        try:
+            import numpy as np_mod  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    if has_dl:
+        try:
+            return np_mod.from_dlpack(buf)
+        except Exception as exc:
+            raise PaBoundaryError(f"Failed to adopt DLPack buffer zero-copy: {exc}") from exc
+    try:
+        arr = np_mod.asarray(buf)
+        return arr
+    except Exception as exc:
+        raise PaBoundaryError(f"Failed to adopt __array_interface__ buffer zero-copy: {exc}") from exc
+
+
 def inspect_buffer(buf: Any, mode: str) -> BufferSpec:
     """Validate C-contiguity, scalar dtype, and (in dev mode) float finiteness without copying."""
     is_np = _is_numpy_array(buf)
+    if not is_np:
+        try:
+            mv = memoryview(buf)
+        except TypeError as exc:
+            adopted = _adopt_zero_copy_protocol(buf)
+            if adopted is None:
+                raise PaBoundaryError(
+                    f"Expected a contiguous Python buffer (numpy.ndarray, PaBuffer, DLPack, __array_interface__, "
+                    f"array.array, bytes, memoryview), got {type(buf).__name__}. "
+                    "Convert lists via `array.array(...)` or `np.asarray(...)`."
+                ) from exc
+            buf = adopted
+            is_np = True
+            mv = None  # populated in the is_np branch below
+    else:
+        mv = None
+
     if is_np:
         if not buf.flags.c_contiguous:
             raise PaBoundaryError(
@@ -127,13 +168,7 @@ def inspect_buffer(buf: Any, mode: str) -> BufferSpec:
         except (TypeError, BufferError) as exc:
             raise PaBoundaryError(f"Failed to acquire buffer view: {exc}") from exc
     else:
-        try:
-            mv = memoryview(buf)
-        except TypeError as exc:
-            raise PaBoundaryError(
-                f"Expected a contiguous Python buffer (numpy.ndarray, array.array, bytes, memoryview), "
-                f"got {type(buf).__name__}. Convert lists via `array.array(...)` or `np.asarray(...)`."
-            ) from exc
+        assert mv is not None
         if mv.ndim > 1 and not mv.c_contiguous:
             raise PaBoundaryError("Input buffer must be C-contiguous.")
         if not mv.c_contiguous:

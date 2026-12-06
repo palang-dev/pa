@@ -1,0 +1,190 @@
+"""Memory-safe owned Bytes and zero-copy bytes_view / ByteReader stream primitives."""
+
+
+@struct
+class ByteReader:
+    buf: bytes_view
+    pos: int
+
+
+def bytes_new(cap) -> Bytes:
+    return __pa_bytes_new(cap)
+
+
+def bytes_from_view(b) -> Bytes:
+    return __pa_bytes_from_view(b)
+
+
+def bytes_append(dst, src) -> void:
+    __pa_bytes_append_view(mut(dst), src)
+
+
+def as_bytes(s) -> bytes_view:
+    return __pa_as_bytes(s)
+
+
+def is_valid_utf8(b) -> bool:
+    return __pa_utf8_valid(b)
+
+
+def from_utf8(b) -> str_view:
+    return __pa_from_utf8(b)
+
+
+def bytes_find(hay, needle) -> int:
+    return __pa_bytes_find(hay, needle, 0)
+
+
+def bytes_find_from(hay, needle, start) -> int:
+    return __pa_bytes_find(hay, needle, start)
+
+
+def bytes_rfind(hay, needle) -> int:
+    return __pa_bytes_rfind(hay, needle)
+
+
+def bytes_cmp(a, b) -> int:
+    return __pa_bytes_cmp(a, b)
+
+
+def bytes_starts_with(b, prefix) -> bool:
+    pn = len(prefix)
+    if pn > len(b):
+        return False
+    return __pa_bytes_cmp(span(b, 0, pn), prefix) == 0
+
+
+def bytes_ends_with(b, suffix) -> bool:
+    sn = len(suffix)
+    bn = len(b)
+    if sn > bn:
+        return False
+    return __pa_bytes_cmp(span(b, bn - sn, sn), suffix) == 0
+
+
+def bytes_to_hex(b) -> String:
+    return __pa_bytes_to_hex(b)
+
+
+def bytes_from_hex(s) -> Bytes:
+    return __pa_bytes_from_hex(s)
+
+
+def reader_new(buf) -> ByteReader:
+    return ByteReader(buf=as_bytes(buf), pos=0)
+
+
+def reader_remaining(r) -> int:
+    return len(r.buf) - r.pos
+
+
+def reader_eof(r) -> bool:
+    return r.pos >= len(r.buf)
+
+
+def reader_skip(r, n) -> void:
+    r.pos += n
+
+
+def reader_read_u8(r) -> u8:
+    v = r.buf[r.pos]
+    r.pos += 1
+    return v
+
+
+def reader_read_u16_le(r) -> u64:
+    p = r.pos
+    b0 = u64(r.buf[p])
+    b1 = u64(r.buf[p + 1])
+    r.pos = p + 2
+    return b0 | (b1 << u64(8))
+
+
+def reader_read_u16_be(r) -> u64:
+    p = r.pos
+    b0 = u64(r.buf[p])
+    b1 = u64(r.buf[p + 1])
+    r.pos = p + 2
+    return (b0 << u64(8)) | b1
+
+
+def reader_read_u32_le(r) -> u64:
+    p = r.pos
+    b0 = u64(r.buf[p])
+    b1 = u64(r.buf[p + 1])
+    b2 = u64(r.buf[p + 2])
+    b3 = u64(r.buf[p + 3])
+    r.pos = p + 4
+    return b0 | (b1 << u64(8)) | (b2 << u64(16)) | (b3 << u64(24))
+
+
+def reader_read_u32_be(r) -> u64:
+    p = r.pos
+    b0 = u64(r.buf[p])
+    b1 = u64(r.buf[p + 1])
+    b2 = u64(r.buf[p + 2])
+    b3 = u64(r.buf[p + 3])
+    r.pos = p + 4
+    return (b0 << u64(24)) | (b1 << u64(16)) | (b2 << u64(8)) | b3
+
+
+def reader_read_u64_le(r) -> u64:
+    lo = reader_read_u32_le(mut(r))
+    hi = reader_read_u32_le(mut(r))
+    return lo | (hi << u64(32))
+
+
+def reader_read_u64_be(r) -> u64:
+    hi = reader_read_u32_be(mut(r))
+    lo = reader_read_u32_be(mut(r))
+    return (hi << u64(32)) | lo
+
+
+def reader_read_slice(r, n) -> bytes_view:
+    p = r.pos
+    r.pos = p + n
+    return span(r.buf, p, n)
+
+
+def write_u8(dst, v) -> void:
+    dst.append(u8(v))
+
+
+def write_u16_le(dst, v) -> void:
+    uv = u64(v)
+    dst.append(u8(uv & u64(255)))
+    dst.append(u8((uv >> u64(8)) & u64(255)))
+
+
+def write_u16_be(dst, v) -> void:
+    uv = u64(v)
+    dst.append(u8((uv >> u64(8)) & u64(255)))
+    dst.append(u8(uv & u64(255)))
+
+
+def write_u32_le(dst, v) -> void:
+    uv = u64(v)
+    dst.append(u8(uv & u64(255)))
+    dst.append(u8((uv >> u64(8)) & u64(255)))
+    dst.append(u8((uv >> u64(16)) & u64(255)))
+    dst.append(u8((uv >> u64(24)) & u64(255)))
+
+
+def write_u32_be(dst, v) -> void:
+    uv = u64(v)
+    dst.append(u8((uv >> u64(24)) & u64(255)))
+    dst.append(u8((uv >> u64(16)) & u64(255)))
+    dst.append(u8((uv >> u64(8)) & u64(255)))
+    dst.append(u8(uv & u64(255)))
+
+
+def write_u64_le(dst, v) -> void:
+    uv = u64(v)
+    write_u32_le(mut(dst), uv & u64(4294967295))
+    write_u32_le(mut(dst), uv >> u64(32))
+
+
+def write_u64_be(dst, v) -> void:
+    uv = u64(v)
+    write_u32_be(mut(dst), uv >> u64(32))
+    write_u32_be(mut(dst), uv & u64(4294967295))

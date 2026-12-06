@@ -1,0 +1,131 @@
+"""Native numerical statistics primitives over contiguous f64 arrays/Vecs/spans."""
+
+from libpa.vec import sort_f64
+
+
+def mean(xs) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    s = 0.0
+    for i in range(n):
+        s += xs[i]
+    return s / float(n)
+
+
+def variance(xs) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    mu = mean(xs)
+    acc = 0.0
+    for i in range(n):
+        d = xs[i] - mu
+        acc += d * d
+    return acc / float(n)
+
+
+def sample_variance(xs) -> float:
+    n = len(xs)
+    if n <= 1:
+        return 0.0
+    mu = mean(xs)
+    acc = 0.0
+    for i in range(n):
+        d = xs[i] - mu
+        acc += d * d
+    return acc / float(n - 1)
+
+
+def stddev(xs) -> float:
+    return sqrt(variance(xs))
+
+
+def min_f64(xs) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    best = xs[0]
+    for i in range(1, n):
+        if xs[i] < best:
+            best = xs[i]
+    return best
+
+
+def max_f64(xs) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    best = xs[0]
+    for i in range(1, n):
+        if xs[i] > best:
+            best = xs[i]
+    return best
+
+
+def dot(a, b) -> float:
+    n = len(a)
+    acc = 0.0
+    for i in range(n):
+        acc = fma(a[i], b[i], acc)
+    return acc
+
+
+def covariance(a, b) -> float:
+    n = len(a)
+    if n == 0:
+        return 0.0
+    ma = mean(a)
+    mb = mean(b)
+    acc = 0.0
+    for i in range(n):
+        acc += (a[i] - ma) * (b[i] - mb)
+    return acc / float(n)
+
+
+def correlation(a, b) -> float:
+    sa = stddev(a)
+    sb = stddev(b)
+    if sa == 0.0 or sb == 0.0:
+        return 0.0
+    return covariance(a, b) / (sa * sb)
+
+
+def percentile(xs, p) -> float:
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    buf = [0.0] * n
+    for i in range(n):
+        buf[i] = xs[i]
+    sort_f64(mut(buf))
+    if p <= 0.0:
+        return buf[0]
+    if p >= 100.0:
+        return buf[n - 1]
+    pos = (p / 100.0) * float(n - 1)
+    lo = int(floor(pos))
+    hi = int(ceil(pos))
+    frac = pos - float(lo)
+    return buf[lo] * (1.0 - frac) + buf[hi] * frac
+
+
+def median(xs) -> float:
+    return percentile(xs, 50.0)
+
+
+def softmax(xs) -> Vec[float]:
+    n = len(xs)
+    out = [0.0] * n
+    if n == 0:
+        return out
+    mx = max_f64(xs)
+    s = 0.0
+    for i in range(n):
+        v = exp(xs[i] - mx)
+        out[i] = v
+        s += v
+    inv = 1.0 / s
+    for i in range(n):
+        out[i] = out[i] * inv
+    return out

@@ -44,9 +44,12 @@
 #define PA_EXPORT __attribute__((visibility("default")))
 #endif
 
+typedef void (*pa_dtor_fn)(void *);
+
 typedef struct PaRaiiNode {
     void **slot;
     struct PaRaiiNode *prev;
+    pa_dtor_fn dtor;
 } PaRaiiNode;
 
 typedef struct PaGuard {
@@ -54,6 +57,16 @@ typedef struct PaGuard {
     struct PaGuard *prev;
     void *raii_mark;
 } PaGuard;
+
+static int g_pa_argc = 0;
+static char **g_pa_argv = NULL;
+
+void pa_cli_init(int argc, char **argv) {
+    g_pa_argc = argc > 0 ? argc : 0;
+    g_pa_argv = argv;
+}
+int pa_cli_raw_argc(void) { return g_pa_argc; }
+char **pa_cli_raw_argv(void) { return g_pa_argv; }
 
 static PA_TLS PaGuard *g_guard = NULL;
 static PA_TLS PaRaiiNode *g_raii_head = NULL;
@@ -69,6 +82,14 @@ void pa_raii_push(void *node_mem, void **data_ptr_slot) {
     PaRaiiNode *n = (PaRaiiNode *)node_mem;
     n->slot = data_ptr_slot;
     n->prev = g_raii_head;
+    n->dtor = free;
+    g_raii_head = n;
+}
+void pa_raii_push_dtor(void *node_mem, void **data_ptr_slot, pa_dtor_fn dtor) {
+    PaRaiiNode *n = (PaRaiiNode *)node_mem;
+    n->slot = data_ptr_slot;
+    n->prev = g_raii_head;
+    n->dtor = dtor ? dtor : free;
     g_raii_head = n;
 }
 void pa_raii_restore(void *mark) { g_raii_head = (PaRaiiNode *)mark; }
@@ -77,8 +98,10 @@ static void pa_raii_unwind(PaRaiiNode *mark) {
         PaRaiiNode *n = g_raii_head;
         g_raii_head = n->prev;
         if (n->slot && *n->slot) {
-            free(*n->slot);
+            void *p = *n->slot;
             *n->slot = NULL;
+            if (n->dtor) n->dtor(p);
+            else free(p);
         }
     }
 }

@@ -1,0 +1,25 @@
+"""High-resolution monotonic & UTC wall-clock nanosecond timers."""
+
+
+def now_ns() -> int:
+    return __pa_time_now_ns()
+
+
+def unix_ns() -> int:
+    return __pa_time_unix_ns()
+
+
+def unix_ms() -> int:
+    return __pa_time_unix_ns() // 1000000
+
+
+def sleep_ns(ns) -> void:
+    __pa_time_sleep_ns(ns)
+
+
+def sleep_ms(ms) -> void:
+    __pa_time_sleep_ns(ms * 1000000)
+
+
+def elapsed_ms(t0_ns, t1_ns) -> float:
+    return float(t1_ns - t0_ns) / 1000000.0

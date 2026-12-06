@@ -1,0 +1,25 @@
+"""RAII TCP socket client with connect/read/write timeouts and sandbox policy enforcement."""
+
+
+def tcp_connect(host, port, timeout_ms) -> TcpStream:
+    return __pa_tcp_connect(host, port, timeout_ms)
+
+
+def tcp_ok(sock) -> bool:
+    return __pa_tcp_ok(sock)
+
+
+def tcp_error(sock) -> str_view:
+    return __pa_tcp_error(sock)
+
+
+def tcp_write(sock, data) -> int:
+    return __pa_tcp_write(mut(sock), data)
+
+
+def tcp_read(sock, max_bytes) -> Bytes:
+    return __pa_tcp_read(mut(sock), max_bytes)
+
+
+def tcp_close(sock) -> void:
+    __pa_tcp_close(mut(sock))

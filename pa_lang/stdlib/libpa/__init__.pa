@@ -1,0 +1,3 @@
+"""libpa — Native zero-Python standard library for Pa Programming Language."""
+
+LIBPA_VERSION = "0.1.0"

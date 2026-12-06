@@ -7,10 +7,13 @@ from typing import Optional
 
 from .diagnostics import DiagnosticSink, struct_surgery
 from .paw import PawModule, find_paw, load_paw
+from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import (
-    BOOL, COPY_WARN_LIMIT, F32, F64, I32, I64, STACK_LIMIT, STR_VIEW, UNKNOWN, VOID,
-    BUILTINS_OK, INTRINSICS, MATH_UNARY, MATH_BINARY, DynList, FixedList, Ptr, Span, StackVec, StructT, Type, Vec,
-    is_aggregate, is_csr, is_numeric, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str, U8, U32, U64, display, simple_display, Scalar,
+    BOOL, BYTES_OWNED, BYTES_VIEW, COPY_WARN_LIMIT, F32, F64, I32, I64, STACK_LIMIT, STR_OWNED, STR_VIEW, UNKNOWN, VOID,
+    BUILTINS_OK, INTRINSICS, MATH_UNARY, MATH_BINARY, MATH_TERNARY, MATH_PRED,
+    BytesOwned, DynList, FixedList, HandleT, MapT, Ptr, Span, StackVec, StructT, Type, Vec,
+    is_aggregate, is_bytes, is_csr, is_numeric, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
+    U8, U32, U64, display, simple_display, Scalar,
 )
 
 ROOT = "<root>"
@@ -39,6 +42,8 @@ class FuncInfo:
     hints: list = field(default_factory=list)        # (line, name, text) -- detailed flavour
     hints_simple: list = field(default_factory=list) # (line, name, text) -- default, lowest mental load
     span_locals: dict = field(default_factory=dict)  # span var -> root container var
+    borrows_param: Optional[int] = None              # param index borrowed by return view/doc
+    preserves_views: bool = False                    # True if mutating call does not move existing slices (e.g. Arena bump)
 
 
 @dataclass
@@ -83,8 +88,8 @@ def const_value(node, consts: dict):
 
 
 def eval_const(node, mod) -> object:
-    """Compile-time value (int/float/bool/str) of a module-level constant expression, or None."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str)):
+    """Compile-time value (int/float/bool/str/bytes) of a module-level constant expression, or None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str, bytes)):
         return node.value
     if isinstance(node, ast.Name):
         if node.id in mod.consts:
@@ -125,11 +130,15 @@ def widen(old: Type, new: Type) -> Type:
         return old
     if is_str(old) and is_str(new):
         return old if isinstance(old, StrOwned) else new
+    if (old == BYTES_VIEW or isinstance(old, BytesOwned)) and (new == BYTES_VIEW or isinstance(new, BytesOwned)):
+        return old if isinstance(old, BytesOwned) else new
+    if (is_str(old) or is_bytes(old)) and (is_str(new) or is_bytes(new)):
+        return BYTES_VIEW
     if old == UNKNOWN:
         return new
     if isinstance(old, (Span, Vec, Ptr)) and type(old) is type(new) and old.elem == UNKNOWN:
         return new
-    if isinstance(old, Span) and old.elem == UNKNOWN and new == STR_VIEW:
+    if isinstance(old, Span) and old.elem == UNKNOWN and new in (STR_VIEW, BYTES_VIEW):
         return new
     if is_numeric(old) and is_numeric(new):
         return promote(old, new)
@@ -182,6 +191,76 @@ class FuncInferer:
         for local in self.info.locals.values():
             local.type = resolve(local.type)
             self.env[local.name] = local.type
+        self._infer_borrow_summary()
+
+    def _infer_borrow_summary(self) -> None:
+        pnames = list(self.info.params.keys())
+        roots: set[int] = set()
+        for r, rt in self.returns:
+            if r.value is None:
+                continue
+            rrt = resolve(rt)
+            if not (isinstance(rrt, (Span, HandleT)) or rrt in (STR_VIEW, BYTES_VIEW)):
+                continue
+            root = self._expr_borrow_root(r.value)
+            if root in pnames:
+                roots.add(pnames.index(root))
+        self.info.borrows_param = next(iter(roots)) if len(roots) == 1 else None
+        # Check if function mutates a handle only through preserves_views primitives (e.g., Arena bump wrappers)
+        has_pv = False
+        has_other_mut = False
+        for n in ast.walk(self.fn):
+            if isinstance(n, ast.Call):
+                if isinstance(n.func, ast.Name) and n.func.id in STDLIB_PRIMITIVES:
+                    sp = STDLIB_PRIMITIVES[n.func.id]
+                    if sp.mut_args:
+                        if sp.preserves_views:
+                            has_pv = True
+                        else:
+                            has_other_mut = True
+                elif isinstance(n.func, ast.Name) and n.func.id in self.mod.funcs and n.func.id != self.info.name:
+                    cf = self.mod.funcs[n.func.id]
+                    if cf.preserves_views:
+                        has_pv = True
+                elif isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete"):
+                    has_other_mut = True
+        self.info.preserves_views = has_pv and not has_other_mut
+
+    def _unwrap_mut(self, expr):
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "mut" and expr.args:
+            return expr.args[0]
+        return expr
+
+    def _expr_borrow_root(self, expr) -> Optional[str]:
+        expr = self._unwrap_mut(expr)
+        if isinstance(expr, ast.Name):
+            return self._span_root(expr.id)
+        if isinstance(expr, ast.Subscript):
+            if isinstance(expr.slice, ast.Slice):
+                return self._expr_borrow_root(expr.value)
+            bt = resolve(self.mod.expr_types.get(id(expr.value), self.env.get(expr.value.id, UNKNOWN) if isinstance(expr.value, ast.Name) else UNKNOWN))
+            if is_csr(bt) or (isinstance(bt, MapT) and isinstance(bt.val, StrOwned)):
+                return self._expr_borrow_root(expr.value)
+        if isinstance(expr, ast.Call):
+            if isinstance(expr.func, ast.Name):
+                fname = expr.func.id
+                if fname == "span" and expr.args:
+                    return self._expr_borrow_root(expr.args[0])
+                if fname in STDLIB_PRIMITIVES:
+                    bi = STDLIB_PRIMITIVES[fname].borrows_arg
+                    if bi is not None and bi < len(expr.args):
+                        return self._expr_borrow_root(expr.args[bi])
+                if fname in self.mod.funcs:
+                    bi = self.mod.funcs[fname].borrows_param
+                    if bi is not None and bi < len(expr.args):
+                        return self._expr_borrow_root(expr.args[bi])
+            elif isinstance(expr.func, ast.Attribute) and expr.func.attr in ("get", "key_at", "val_at"):
+                bt = resolve(self.mod.expr_types.get(id(expr.func.value), UNKNOWN))
+                if isinstance(bt, MapT):
+                    ret_t = resolve(self.mod.expr_types.get(id(expr), UNKNOWN))
+                    if ret_t in (STR_VIEW, BYTES_VIEW):
+                        return self._expr_borrow_root(expr.func.value)
+        return None
 
     def _span_root(self, name: str) -> str:
         seen = set()
@@ -226,7 +305,7 @@ class FuncInferer:
             if is_csr(lt):
                 vt = Span(resolve(lt.elem).elem)
             else:
-                vt = U8 if lt == STR_VIEW else getattr(lt, "elem", UNKNOWN)
+                vt = U8 if lt in (STR_VIEW, BYTES_VIEW) else getattr(lt, "elem", UNKNOWN)
         if isinstance(s.target, ast.Name):
             self.bind(s.target.id, vt, s.lineno)
         self.block(s.body)
@@ -239,6 +318,8 @@ class FuncInferer:
         if is_numeric(old) and is_numeric(new) or (old == BOOL and is_numeric(new)) or (new == BOOL and is_numeric(old)):
             return True
         if is_str(old) and is_str(new):
+            return True
+        if (old == BYTES_VIEW or isinstance(old, BytesOwned)) and (new == BYTES_VIEW or isinstance(new, BytesOwned)):
             return True
         if isinstance(old, (Vec, StackVec)) and isinstance(new, (Vec, StackVec)):
             return old.elem == new.elem
@@ -262,7 +343,7 @@ class FuncInferer:
             self.info.locals[name] = LocalInfo(name, t, line, st)
         else:
             self.info.locals[name].type = t
-            if isinstance(t, StrOwned):
+            if isinstance(t, (StrOwned, BytesOwned, HandleT)):
                 self.info.locals[name].storage = "heap"
 
     def assign(self, s: ast.Assign) -> None:
@@ -291,20 +372,13 @@ class FuncInferer:
             self.dyn[name] = dl
             self.bind(name, dl, s.lineno, "stack")
             return
-        if isinstance(val, ast.Call) and isinstance(val.func, ast.Name):
-            fname = val.func.id
-            if fname == "alloc":
-                self.allocs[name] = s.lineno
-            elif fname == "span" and val.args and isinstance(val.args[0], ast.Name):
-                self.span_locals[name] = self._span_root(val.args[0].id)
-        elif isinstance(val, ast.Subscript) and isinstance(val.slice, ast.Slice) and isinstance(val.value, ast.Name):
-            self.span_locals[name] = self._span_root(val.value.id)
-        elif isinstance(val, ast.Subscript) and not isinstance(val.slice, ast.Tuple) and isinstance(val.value, ast.Name):
-            if is_csr(self.env.get(val.value.id, UNKNOWN)):
-                self.span_locals[name] = self._span_root(val.value.id)
-        elif isinstance(val, ast.Name) and val.id in self.span_locals:
-            self.span_locals[name] = self._span_root(val.id)
+        if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "alloc":
+            self.allocs[name] = s.lineno
         t = self.expr(val)
+        broot = self._expr_borrow_root(val)
+        if broot is not None and (isinstance(resolve(t), (Span, HandleT)) or resolve(t) in (STR_VIEW, BYTES_VIEW)):
+            if not (isinstance(val, ast.Name) and val.id not in self.span_locals):
+                self.span_locals[name] = broot
         if isinstance(val, ast.Name):
             t = self.value_copy(name, val, t, s)
         if isinstance(t, Ptr) and isinstance(val, ast.Name):
@@ -312,7 +386,14 @@ class FuncInferer:
                              inferred_context={"type": resolve(t).fmt()},
                              causal_chain=[f"{val.id} is {t.fmt()}", f"bare assignment duplicates ownership of {name}"],
                              patches=[{"line": s.lineno, "replacement": f"copy({name}, {val.id}, count)"}])
-        self.bind(name, t, s.lineno, "heap" if isinstance(resolve(t), Vec) and not isinstance(t, DynList) else None)
+        if isinstance(t, HandleT) and isinstance(val, ast.Name):
+            self.sink.report("PA_E070", s, f"'{name} = {val.id}' aliases owned {t.fmt()} handle (double-free risk)",
+                             inferred_context={"type": t.fmt()},
+                             causal_chain=[f"{val.id} is an RAII-owned {t.fmt()}", f"bare assignment would duplicate ownership"],
+                             patches=[{"line": s.lineno, "replacement": f"# pass {val.id} by borrow or mut({val.id}) instead of copying the handle"}])
+        rt_ = resolve(t)
+        st_kind = "heap" if (isinstance(rt_, (Vec, HandleT)) and not isinstance(t, DynList)) else None
+        self.bind(name, t, s.lineno, st_kind)
         if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in self.mod.structs:
             self.info.locals[name].storage = "stack"
 
@@ -363,6 +444,8 @@ class FuncInferer:
             return F64
         if isinstance(v, str):
             return STR_VIEW
+        if isinstance(v, bytes):
+            return BYTES_VIEW
         return UNKNOWN
 
     def e_Name(self, e) -> Type:
@@ -521,6 +604,13 @@ class FuncInferer:
                                      causal_chain=["str_view requires contiguous bytes (ptr, len)", "non-unit step would require heap allocation"])
                     return UNKNOWN
                 return STR_VIEW
+            if is_bytes(bt):
+                if e.slice.step is not None:
+                    self.sink.report("PA_E071", e, "stepped byte slicing 'b[a:b:step]' is not contiguous and cannot be a zero-copy bytes_view",
+                                     inferred_context={"base": bt.fmt()},
+                                     causal_chain=["bytes_view requires contiguous bytes (ptr, len)", "non-unit step would require heap allocation"])
+                    return UNKNOWN
+                return BYTES_VIEW
             self.sink.report("PA_E071", e, "slice 'arr[a:b]' creates an implicit heap copy",
                              inferred_context={"base": bt.fmt()},
                              causal_chain=["Python slicing allocates a new list"],
@@ -536,9 +626,11 @@ class FuncInferer:
                     t = resolve(getattr(t, "elem", UNKNOWN))
             return t
         self.expr(e.slice)
+        if isinstance(bt, MapT):
+            return STR_VIEW if isinstance(bt.val, StrOwned) else bt.val
         if is_csr(bt):
             return Span(resolve(bt.elem).elem)
-        return U8 if bt == STR_VIEW else getattr(bt, "elem", UNKNOWN)
+        return U8 if bt in (STR_VIEW, BYTES_VIEW) else getattr(bt, "elem", UNKNOWN)
 
     def e_Attribute(self, e) -> Type:
         bt = resolve(self.expr(e.value))
@@ -631,6 +723,8 @@ class FuncInferer:
             base_t = resolve(arg_ts[0])
             if is_str(base_t):
                 return STR_VIEW
+            if base_t == BYTES_VIEW:
+                return BYTES_VIEW
             return Span(getattr(base_t, "elem", UNKNOWN))
         if n == "mut" and arg_ts:
             return arg_ts[0]
@@ -663,8 +757,12 @@ class FuncInferer:
             return F32
         if n == "bool":
             return BOOL
-        if n in MATH_UNARY or n in MATH_BINARY:
+        if n in MATH_UNARY or n in MATH_BINARY or n in MATH_TERNARY:
             return F64
+        if n in MATH_PRED:
+            return BOOL
+        if n in STDLIB_PRIMITIVES:
+            return STDLIB_PRIMITIVES[n].ret
         if n in ("min", "max", "abs") and arg_ts:
             out = arg_ts[0]
             for t in arg_ts[1:]:
@@ -674,11 +772,13 @@ class FuncInferer:
 
     def method_call(self, e: ast.Call) -> Type:
         recv = e.func.value
+        attr = e.func.attr
         arg_ts = [self.expr(a) for a in e.args]
-        if e.func.attr == "append" and isinstance(recv, ast.Name) and arg_ts:
+        if attr == "append" and isinstance(recv, ast.Name) and arg_ts:
             self.expr(recv)
             self.on_append(recv.id, arg_ts[0], e)
-        elif e.func.attr == "append" and isinstance(recv, ast.Subscript) and is_csr(resolve(self.expr(recv.value))):
+            return VOID
+        if attr == "append" and isinstance(recv, ast.Subscript) and is_csr(resolve(self.expr(recv.value))):
             self.expr(recv)
             self.sink.report(
                 "PA_E071", e,
@@ -688,9 +788,25 @@ class FuncInferer:
                               "appending to an interior row would require shifting all subsequent rows"],
                 patches=[{"line": e.lineno, "replacement": "# build each row first, then call outer.append(row)"}],
             )
-        else:
-            self.expr(recv)
-        return VOID if e.func.attr == "append" else UNKNOWN
+            return VOID
+        rt = resolve(self.expr(recv))
+        if isinstance(rt, (Vec, StackVec, DynList)):
+            if attr == "pop":
+                return resolve(rt.elem) if rt.elem is not None else UNKNOWN
+            if attr in ("clear", "reserve"):
+                return VOID
+        if isinstance(rt, MapT):
+            if attr in ("set", "clear", "reserve"):
+                return VOID
+            if attr in ("has", "delete"):
+                return BOOL
+            if attr == "get":
+                return STR_VIEW if isinstance(rt.val, StrOwned) else rt.val
+            if attr == "key_at":
+                return rt.key
+            if attr == "val_at":
+                return STR_VIEW if isinstance(rt.val, StrOwned) else rt.val
+        return VOID if attr == "append" else UNKNOWN
 
     def on_append(self, name: str, t: Type, node) -> None:
         container = self.env.get(name)
@@ -869,8 +985,21 @@ class FuncInferer:
             if r.value is None:
                 continue
             rrt = resolve(rt)
-            if not (isinstance(rrt, Span) or rrt == STR_VIEW or rrt == UNKNOWN):
+            if not (isinstance(rrt, (Span, HandleT)) or rrt in (STR_VIEW, BYTES_VIEW, UNKNOWN)):
                 continue
+            broot = self._expr_borrow_root(r.value)
+            if broot and broot in local_names:
+                loc_t = resolve(self.info.locals[broot].type)
+                # Returning a HandleT itself (e.g. `return m`) is a move, not a dangling borrow,
+                # UNLESS `r.value` borrows from a DIFFERENT local (e.g. `doc = json_parse(local_str); return doc`).
+                is_self_move = isinstance(rrt, HandleT) and isinstance(r.value, ast.Name) and r.value.id == broot
+                if not is_self_move and (is_aggregate(loc_t) or isinstance(loc_t, HandleT)):
+                    self.sink.report("PA_E040", r, f"returning a view/borrow over local '{broot}' leaves a dangling pointer",
+                                     inferred_context={"base": broot, "storage": self.info.locals[broot].storage},
+                                     causal_chain=[f"'{broot}' is a local owner", "returned value borrows its memory",
+                                                   "function return destroys/frees the local"],
+                                     patches=[{"line": r.lineno, "replacement": "return an owned String / Bytes / Vec<T> instead"}])
+                    return
             for n in ast.walk(r.value):
                 base = None
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "span" and n.args \
@@ -883,13 +1012,15 @@ class FuncInferer:
                     base = n.value.id
                 elif isinstance(n, ast.Name) and n.id in self.span_locals:
                     base = self.span_locals[n.id]
-                if base and base in local_names and is_aggregate(self.info.locals[base].type):
-                    self.sink.report("PA_E040", r, f"returning a span over local '{base}' leaves a dangling pointer",
-                                     inferred_context={"base": base, "storage": self.info.locals[base].storage},
-                                     causal_chain=[f"'{base}' is a local container", "span borrows its memory",
-                                                   "function return destroys/frees the local"],
-                                     patches=[{"line": r.lineno, "replacement": "return an owned Vec<T> (copy into a result list)"}])
-                    return
+                if base and base in local_names:
+                    loc_t = resolve(self.info.locals[base].type)
+                    if is_aggregate(loc_t) or isinstance(loc_t, HandleT):
+                        self.sink.report("PA_E040", r, f"returning a span over local '{base}' leaves a dangling pointer",
+                                         inferred_context={"base": base, "storage": self.info.locals[base].storage},
+                                         causal_chain=[f"'{base}' is a local container", "span borrows its memory",
+                                                       "function return destroys/frees the local"],
+                                         patches=[{"line": r.lineno, "replacement": "return an owned Vec<T> (copy into a result list)"}])
+                        return
 
 
 # ---------------------------------------------------------------------------
@@ -918,6 +1049,8 @@ def collect_module(tree: ast.Module, sink: DiagnosticSink, search_dirs=None, paw
                 mod.fconsts[name] = (v, F64)
             elif isinstance(v, str):
                 mod.fconsts[name] = (v, STR_VIEW)
+            elif isinstance(v, bytes):
+                mod.fconsts[name] = (v, BYTES_VIEW)
         elif isinstance(node, ast.ClassDef) and "struct" in _decorators(node):
             fields = []
             for st in node.body:
@@ -982,6 +1115,10 @@ def annotation_str(t: Type) -> str:
         return f"list[{annotation_str(t.elem)}, {t.n}]"
     if isinstance(t, StrOwned):
         return "String"
+    if isinstance(t, BytesOwned):
+        return "Bytes"
+    if isinstance(t, HandleT):
+        return t.fmt()
     if isinstance(t, (Vec, StackVec)):
         return f"Vec[{annotation_str(t.elem)}]"
     return display(t)
@@ -991,8 +1128,14 @@ def compatible_return(declared: Type, inferred: Type) -> bool:
     declared, inferred = resolve(declared), resolve(inferred)
     if declared == inferred or inferred == UNKNOWN:
         return True
+    if isinstance(inferred, Span) and inferred.elem == UNKNOWN and (isinstance(declared, Span) or declared in (STR_VIEW, BYTES_VIEW)):
+        return True
     if is_numeric(declared) and is_numeric(inferred):
         return True                                   # numeric results are coerced to the declared type
+    if isinstance(declared, BytesOwned) and isinstance(inferred, (Vec, StackVec)) and inferred.elem == U8:
+        return True
+    if isinstance(inferred, BytesOwned) and isinstance(declared, (Vec, StackVec)) and declared.elem == U8:
+        return True
     if isinstance(declared, (Vec, StackVec)) and isinstance(inferred, (Vec, StackVec)):
         return declared.elem == inferred.elem
     return False
@@ -1050,7 +1193,7 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                     r = _alias_root(a, sl)
                     if r is not None:
                         t = resolve(mod.expr_types.get(id(a), UNKNOWN))
-                        if is_aggregate(t) or isinstance(t, Span) or t == STR_VIEW or t == UNKNOWN:
+                        if is_aggregate(t) or isinstance(t, (Span, HandleT)) or t in (STR_VIEW, BYTES_VIEW, UNKNOWN):
                             borrows.append(r)
             for m in dict.fromkeys(muts):
                 if borrows.count(m) > 1:
@@ -1064,30 +1207,72 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
 
 
 def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
-    """PA_E041: catch reading a span/str_view after its reallocatable Vec/String owner was mutated."""
+    """PA_E041: catch reading a span/str_view after its reallocatable Vec/String/Map/Arena owner was mutated."""
     def _is_reallocatable(fi: FuncInfo, name: str) -> bool:
         loc = fi.locals.get(name)
         if loc is None:
             return False
         rt = resolve(loc.type)
-        return isinstance(rt, (Vec, StackVec))  # includes StrOwned, CSR Vec[Vec[T]], and StackVec
+        return isinstance(rt, (Vec, StackVec)) or (isinstance(rt, HandleT) and rt.reallocatable)
+
+    def _unwrap_mut(expr):
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "mut" and expr.args:
+            return expr.args[0]
+        return expr
 
     def _span_source(expr, active: dict, fi: FuncInfo) -> Optional[str]:
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "span" \
-                and expr.args and isinstance(expr.args[0], ast.Name):
-            base = expr.args[0].id
-            return active[base][0] if base in active else base
+        expr = _unwrap_mut(expr)
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            fname = expr.func.id
+            if fname == "span" and expr.args:
+                base = _span_source(expr.args[0], active, fi)
+                if base is not None:
+                    return base
+                a0 = _unwrap_mut(expr.args[0])
+                if isinstance(a0, ast.Name):
+                    return active[a0.id][0] if a0.id in active else a0.id
+            elif fname in STDLIB_PRIMITIVES and STDLIB_PRIMITIVES[fname].borrows_arg is not None:
+                bi = STDLIB_PRIMITIVES[fname].borrows_arg
+                if bi < len(expr.args):
+                    a = _unwrap_mut(expr.args[bi])
+                    if isinstance(a, ast.Name):
+                        return active[a.id][0] if a.id in active else a.id
+                    return _span_source(a, active, fi)
+            elif fname in mod.funcs and mod.funcs[fname].borrows_param is not None:
+                bi = mod.funcs[fname].borrows_param
+                if bi < len(expr.args):
+                    a = _unwrap_mut(expr.args[bi])
+                    if isinstance(a, ast.Name):
+                        return active[a.id][0] if a.id in active else a.id
+                    return _span_source(a, active, fi)
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) \
+                and expr.func.attr in ("get", "key_at", "val_at") and isinstance(expr.func.value, ast.Name):
+            base = expr.func.value.id
+            loc = fi.locals.get(base)
+            if loc is not None and isinstance(resolve(loc.type), MapT):
+                rt = resolve(mod.expr_types.get(id(expr), UNKNOWN))
+                if rt in (STR_VIEW, BYTES_VIEW):
+                    return active[base][0] if base in active else base
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice) and isinstance(expr.value, ast.Name):
             base = expr.value.id
             return active[base][0] if base in active else base
         if isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Tuple) and isinstance(expr.value, ast.Name):
             base = expr.value.id
             loc = fi.locals.get(base)
-            if loc is not None and is_csr(loc.type):
+            if loc is not None and (is_csr(loc.type) or (isinstance(resolve(loc.type), MapT) and isinstance(resolve(loc.type).val, StrOwned))):
                 return base
         if isinstance(expr, ast.Name) and expr.id in active:
             return active[expr.id][0]
         return None
+
+    def _call_preserves_views(call: ast.Call) -> bool:
+        if isinstance(call.func, ast.Name):
+            fn = call.func.id
+            if fn in STDLIB_PRIMITIVES and STDLIB_PRIMITIVES[fn].preserves_views:
+                return True
+            if fn in mod.funcs and mod.funcs[fn].preserves_views:
+                return True
+        return False
 
     for fi in mod.funcs.values():
         if not fi.span_locals:
@@ -1122,12 +1307,18 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
         def check_call_muts(expr, active: dict, invalid: dict) -> None:
             if expr is None:
                 return
+            skip_mut_ids: set[int] = set()
+            for x in ast.walk(expr):
+                if isinstance(x, ast.Call) and _call_preserves_views(x):
+                    for a in x.args:
+                        if isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut":
+                            skip_mut_ids.add(id(a))
             for x in ast.walk(expr):
                 if isinstance(x, ast.Call):
-                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear") \
+                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete") \
                             and isinstance(x.func.value, ast.Name):
                         invalidate_owner(x.func.value.id, x.lineno, active, invalid)
-                    elif isinstance(x.func, ast.Name) and x.func.id == "mut" and x.args \
+                    elif isinstance(x.func, ast.Name) and x.func.id == "mut" and id(x) not in skip_mut_ids and x.args \
                             and isinstance(x.args[0], ast.Name):
                         invalidate_owner(x.args[0].id, x.lineno, active, invalid)
 
@@ -1150,6 +1341,10 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                                 invalidate_owner(t.id, s.lineno, active, invalid)
                         else:
                             check_reads(t, invalid)
+                            if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                                loc = fi.locals.get(t.value.id)
+                                if loc is not None and isinstance(resolve(loc.type), MapT):
+                                    invalidate_owner(t.value.id, s.lineno, active, invalid)
                 elif isinstance(s, ast.AugAssign):
                     check_reads(s.value, invalid)
                     check_call_muts(s.value, active, invalid)
@@ -1186,7 +1381,7 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
 
 
 def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
-    """PA_E072: a fresh String (concat / call result) may only be assigned, returned, or fused into a concat."""
+    """PA_E072: a fresh owned String / Bytes / HandleT must be assigned, returned, or fused into a concat."""
     for fi in mod.funcs.values():
         parents = {}
         for n in ast.walk(fi.node):
@@ -1197,7 +1392,8 @@ def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                 continue
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "mut":
                 continue
-            if not isinstance(resolve(mod.expr_types.get(id(n), UNKNOWN)), StrOwned):
+            nt = resolve(mod.expr_types.get(id(n), UNKNOWN))
+            if not isinstance(nt, (StrOwned, BytesOwned, HandleT)):
                 continue
             par = parents.get(id(n))
             fused = isinstance(par, ast.BinOp) and isinstance(par.op, ast.Add) and isinstance(n, ast.BinOp) \
@@ -1206,12 +1402,13 @@ def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                                                            and all(isinstance(t, ast.Name) for t in par.targets))
             if ok:
                 continue
-            what = "string concatenation" if isinstance(n, ast.BinOp) else f"call '{ast.unparse(n.func)}' returning a String"
-            sink.report("PA_E072", n, f"temporary String from {what} is never freed here",
-                        inferred_context={"expression": ast.unparse(n), "type": "String"},
-                        causal_chain=["the expression allocates an owned heap String",
+            tlabel = nt.fmt()
+            what = "string concatenation" if isinstance(n, ast.BinOp) else f"call '{ast.unparse(n.func)}' returning {tlabel}"
+            sink.report("PA_E072", n, f"temporary {tlabel} from {what} is never freed here",
+                        inferred_context={"expression": ast.unparse(n), "type": tlabel},
+                        causal_chain=[f"the expression allocates an owned heap {tlabel}",
                                       "it is used as an operand/argument, not bound to a local",
-                                      "RAII only frees locals, so the buffer would leak"],
+                                      "RAII only frees locals, so the resource would leak"],
                         patches=[{"line": n.lineno, "action": "bind_to_local",
                                   "replacement": f"tmp = {ast.unparse(n)}\n# then use `tmp` here"}])
 
@@ -1226,7 +1423,7 @@ def build_hints(fi: FuncInfo) -> None:
             text = f": {display(t)} ({t.size}B flat)"
         elif isinstance(t, StackVec):
             text = f": {display(t)} (Zero-Heap)"
-        elif isinstance(t, Vec):
+        elif isinstance(t, (Vec, HandleT)):
             text = f": {display(t)} ({'RAII' if not loc.escapes else 'ownership -> caller'})"
         else:
             text = f": {display(t)}"

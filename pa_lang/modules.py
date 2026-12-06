@@ -19,8 +19,11 @@ from .paw import find_paw
 from .types import ALLOWED_IMPORT_ROOTS
 
 
+STDLIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "stdlib"))
+
+
 def extra_pa_search_dirs() -> list[str]:
-    """Return search directories from PA_PATH and installed pa_lang.libs entry points."""
+    """Return search directories from PA_PATH, installed pa_lang.libs entry points, and bundled stdlib."""
     dirs: list[str] = []
     env_path = os.environ.get("PA_PATH", "")
     if env_path:
@@ -44,6 +47,8 @@ def extra_pa_search_dirs() -> list[str]:
                     dirs.append(sp)
         except Exception:
             continue
+    if os.path.isdir(STDLIB_DIR) and STDLIB_DIR not in dirs:
+        dirs.append(STDLIB_DIR)
     return dirs
 
 

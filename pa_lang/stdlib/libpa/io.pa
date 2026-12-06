@@ -1,0 +1,109 @@
+"""Permission-controlled filesystem I/O, scoped FsDir capability handles, and stdio."""
+
+
+def io_enable_sandbox() -> void:
+    __pa_io_enable_sandbox()
+
+
+def io_allow_read(prefix) -> int:
+    return __pa_io_allow_read(prefix)
+
+
+def io_allow_write(prefix) -> int:
+    return __pa_io_allow_write(prefix)
+
+
+def io_allow_env(key) -> int:
+    return __pa_io_allow_env(key)
+
+
+def io_allow_net(host) -> int:
+    return __pa_io_allow_net(host)
+
+
+def io_lock_policy() -> void:
+    __pa_io_lock_policy()
+
+
+def io_last_error() -> int:
+    return __pa_io_last_error()
+
+
+def io_last_error_msg() -> str_view:
+    return __pa_io_last_error_msg()
+
+
+def fs_read_bytes(path) -> Bytes:
+    return __pa_fs_read_bytes(path)
+
+
+def fs_read_text(path) -> String:
+    return __pa_fs_read_text(path)
+
+
+def fs_write_bytes(path, data) -> int:
+    return __pa_fs_write_bytes(path, data)
+
+
+def fs_write_text(path, text) -> int:
+    return __pa_fs_write_bytes(path, text)
+
+
+def fs_append_bytes(path, data) -> int:
+    return __pa_fs_append_bytes(path, data)
+
+
+def fs_append_text(path, text) -> int:
+    return __pa_fs_append_bytes(path, text)
+
+
+def fs_exists(path) -> bool:
+    return __pa_fs_exists(path)
+
+
+def fs_file_size(path) -> int:
+    return __pa_fs_file_size(path)
+
+
+def fs_remove(path) -> int:
+    return __pa_fs_remove(path)
+
+
+def fs_mkdir(path) -> int:
+    return __pa_fs_mkdir(path)
+
+
+def fs_open_dir(root, writable) -> FsDir:
+    return __pa_fs_open_dir(root, writable)
+
+
+def fs_dir_ok(d) -> bool:
+    return __pa_fs_dir_ok(d)
+
+
+def fs_dir_read_bytes(d, rel_path) -> Bytes:
+    return __pa_fs_dir_read_bytes(d, rel_path)
+
+
+def fs_dir_read_text(d, rel_path) -> String:
+    return __pa_fs_dir_read_text(d, rel_path)
+
+
+def fs_dir_write_bytes(d, rel_path, data) -> int:
+    return __pa_fs_dir_write_bytes(d, rel_path, data)
+
+
+def fs_dir_write_text(d, rel_path, text) -> int:
+    return __pa_fs_dir_write_bytes(d, rel_path, text)
+
+
+def stdin_read_line() -> String:
+    return __pa_stdin_read_line()
+
+
+def stdin_read_all() -> String:
+    return __pa_stdin_read_all()
+
+
+def write_stderr(s) -> int:
+    return __pa_io_write_stderr(s)
