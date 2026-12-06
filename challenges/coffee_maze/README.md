@@ -58,11 +58,12 @@ Unlock once you have all 4 answers:
 **Day 0 Starter Hints (so you can crack & verify P2 and P3 immediately):**
 - **`--p2`**: 200M iterations of `p2_digest(x)` will crawl in pure Python, but a 15-line native solver using Pa's `for c in parallel(200):` finishes in ~3 seconds.
 - **`--p3`**: Don't try to brute-force `2^64` — every single operation in `p3_forward(x)` is invertible mod `2^64`, so you can step the 24 rounds backwards directly.
-- **`--p1` & `--p4`**: Zero hints for the first 24 hours. If still unsolved after 24 hours, hints for both will be posted on the challenge thread.
+- **`--p1` & `--p4`**: Zero hints for the first 24 hours. If still unsolved after 24 hours, hints for both will be posted in the [official scoreboard issue](https://github.com/palang-dev/pa/issues/1).
 
 ---
 
 ## Rules & Prize
 
-- **Prize:** First person to post the real `WINNER:PA2026-...` claim code + a short writeup on the launch thread (HN / X) wins a **$20 coffee** (local coffee gift card / GitHub Sponsors / USDC).
+- **Prize:** First person to post the real `WINNER:PA2026-...` claim code + a short writeup wins a **$20 coffee** (local coffee gift card / GitHub Sponsors / USDC).
+- **How to submit & claim:** Post your code + writeup in the [official submissions & writeups thread (Issue #1)](https://github.com/palang-dev/pa/issues/1) (or the launch thread — earliest valid timestamp wins), and include your GitHub handle / wallet or email **`hi@palang.dev`** after posting to claim.
 - Only the authentic MAC-verified claim code is valid; decoy codes generated from wrong paths will not pass verification.
