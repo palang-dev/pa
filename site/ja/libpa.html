@@ -326,11 +326,11 @@
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3">
             <div class="flex items-center gap-2.5 font-mono text-xs sm:text-[13px] overflow-x-auto min-w-0">
               <span class="text-accent select-none shrink-0">$</span>
-              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa dtw-pa ahocorasick-pa fft-pa bloom-pa geohash-pa hnsw-pa</code>
+              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa dtw-pa ahocorasick-pa fft-pa bloom-pa geohash-pa hnsw-pa dijkstra-pa</code>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <span id="selected-count" class="font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded tabular-nums">
-                10件選択
+                11件選択
               </span>
               <button
                 id="btn-copy-combined"
@@ -353,7 +353,7 @@
 
         <!-- Scaffold CTA under Catalog -->
         <div class="mt-8 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-          <span>全10パッケージにビルド済み <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheel、<code class="text-ink-secondary">.pyi</code> 型スタブ、純 <code class="text-ink-secondary">.pa</code> ソース、<code class="text-ink-secondary">loop-template/</code> を同梱。</span>
+          <span>全11パッケージにビルド済み <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheel、<code class="text-ink-secondary">.pyi</code> 型スタブ、純 <code class="text-ink-secondary">.pa</code> ソース、<code class="text-ink-secondary">loop-template/</code> を同梱。</span>
           <a
             href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
             target="_blank"
@@ -942,6 +942,26 @@
           '<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">search</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">k</span><span class="tok-op">=</span><span class="tok-id">10</span><span class="tok-op">)</span>  <span class="tok-cm"># SIMD 66 µs/query (384-D), 62 KB wheel</span>',
         pypiUrl: 'https://pypi.org/project/hnsw-pa/',
         sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/hnsw-pa',
+      },
+      {
+        name: 'dijkstra-pa',
+        importName: 'dijkstra_pa',
+        version: '0.1.0',
+        category: 'グラフ最短経路',
+        origin: '純 Pa クリーンルーム実装 · CSR Dijkstra & A*（4-ary 索引ヒープ・O(1) 世代リセット）',
+        description:
+          'Dijkstra、ユークリッド/Haversine A*、多始点 Voronoi、到達圏検索、バイナリ永続化を備えた依存ゼロ CSR 経路探索エンジン。',
+        metrics: [
+          { label: 'Dijkstra', value: '18.7×', accent: false },
+          { label: '純 Pa A*', value: '28.4×', accent: true },
+          { label: '純 Pa RSS', value: '4.0 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">from</span> <span class="tok-id">dijkstra_pa</span> <span class="tok-kw">import</span> <span class="tok-id">CSRGraph</span>\n' +
+          '<span class="tok-id">g</span> <span class="tok-op">=</span> <span class="tok-id">CSRGraph</span><span class="tok-op">.</span><span class="tok-id">from_edges</span><span class="tok-op">(</span><span class="tok-id">n</span><span class="tok-op">,</span> <span class="tok-id">edges</span><span class="tok-op">,</span> <span class="tok-id">coords</span><span class="tok-op">=(</span><span class="tok-id">xs</span><span class="tok-op">,</span> <span class="tok-id">ys</span><span class="tok-op">))</span>\n' +
+          '<span class="tok-id">dist</span><span class="tok-op">,</span> <span class="tok-id">path</span> <span class="tok-op">=</span> <span class="tok-id">g</span><span class="tok-op">.</span><span class="tok-id">astar</span><span class="tok-op">(</span><span class="tok-id">src</span><span class="tok-op">,</span> <span class="tok-id">dst</span><span class="tok-op">,</span> <span class="tok-id">metric</span><span class="tok-op">=</span><span class="tok-id">"haversine"</span><span class="tok-op">)</span>  <span class="tok-cm"># 55 KB wheel</span>',
+        pypiUrl: 'https://pypi.org/project/dijkstra-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/dijkstra-pa',
       },
     ];
 

@@ -1059,8 +1059,8 @@
         "\n              清空\n            "
       ],
       [
-        "10 selected",
-        "已选 10 项"
+        "11 selected",
+        "已选 11 项"
       ],
       [
         "<span>Copy Command</span>",
@@ -1071,8 +1071,8 @@
         "<span>预构建 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 10 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全部 10 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
+        "<span>All 11 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全部 11 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1317,6 +1317,22 @@
       [
         "label: 'Batch Search'",
         "label: '批量检索'"
+      ],
+      [
+        "category: 'Graph Routing'",
+        "category: '图路由搜索'"
+      ],
+      [
+        "origin: 'Clean-room Pa · CSR Dijkstra & A* (4-ary indexed heap, O(1) gen-reset)'",
+        "origin: '纯 Pa 净室实现 · CSR Dijkstra & A*（4-ary 索引小顶堆，O(1) 代数重置）'"
+      ],
+      [
+        "'Zero-dependency CSR shortest-path engine supporting Dijkstra, Euclidean/Haversine A*, multi-source Voronoi, bounded-radius isochrones, and binary persistence.'",
+        "'零依赖 CSR 图最短路引擎，支持 Dijkstra、欧式/球面 Haversine A*、多源 Voronoi 分区、等时圈半径检索与二进制图持久化。'"
+      ],
+      [
+        "label: 'Pure Pa A*'",
+        "label: '纯 Pa A*'"
       ],
       [
         "label: 'Single-call'",
