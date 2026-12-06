@@ -11,6 +11,7 @@ import copy
 import importlib.metadata
 import importlib.util
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -20,17 +21,15 @@ from .types import ALLOWED_IMPORT_ROOTS
 
 
 STDLIB_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "stdlib"))
+_ENTRY_POINT_CACHE: dict[tuple, tuple[str, ...]] = {}
 
 
-def extra_pa_search_dirs() -> list[str]:
-    """Return search directories from PA_PATH, installed pa_lang.libs entry points, and bundled stdlib."""
-    dirs: list[str] = []
-    env_path = os.environ.get("PA_PATH", "")
-    if env_path:
-        for p in env_path.split(os.pathsep):
-            p = p.strip()
-            if p and os.path.isdir(p) and p not in dirs:
-                dirs.append(os.path.abspath(p))
+def _cached_entry_point_dirs() -> tuple[str, ...]:
+    key = (tuple(sys.path), importlib.metadata.entry_points)
+    cached = _ENTRY_POINT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    out: list[str] = []
     try:
         eps = importlib.metadata.entry_points(group="pa_lang.libs")
     except Exception:
@@ -43,10 +42,27 @@ def extra_pa_search_dirs() -> list[str]:
             paths = [val] if isinstance(val, (str, os.PathLike)) else list(val)
             for p in paths:
                 sp = os.path.abspath(os.fspath(p))
-                if os.path.isdir(sp) and sp not in dirs:
-                    dirs.append(sp)
+                if os.path.isdir(sp) and sp not in out:
+                    out.append(sp)
         except Exception:
             continue
+    res = tuple(out)
+    _ENTRY_POINT_CACHE[key] = res
+    return res
+
+
+def extra_pa_search_dirs() -> list[str]:
+    """Return search directories from PA_PATH, installed pa_lang.libs entry points, and bundled stdlib."""
+    dirs: list[str] = []
+    env_path = os.environ.get("PA_PATH", "")
+    if env_path:
+        for p in env_path.split(os.pathsep):
+            p = p.strip()
+            if p and os.path.isdir(p) and p not in dirs:
+                dirs.append(os.path.abspath(p))
+    for sp in _cached_entry_point_dirs():
+        if sp not in dirs:
+            dirs.append(sp)
     if os.path.isdir(STDLIB_DIR) and STDLIB_DIR not in dirs:
         dirs.append(STDLIB_DIR)
     return dirs
