@@ -1,0 +1,513 @@
+"""Stage 0 Bootstrap Python-indentation Lexer for the Pa language subset."""
+
+from pa_ast import (
+    KW_AND,
+    KW_AS,
+    KW_BREAK,
+    KW_CLASS,
+    KW_CONTINUE,
+    KW_DEF,
+    KW_ELIF,
+    KW_ELSE,
+    KW_FALSE,
+    KW_FOR,
+    KW_FROM,
+    KW_IF,
+    KW_IMPORT,
+    KW_IN,
+    KW_IS,
+    KW_NONE,
+    KW_NOT,
+    KW_OR,
+    KW_PASS,
+    KW_RETURN,
+    KW_TRUE,
+    KW_WHILE,
+    TK_AMP,
+    TK_ARROW,
+    TK_AT,
+    TK_AUG_EQ,
+    TK_BYTES,
+    TK_CARET,
+    TK_COLON,
+    TK_COMMA,
+    TK_DEDENT,
+    TK_DOT,
+    TK_DSLASH,
+    TK_DSTAR,
+    TK_EOF,
+    TK_EQ,
+    TK_EQEQ,
+    TK_FLOAT,
+    TK_GE,
+    TK_GT,
+    TK_IDENT,
+    TK_INDENT,
+    TK_INT,
+    TK_LBRACE,
+    TK_LBRACK,
+    TK_LE,
+    TK_LPAREN,
+    TK_LSHIFT,
+    TK_LT,
+    TK_MINUS,
+    TK_NEQ,
+    TK_NL,
+    TK_PERCENT,
+    TK_PIPE,
+    TK_PLUS,
+    TK_RBRACE,
+    TK_RBRACK,
+    TK_RPAREN,
+    TK_RSHIFT,
+    TK_SEMI,
+    TK_SLASH,
+    TK_STAR,
+    TK_STR,
+    TK_TILDE,
+    Token,
+)
+
+
+@struct
+class ScanPos:
+    pos: int
+    line: int
+
+
+@struct
+class OpTok:
+    kind: int
+    adv: int
+
+
+@struct
+class LexCtx:
+    indent_stack: Vec[int]
+    pos: int
+    line: int
+    line_start: int
+    bdepth: int
+    at_bol: int
+
+
+def is_ident_start(c) -> bool:
+    if c >= 97 and c <= 122:
+        return True
+    if c >= 65 and c <= 90:
+        return True
+    return c == 95 or c >= 128
+
+
+def is_ident_cont(c) -> bool:
+    return is_ident_start(c) or (c >= 48 and c <= 57)
+
+
+def is_digit(c) -> bool:
+    return c >= 48 and c <= 57
+
+
+def is_str_pfx(c) -> bool:
+    return c == 114 or c == 82 or c == 98 or c == 66 or c == 117 or c == 85 or c == 102 or c == 70
+
+
+def is_b_pfx(c) -> bool:
+    return c == 98 or c == 66
+
+
+def kw_len_2_3(s) -> int:
+    if s == "if":
+        return KW_IF
+    if s == "in":
+        return KW_IN
+    if s == "or":
+        return KW_OR
+    if s == "as":
+        return KW_AS
+    if s == "is":
+        return KW_IS
+    if s == "def":
+        return KW_DEF
+    if s == "for":
+        return KW_FOR
+    if s == "and":
+        return KW_AND
+    if s == "not":
+        return KW_NOT
+    return TK_IDENT
+
+
+def kw_len_4_5(s) -> int:
+    if s == "elif":
+        return KW_ELIF
+    if s == "else":
+        return KW_ELSE
+    if s == "from":
+        return KW_FROM
+    if s == "pass":
+        return KW_PASS
+    if s == "True":
+        return KW_TRUE
+    if s == "None":
+        return KW_NONE
+    if s == "while":
+        return KW_WHILE
+    if s == "class":
+        return KW_CLASS
+    if s == "break":
+        return KW_BREAK
+    if s == "False":
+        return KW_FALSE
+    return TK_IDENT
+
+
+def kw_len_6_plus(s) -> int:
+    if s == "return":
+        return KW_RETURN
+    if s == "import":
+        return KW_IMPORT
+    if s == "continue":
+        return KW_CONTINUE
+    return TK_IDENT
+
+
+def classify_kw(src, start, length) -> int:
+    if length < 2 or length > 8:
+        return TK_IDENT
+    s = src[start:start + length]
+    if length <= 3:
+        return kw_len_2_3(s)
+    if length <= 5:
+        return kw_len_4_5(s)
+    return kw_len_6_plus(s)
+
+
+def push_tok(toks, kind, start, length, line, col) -> void:
+    toks.append(Token(kind=int32(kind), start=int32(start), length=int32(length), line=int32(line), col=int32(col)))
+
+
+def scan_string(src, pos, line, quote, triple) -> ScanPos:
+    n = len(src)
+    cur = pos
+    cur_line = line
+    while cur < n:
+        c = int(src[cur])
+        if c == 92:
+            if cur + 1 < n and int(src[cur + 1]) == 10:
+                cur_line = cur_line + 1
+            cur = cur + 2
+            continue
+        if c == 10:
+            cur_line = cur_line + 1
+            cur = cur + 1
+            if not triple:
+                break
+            continue
+        if c == quote:
+            if not triple:
+                return ScanPos(pos=cur + 1, line=cur_line)
+            if cur + 2 < n and int(src[cur + 1]) == quote and int(src[cur + 2]) == quote:
+                return ScanPos(pos=cur + 3, line=cur_line)
+        cur = cur + 1
+    return ScanPos(pos=cur, line=cur_line)
+
+
+def scan_number(src, pos, toks, line, col) -> int:
+    n = len(src)
+    cur = pos
+    is_flt = False
+    is_hex = pos + 1 < n and int(src[pos]) == 48 and (int(src[pos + 1]) == 120 or int(src[pos + 1]) == 88)
+    while cur < n:
+        c = int(src[cur])
+        if c == 46:
+            is_flt = True
+            cur = cur + 1
+        elif not is_hex and (c == 101 or c == 69):
+            is_flt = True
+            if cur + 1 < n and (int(src[cur + 1]) == 43 or int(src[cur + 1]) == 45):
+                cur = cur + 2
+            else:
+                cur = cur + 1
+        elif is_ident_cont(c):
+            cur = cur + 1
+        else:
+            break
+    tk = TK_FLOAT if is_flt else TK_INT
+    push_tok(toks=mut(toks), kind=tk, start=pos, length=cur - pos, line=line, col=col)
+    return cur
+
+
+def punct_kind_a(c) -> int:
+    if c == 40:
+        return TK_LPAREN
+    if c == 41:
+        return TK_RPAREN
+    if c == 91:
+        return TK_LBRACK
+    if c == 93:
+        return TK_RBRACK
+    if c == 123:
+        return TK_LBRACE
+    if c == 125:
+        return TK_RBRACE
+    if c == 58:
+        return TK_COLON
+    if c == 44:
+        return TK_COMMA
+    if c == 46:
+        return TK_DOT
+    return TK_SEMI
+
+
+def punct_kind_b(c) -> int:
+    if c == 64:
+        return TK_AT
+    if c == 61:
+        return TK_EQ
+    if c == 43:
+        return TK_PLUS
+    if c == 45:
+        return TK_MINUS
+    if c == 42:
+        return TK_STAR
+    if c == 47:
+        return TK_SLASH
+    if c == 37:
+        return TK_PERCENT
+    if c == 38:
+        return TK_AMP
+    if c == 124:
+        return TK_PIPE
+    return punct_kind_c(c)
+
+
+def punct_kind_c(c) -> int:
+    if c == 94:
+        return TK_CARET
+    if c == 126:
+        return TK_TILDE
+    if c == 60:
+        return TK_LT
+    if c == 62:
+        return TK_GT
+    return punct_kind_a(c)
+
+
+def scan_double_op(c, nxt, nxt2) -> OpTok:
+    if c == 42 and nxt == 42:
+        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_DSTAR, adv=3 if nxt2 == 61 else 2)
+    if c == 47 and nxt == 47:
+        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_DSLASH, adv=3 if nxt2 == 61 else 2)
+    if c == 60 and nxt == 60:
+        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_LSHIFT, adv=3 if nxt2 == 61 else 2)
+    if c == 62 and nxt == 62:
+        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_RSHIFT, adv=3 if nxt2 == 61 else 2)
+    return OpTok(kind=0, adv=0)
+
+
+def scan_eq_op(c, nxt) -> OpTok:
+    if c == 45 and nxt == 62:
+        return OpTok(kind=TK_ARROW, adv=2)
+    if nxt != 61:
+        return OpTok(kind=0, adv=0)
+    if c == 61:
+        return OpTok(kind=TK_EQEQ, adv=2)
+    if c == 33:
+        return OpTok(kind=TK_NEQ, adv=2)
+    if c == 60:
+        return OpTok(kind=TK_LE, adv=2)
+    if c == 62:
+        return OpTok(kind=TK_GE, adv=2)
+    if c == 43 or c == 45 or c == 42 or c == 47 or c == 37 or c == 38 or c == 124 or c == 94:
+        return OpTok(kind=TK_AUG_EQ, adv=2)
+    return OpTok(kind=0, adv=0)
+
+
+def scan_op(src, pos) -> OpTok:
+    n = len(src)
+    c = int(src[pos])
+    nxt = int(src[pos + 1]) if pos + 1 < n else 0
+    nxt2 = int(src[pos + 2]) if pos + 2 < n else 0
+    d = scan_double_op(c, nxt, nxt2)
+    if d.adv > 0:
+        return d
+    eq = scan_eq_op(c, nxt)
+    if eq.adv > 0:
+        return eq
+    return OpTok(kind=punct_kind_b(c), adv=1)
+
+
+def check_str_pfx(src, pos) -> int:
+    n = len(src)
+    if not is_str_pfx(int(src[pos])):
+        return 0
+    if pos + 1 < n:
+        c1 = int(src[pos + 1])
+        if c1 == 34 or c1 == 39:
+            return 1
+        if is_str_pfx(c1) and pos + 2 < n and (int(src[pos + 2]) == 34 or int(src[pos + 2]) == 39):
+            return 2
+    return 0
+
+
+def lex_string(src, pos, line, col, pfx_len, toks) -> ScanPos:
+    n = len(src)
+    qpos = pos + pfx_len
+    q = int(src[qpos])
+    triple = qpos + 2 < n and int(src[qpos + 1]) == q and int(src[qpos + 2]) == q
+    is_bytes = (pfx_len >= 1 and is_b_pfx(int(src[pos]))) or (pfx_len == 2 and is_b_pfx(int(src[pos + 1])))
+    sp = scan_string(src=src, pos=qpos + (3 if triple else 1), line=line, quote=q, triple=triple)
+    push_tok(toks=mut(toks), kind=TK_BYTES if is_bytes else TK_STR, start=pos, length=sp.pos - pos, line=line, col=col)
+    return sp
+
+
+def sync_indent(indent, line, st, toks) -> void:
+    top = st.indent_stack[len(st.indent_stack) - 1]
+    if indent > top:
+        st.indent_stack.append(indent)
+        push_tok(toks=mut(toks), kind=TK_INDENT, start=0, length=0, line=line, col=indent)
+        return
+    while len(st.indent_stack) > 1 and indent < st.indent_stack[len(st.indent_stack) - 1]:
+        st.indent_stack.pop()
+        push_tok(toks=mut(toks), kind=TK_DEDENT, start=0, length=0, line=line, col=indent)
+
+
+def skip_bol(src, st, toks) -> void:
+    n = len(src)
+    while st.pos < n:
+        col = 0
+        while st.pos < n:
+            c = int(src[st.pos])
+            if c == 32:
+                col = col + 1
+                st.pos = st.pos + 1
+            elif c == 9:
+                col = (col // 8 + 1) * 8
+                st.pos = st.pos + 1
+            else:
+                break
+        if st.pos >= n:
+            return
+        c = int(src[st.pos])
+        if c == 35:
+            while st.pos < n and int(src[st.pos]) != 10:
+                st.pos = st.pos + 1
+            if st.pos < n:
+                st.pos = st.pos + 1
+                st.line = st.line + 1
+            continue
+        if c == 13 or c == 10:
+            if c == 13 and st.pos + 1 < n and int(src[st.pos + 1]) == 10:
+                st.pos = st.pos + 2
+            else:
+                st.pos = st.pos + 1
+            st.line = st.line + 1
+            continue
+        sync_indent(indent=col, line=st.line, st=mut(st), toks=mut(toks))
+        st.line_start = st.pos - col
+        return
+
+
+def bracket_delta(tk) -> int:
+    if tk == TK_LPAREN or tk == TK_LBRACK or tk == TK_LBRACE:
+        return 1
+    if tk == TK_RPAREN or tk == TK_RBRACK or tk == TK_RBRACE:
+        return -1
+    return 0
+
+
+def lex_one(src, st, toks) -> void:
+    n = len(src)
+    c = int(src[st.pos])
+    col = st.pos - st.line_start
+    if c == 34 or c == 39:
+        sp = lex_string(src=src, pos=st.pos, line=st.line, col=col, pfx_len=0, toks=mut(toks))
+        st.pos = sp.pos
+        st.line = sp.line
+        return
+    pfx = check_str_pfx(src, st.pos)
+    if pfx > 0:
+        sp = lex_string(src=src, pos=st.pos, line=st.line, col=col, pfx_len=pfx, toks=mut(toks))
+        st.pos = sp.pos
+        st.line = sp.line
+        return
+    if is_ident_start(c):
+        end = st.pos + 1
+        while end < n and is_ident_cont(int(src[end])):
+            end = end + 1
+        kw = classify_kw(src, st.pos, end - st.pos)
+        push_tok(toks=mut(toks), kind=kw, start=st.pos, length=end - st.pos, line=st.line, col=col)
+        st.pos = end
+        return
+    if is_digit(c) or (c == 46 and st.pos + 1 < n and is_digit(int(src[st.pos + 1]))):
+        st.pos = scan_number(src=src, pos=st.pos, toks=mut(toks), line=st.line, col=col)
+        return
+    ot = scan_op(src, st.pos)
+    push_tok(toks=mut(toks), kind=ot.kind, start=st.pos, length=ot.adv, line=st.line, col=col)
+    st.bdepth = max(0, st.bdepth + bracket_delta(ot.kind))
+    st.pos = st.pos + ot.adv
+
+
+def handle_nl(st, toks) -> void:
+    if st.bdepth == 0 and len(toks) > 0:
+        lk = int(toks[len(toks) - 1].kind)
+        if lk != TK_NL and lk != TK_INDENT and lk != TK_DEDENT:
+            push_tok(toks=mut(toks), kind=TK_NL, start=st.pos, length=1, line=st.line, col=st.pos - st.line_start)
+    st.pos = st.pos + 1
+    st.line = st.line + 1
+    st.line_start = st.pos
+    if st.bdepth == 0:
+        st.at_bol = 1
+
+
+def handle_backslash(src, st) -> void:
+    n = len(src)
+    st.pos = st.pos + 1
+    if st.pos < n and int(src[st.pos]) == 13:
+        st.pos = st.pos + 1
+    if st.pos < n and int(src[st.pos]) == 10:
+        st.pos = st.pos + 1
+        st.line = st.line + 1
+        st.line_start = st.pos
+
+
+def emit_eof(n, st, toks) -> int:
+    if len(toks) > 0:
+        lk = int(toks[len(toks) - 1].kind)
+        if lk != TK_NL and lk != TK_DEDENT:
+            push_tok(toks=mut(toks), kind=TK_NL, start=n, length=0, line=st.line, col=0)
+    while len(st.indent_stack) > 1:
+        st.indent_stack.pop()
+        push_tok(toks=mut(toks), kind=TK_DEDENT, start=n, length=0, line=st.line, col=0)
+    eof_i = len(toks)
+    push_tok(toks=mut(toks), kind=TK_EOF, start=n, length=0, line=st.line, col=0)
+    return eof_i
+
+
+def lex_pa(src, toks) -> int:
+    """Lex `src` into `toks` and return the index of the final TK_EOF token."""
+    n = len(src)
+    st = LexCtx(indent_stack=[], pos=0, line=1, line_start=0, bdepth=0, at_bol=1)
+    st.indent_stack.append(0)
+    while st.pos < n:
+        if st.at_bol == 1 and st.bdepth == 0:
+            skip_bol(src=src, st=mut(st), toks=mut(toks))
+            st.at_bol = 0
+            if st.pos >= n:
+                break
+        c = int(src[st.pos])
+        if c == 32 or c == 9 or c == 13:
+            st.pos = st.pos + 1
+            continue
+        if c == 35:
+            while st.pos < n and int(src[st.pos]) != 10:
+                st.pos = st.pos + 1
+            continue
+        if c == 92:
+            handle_backslash(src=src, st=mut(st))
+            continue
+        if c == 10:
+            handle_nl(st=mut(st), toks=mut(toks))
+            continue
+        lex_one(src=src, st=mut(st), toks=mut(toks))
+    return emit_eof(n=n, st=mut(st), toks=mut(toks))

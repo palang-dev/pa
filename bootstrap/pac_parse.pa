@@ -1,0 +1,148 @@
+"""Stage 0 Bootstrap standalone zero-Python native Pa parser CLI (`pac_parse`).
+
+Build:
+    pac build bootstrap/pac_parse.pa --mode prod -o bootstrap/pac_parse
+
+Usage:
+    ./bootstrap/pac_parse <file1.pa> [file2.pa ...]
+    ./bootstrap/pac_parse --bench <iters> <file1.pa> [file2.pa ...]
+"""
+
+from libpa.cli import cli_arg, cli_argc
+from libpa.io import fs_read_text, write_stderr
+from libpa.json import (
+    jw_begin_arr,
+    jw_begin_obj,
+    jw_bool_field,
+    jw_end_arr,
+    jw_end_obj,
+    jw_float_field,
+    jw_int_field,
+    jw_key,
+    jw_new,
+    jw_str_field,
+    jw_view,
+)
+from libpa.string import str_parse_i64
+from libpa.time import now_ns
+from pa_ast import ND_FUNC_DEF, ND_IMPORT, ND_IMPORT_FROM, ND_STRUCT_DEF
+from pa_parse import parse_source
+
+
+def emit_file_report(jw, path, src, ctx) -> bool:
+    funcs = 0
+    structs = 0
+    imports = 0
+    for nd in ctx.nodes:
+        tg = int(nd.tag)
+        if tg == ND_FUNC_DEF:
+            funcs = funcs + 1
+        elif tg == ND_STRUCT_DEF:
+            structs = structs + 1
+        elif tg == ND_IMPORT or tg == ND_IMPORT_FROM:
+            imports = imports + 1
+
+    ok = len(ctx.errors) == 0
+    jw_begin_obj(mut(jw))
+    jw_str_field(mut(jw), "file", path)
+    jw_bool_field(mut(jw), "ok", ok)
+    jw_int_field(mut(jw), "bytes", len(src))
+    jw_int_field(mut(jw), "tokens", len(ctx.toks))
+    jw_int_field(mut(jw), "nodes", len(ctx.nodes))
+    jw_int_field(mut(jw), "funcs", funcs)
+    jw_int_field(mut(jw), "structs", structs)
+    jw_int_field(mut(jw), "imports", imports)
+    jw_int_field(mut(jw), "errors", len(ctx.errors))
+
+    jw_key(mut(jw), "defs")
+    jw_begin_arr(mut(jw))
+    for nd in ctx.nodes:
+        tg = int(nd.tag)
+        if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
+            t = ctx.toks[int(nd.tok_idx)]
+            nm = src[int(t.start):int(t.start) + int(t.length)]
+            jw_begin_obj(mut(jw))
+            jw_str_field(mut(jw), "kind", "def" if tg == ND_FUNC_DEF else "struct")
+            jw_str_field(mut(jw), "name", nm)
+            jw_int_field(mut(jw), "line", int(nd.line))
+            jw_end_obj(mut(jw))
+    jw_end_arr(mut(jw))
+
+    jw_key(mut(jw), "diagnostics")
+    jw_begin_arr(mut(jw))
+    for err in ctx.errors:
+        jw_begin_obj(mut(jw))
+        jw_str_field(mut(jw), "code", "PA_E000")
+        jw_int_field(mut(jw), "line", int(err.line))
+        jw_int_field(mut(jw), "col", int(err.col) + 1)
+        jw_int_field(mut(jw), "expected_tok_kind", int(err.err_kind))
+        jw_end_obj(mut(jw))
+    jw_end_arr(mut(jw))
+
+    jw_end_obj(mut(jw))
+    return ok
+
+
+def run_bench(iters, start_arg, argc) -> int:
+    total_bytes = 0
+    total_toks = 0
+    total_nodes = 0
+    total_errs = 0
+    t0 = now_ns()
+    for _ in range(iters):
+        i = start_arg
+        while i < argc:
+            path = cli_arg(i)
+            src = fs_read_text(path)
+            ctx = parse_source(src)
+            total_bytes = total_bytes + len(src)
+            total_toks = total_toks + len(ctx.toks)
+            total_nodes = total_nodes + len(ctx.nodes)
+            total_errs = total_errs + len(ctx.errors)
+            i = i + 1
+    dt_ns = now_ns() - t0
+    elapsed_ms = float(dt_ns) / 1000000.0
+    mb_s = (float(total_bytes) / 1048576.0) / (float(dt_ns) / 1000000000.0) if dt_ns > 0 else 0.0
+
+    jw = jw_new(512)
+    jw_begin_obj(mut(jw))
+    jw_int_field(mut(jw), "files", argc - start_arg)
+    jw_int_field(mut(jw), "iterations", iters)
+    jw_int_field(mut(jw), "total_bytes", total_bytes)
+    jw_int_field(mut(jw), "total_tokens", total_toks)
+    jw_int_field(mut(jw), "total_nodes", total_nodes)
+    jw_int_field(mut(jw), "total_errors", total_errs)
+    jw_float_field(mut(jw), "elapsed_ms", elapsed_ms)
+    jw_float_field(mut(jw), "mb_per_sec", mb_s)
+    jw_end_obj(mut(jw))
+    print(jw_view(jw))
+    return 0 if total_errs == 0 else 1
+
+
+def main() -> int:
+    argc = cli_argc()
+    if argc < 2:
+        write_stderr("usage: pac_parse [--bench N] <file1.pa> [file2.pa ...]\n")
+        return 2
+    if cli_arg(1) == "--bench":
+        if argc < 4:
+            write_stderr("usage: pac_parse --bench <iters> <file1.pa> ...\n")
+            return 2
+        iters = str_parse_i64(cli_arg(2))
+        return run_bench(iters=iters, start_arg=3, argc=argc)
+
+    jw = jw_new(4096)
+    jw_begin_arr(mut(jw))
+    all_ok = True
+    i = 1
+    while i < argc:
+        path = cli_arg(i)
+        src = fs_read_text(path)
+        ctx = parse_source(src)
+        ok = emit_file_report(jw=mut(jw), path=path, src=src, ctx=ctx)
+        if not ok:
+            all_ok = False
+        i = i + 1
+    jw_end_arr(mut(jw))
+    print(jw_view(jw))
+    return 0 if all_ok else 1
