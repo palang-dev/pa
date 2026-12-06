@@ -17,6 +17,8 @@
 
 <p align="center">
   <a href="https://pypi.org/project/pa-compiler/"><img src="https://img.shields.io/pypi/v/pa-compiler?style=flat-square&color=C4B5FD&labelColor=111113" alt="PyPI version" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=palang-dev.pa-lang"><img src="https://img.shields.io/visual-studio-marketplace/v/palang-dev.pa-lang?style=flat-square&label=VS%20Code&color=C4B5FD&labelColor=111113" alt="VS Code Marketplace" /></a>
+  <a href="https://open-vsx.org/extension/palang-dev/pa-lang"><img src="https://img.shields.io/open-vsx/v/palang-dev/pa-lang?style=flat-square&label=Open%20VSX&color=52525B&labelColor=111113" alt="Open VSX" /></a>
   <a href="https://pypi.org/project/pa-compiler/"><img src="https://img.shields.io/pypi/pyversions/pa-compiler?style=flat-square&color=52525B&labelColor=111113" alt="Python 3.10-3.14" /></a>
   <a href="https://github.com/palang-dev/pa/blob/main/LICENSE"><img src="https://img.shields.io/github/license/palang-dev/pa?style=flat-square&color=52525B&labelColor=111113" alt="MIT License" /></a>
   <a href="https://palang.dev/ja/"><img src="https://img.shields.io/badge/docs-palang.dev-C4B5FD?style=flat-square&labelColor=111113" alt="Documentation" /></a>
@@ -113,6 +115,10 @@ pac run --mode prod hello.pa   # prod モード（AOT LLVM -O2 最適化）
   ```bash
   pac skill --install claude     # cursor, codex, copilot, antigravity にも対応
   pac check --fix hello.pa && pac check --ai-diagnostic --compact hello.pa
+  ```
+- **エディタ拡張機能をインストール**（[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=palang-dev.pa-lang) · [Open VSX](https://open-vsx.org/extension/palang-dev/pa-lang) — VS Code / Cursor / Antigravity / VSCodium 対応）：
+  ```bash
+  code --install-extension palang-dev.pa-lang
   ```
 
 `.paw` Python ブリッジ、ビルド済み [`libpa`](https://github.com/palang-dev/libpa) wheel、`@parallel` マルチコア並列ループ、`--bundle` 配布の詳細は [クイックスタートガイド](https://palang.dev/ja/quickstart.html) をご覧ください。
