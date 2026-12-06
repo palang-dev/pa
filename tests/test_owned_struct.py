@@ -179,12 +179,21 @@ def test_owned_struct_static_safety_rules() -> None:
     e070 = [d for d in check_source(s_alias, "alias.pa") if d.code == "PA_E070"]
     assert len(e070) >= 3
 
-    # 3. Returning owned struct in Phase 1 -> PA_E070
+    # 3. Returning borrowed param or extracted field of owned struct -> PA_E070
     s_ret = (
-        "@struct\nclass C:\n    nums: Vec[int]\n\n"
-        "def mk() -> C:\n    c = C(nums=[])\n    return c\n"
+        "@struct\nclass Inner:\n    nums: Vec[int]\n\n"
+        "@struct\nclass Outer:\n    inner: Inner\n\n"
+        "def bad_param(c) -> Inner:\n    return c\n\n"
+        "def bad_field(o) -> Inner:\n    return o.inner\n\n"
+        "def main() -> int:\n"
+        "    x = Inner(nums=[])\n"
+        "    y = Outer(inner=Inner(nums=[]))\n"
+        "    a = bad_param(x)\n"
+        "    b = bad_field(y)\n"
+        "    return len(a.nums) + len(b.nums)\n"
     )
-    assert any(d.code == "PA_E070" for d in check_source(s_ret, "ret.pa"))
+    e070_ret = [d for d in check_source(s_ret, "ret.pa") if d.code == "PA_E070"]
+    assert len(e070_ret) >= 2
 
     # 4. Vec / list of owned struct -> PA_E031
     s_vec = (
@@ -228,3 +237,76 @@ def test_owned_struct_static_safety_rules() -> None:
         "    return s[0]\n"
     )
     assert any(d.code == "PA_E041" for d in check_source(s_inv, "inv.pa"))
+
+    # 8. Unbound call returning owned struct -> PA_E072
+    s_unbound_ret = (
+        "@struct\nclass C:\n    nums: Vec[int]\n\n"
+        "def mk() -> C:\n    return C(nums=[])\n\n"
+        "def use_c(c) -> int:\n    return len(c.nums)\n\n"
+        "def main() -> int:\n    return use_c(mk())\n"
+    )
+    assert any(d.code == "PA_E072" for d in check_source(s_unbound_ret, "unbound.pa"))
+
+
+def test_owned_struct_phase2_return_move_out_and_forwarding(tmp_path: Path) -> None:
+    out = _run_pa(
+        tmp_path,
+        """
+from libpa.map import map_str_int
+from libpa.string import sb_new, sb_push, sb_view
+
+@struct
+class Inner:
+    nums: Vec[int]
+    out: StrBuf
+
+@struct
+class Outer:
+    inner: Inner
+    symtab: Map[str_view, int]
+    tag: int
+
+def make_inner_branch(flag) -> Inner:
+    ctx = Inner(nums=[], out=sb_new(32))
+    if flag:
+        ctx.nums.append(10)
+        sb_push(mut(ctx.out), "yes")
+        return ctx
+    ctx.nums.append(20)
+    ctx.nums.append(30)
+    sb_push(mut(ctx.out), "no")
+    return ctx
+
+def make_inner_inline() -> Inner:
+    return Inner(nums=[0] * 0, out=sb_new(16))
+
+def forward_inner(flag) -> Inner:
+    return make_inner_branch(flag)
+
+def make_outer(tag) -> Outer:
+    return Outer(inner=forward_inner(tag > 0), symtab=map_str_int(), tag=tag)
+
+def main() -> int:
+    a = make_inner_branch(True)
+    b = make_inner_inline()
+    b.nums.append(7)
+    o = make_outer(0)
+    o.symtab.set("k", 99)
+    print(a.nums[0])
+    print(sb_view(a.out))
+    print(b.nums[0])
+    print(len(o.inner.nums))
+    print(sb_view(o.inner.out))
+    print(o.symtab["k"])
+
+    # Loop reassignment from returning factory must not leak or double-free
+    acc = 0
+    for i in range(40):
+        o = make_outer(i)
+        acc = acc + o.inner.nums[0]
+    print(acc)
+    return 0
+""",
+    )
+    assert out.splitlines() == ["10", "yes", "7", "2", "no", "99", "410"]
+
