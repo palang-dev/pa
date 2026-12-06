@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [0.1.4] - 2026-12-06
+
+### Added
+- **Scalar `@struct` returns in `@export` (`--shared` & `--abi3`)**: `@export` functions returning a scalar-only `@struct` now lower via pointer-safe C-ABI out-params (`bool` zero-extended to `uint8_t`) and auto-box to Python `tuple` using Stable ABI `PyTuple_New` / `PyTuple_SetItem`, eliminating manual scratch-buffer FFI boilerplate for multi-value native APIs (including cross-module imported `@struct`s and fault-safe `setjmp` unwinds).
+- **Balanced parallel tuple assignment (`a, b = b, a`, `xs[i], xs[j] = xs[j], xs[i]`)**: supports in-place swaps and parallel assignment for scalars, views, array/`span` elements, and value `@struct`s with Python-identical RHS-first evaluation, integrated with `mut()` (`PA_E050`) and `@parallel` (`PA_E042`) checks while continuing to reject standalone `tuple` literals and heap `Vec`/handle swaps (`PA_E031`).
+- **Zero-`setup.py` PEP 517 / PEP 660 build backend (`pa_lang.pep517`)**: compiles `@export` bindings in-process into platform- & ABI-tagged wheels (`cp311-abi3` on Python 3.11+, `cp310` on 3.10), bundles pure `.pa` sources into `<mod>/_pa/` for `pa_lang.libs`, excludes stale local `_native*` binaries, and supports `build_wheel`, `build_editable`, and `build_sdist` from `pyproject.toml` `[tool.pa]`.
+
+### Improved
+- **Cross-module `--compact` diagnostics**: `pac check --compact` omits `"file"` on single-file checks (zero extra tokens) and automatically includes `"file"` when a diagnostic comes from an imported `.pa` module or multi-file invocation; non-`--strict` checks no longer spam soft readability warnings from imported modules into every caller.
+- **Guard-clause cyclomatic complexity (`PA_W061` / `PA_E061`)**: top-level flat early-return guard clauses (`if <cond>: return <expr>`) now count as `+1` total without inflating complexity for each `or`/`and` inside the guard test.
+- **AI `core_cheatsheet.md` prefix & `libpa` portal**: added missing math/predicate built-ins (`asin`/`acos`/`sinh`/`cosh`/`tanh`/`log1p`/`hypot`/`fma`/`isfinite`/`isnan`/`isinf`) and `@export` scalar `@struct` return rule within the 449-token static prefix budget; promoted `utm-pa`, `kdtree-pa`, and `bm25-pa` into the EN/ZH/JA `site/libpa.html` package catalog.
+
 ## [0.1.3] - 2026-12-06
 
 ### Added
