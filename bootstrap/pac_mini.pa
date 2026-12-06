@@ -1,0 +1,318 @@
+"""Stage 2 Bootstrap standalone zero-Python mini-compiler CLI (`pac_mini`).
+
+Compiles single-file `.pa` programs end-to-end without Python:
+  1. Lex + Parse (bootstrap/pa_lex.pa, bootstrap/pa_parse.pa)
+  2. Static Validation (bootstrap/pa_validate.pa, bootstrap/pa_safety.pa)
+  3. Bidirectional Fixed-Point Type Inference (bootstrap/pa_infer.pa)
+  4. Opaque-Pointer LLVM IR Emission via StrBuf (bootstrap/pa_codegen.pa)
+  5. Native Backend Invocation via libpa.process (clang or ir2obj + cc)
+
+Build:
+    pac build bootstrap/pac_mini.pa --mode prod -o bootstrap/pac_mini
+
+Usage:
+    ./pac_mini --emit-ir [-o out.ll] <input.pa>
+    ./pac_mini <input.pa> -o <out> [--clang <path>] [--ir2obj <path>] [--cc <path>] [--runtime <path>]
+    ./pac_mini --bench <iters> <input.pa>
+"""
+
+from libpa.cli import cli_arg, cli_argc
+from libpa.io import fs_read_text, fs_write_text, write_stderr
+from libpa.json import (
+    jw_begin_arr,
+    jw_begin_obj,
+    jw_end_arr,
+    jw_end_obj,
+    jw_float_field,
+    jw_int_field,
+    jw_key,
+    jw_new,
+    jw_str_field,
+    jw_view,
+)
+from libpa.process import (
+    proc_arg,
+    proc_cmd,
+    proc_error,
+    proc_exit_code,
+    proc_ok,
+    proc_run,
+    proc_stderr,
+    proc_which,
+)
+from libpa.string import sb_new, sb_push, sb_to_str, sb_view, str_parse_i64
+from libpa.time import now_ns
+from pa_codegen import emit_llvm_ir
+from pa_infer import infer_module
+from pa_parse import parse_source
+from pa_validate import diag_code_str, validate_ast
+
+
+@struct
+class CliOpts:
+    in_idx: int32
+    out_idx: int32
+    clang_idx: int32
+    cc_idx: int32
+    ir2obj_idx: int32
+    rt_idx: int32
+    emit_ir: int32
+    bench_iters: int32
+
+
+def _parse_flag_arg(opts, a, val_idx) -> bool:
+    if a == "-o":
+        opts.out_idx = int32(val_idx)
+        return True
+    if a == "--clang":
+        opts.clang_idx = int32(val_idx)
+        return True
+    if a == "--cc":
+        opts.cc_idx = int32(val_idx)
+        return True
+    if a == "--ir2obj":
+        opts.ir2obj_idx = int32(val_idx)
+        return True
+    if a == "--runtime":
+        opts.rt_idx = int32(val_idx)
+        return True
+    if a == "--bench":
+        opts.bench_iters = int32(str_parse_i64(cli_arg(val_idx)))
+        return True
+    return False
+
+
+def parse_opts(argc) -> CliOpts:
+    opts = CliOpts(
+        in_idx=-1,
+        out_idx=-1,
+        clang_idx=-1,
+        cc_idx=-1,
+        ir2obj_idx=-1,
+        rt_idx=-1,
+        emit_ir=0,
+        bench_iters=0,
+    )
+    i = 1
+    while i < argc:
+        a = cli_arg(i)
+        if a == "--emit-ir":
+            opts.emit_ir = 1
+        elif i + 1 < argc and _parse_flag_arg(mut(opts), a, i + 1):
+            i = i + 1
+        else:
+            opts.in_idx = int32(i)
+        i = i + 1
+    return opts
+
+
+def emit_diag_errors(path, vctx) -> int:
+    err_cnt = 0
+    for d in vctx.diags:
+        if int(d.is_error) == 1:
+            err_cnt = err_cnt + 1
+    if err_cnt == 0:
+        return 0
+    jw = jw_new(512)
+    jw_begin_obj(mut(jw))
+    jw_str_field(mut(jw), "file", path)
+    jw_int_field(mut(jw), "errors", err_cnt)
+    jw_key(mut(jw), "diagnostics")
+    jw_begin_arr(mut(jw))
+    for d in vctx.diags:
+        if int(d.is_error) == 1:
+            jw_begin_obj(mut(jw))
+            jw_str_field(mut(jw), "code", diag_code_str(int(d.code_id)))
+            jw_int_field(mut(jw), "line", int(d.line))
+            jw_int_field(mut(jw), "col", int(d.col))
+            jw_end_obj(mut(jw))
+    jw_end_arr(mut(jw))
+    jw_end_obj(mut(jw))
+    write_stderr(jw_view(jw))
+    write_stderr("\n")
+    return err_cnt
+
+
+def join_suffix(base, suffix) -> String:
+    sb = sb_new(len(base) + len(suffix) + 4)
+    sb_push(mut(sb), base)
+    sb_push(mut(sb), suffix)
+    return sb_to_str(sb)
+
+
+def report_proc_fail(step, res) -> int:
+    write_stderr("pac_mini: ")
+    write_stderr(step)
+    write_stderr(" failed (exit ")
+    sb = sb_new(16)
+    sb_push(mut(sb), "")
+    err = proc_error(res)
+    se = proc_stderr(res)
+    if len(err) > 0:
+        write_stderr(err)
+        write_stderr(")\n")
+    else:
+        write_stderr("code)\n")
+    if len(se) > 0:
+        write_stderr(se)
+        write_stderr("\n")
+    rc = proc_exit_code(res)
+    return rc if rc != 0 else 1
+
+
+def link_with_clang(clang_bin, ll_path, rt_path, out_path) -> int:
+    cmd = proc_cmd(clang_bin)
+    proc_arg(mut(cmd), "-O2")
+    proc_arg(mut(cmd), "-DPA_MODE_PROD=1")
+    proc_arg(mut(cmd), "-x")
+    proc_arg(mut(cmd), "ir")
+    proc_arg(mut(cmd), ll_path)
+    proc_arg(mut(cmd), "-x")
+    proc_arg(mut(cmd), "c")
+    proc_arg(mut(cmd), rt_path)
+    proc_arg(mut(cmd), "-lm")
+    proc_arg(mut(cmd), "-lpthread")
+    proc_arg(mut(cmd), "-o")
+    proc_arg(mut(cmd), out_path)
+    res = proc_run(cmd)
+    if not proc_ok(res):
+        return report_proc_fail("clang", res)
+    return 0
+
+
+def link_with_ir2obj(ir2obj_bin, cc_bin, ll_path, rt_path, out_path) -> int:
+    obj_path = join_suffix(out_path, ".o")
+    c1 = proc_cmd(ir2obj_bin)
+    proc_arg(mut(c1), ll_path)
+    proc_arg(mut(c1), obj_path)
+    r1 = proc_run(c1)
+    if not proc_ok(r1):
+        return report_proc_fail("ir2obj", r1)
+
+    c2 = proc_cmd(cc_bin)
+    proc_arg(mut(c2), "-O2")
+    proc_arg(mut(c2), "-DPA_MODE_PROD=1")
+    proc_arg(mut(c2), obj_path)
+    proc_arg(mut(c2), rt_path)
+    proc_arg(mut(c2), "-lm")
+    proc_arg(mut(c2), "-lpthread")
+    proc_arg(mut(c2), "-o")
+    proc_arg(mut(c2), out_path)
+    r2 = proc_run(c2)
+    if not proc_ok(r2):
+        return report_proc_fail("cc", r2)
+    return 0
+
+
+def run_bench(in_path, iters) -> int:
+    src = fs_read_text(in_path)
+    total_ir = 0
+    t0 = now_ns()
+    for _ in range(iters):
+        pctx = parse_source(src)
+        vctx = validate_ast(src=src, path=in_path, ctx=pctx, strict=False)
+        ic = infer_module(src, pctx)
+        ir = emit_llvm_ir(src, pctx, ic)
+        total_ir = total_ir + len(ir) + len(vctx.diags)
+    dt_ns = now_ns() - t0
+    elapsed_ms = float(dt_ns) / 1000000.0
+    per_run_ms = elapsed_ms / float(iters) if iters > 0 else 0.0
+    jw = jw_new(256)
+    jw_begin_obj(mut(jw))
+    jw_str_field(mut(jw), "file", in_path)
+    jw_int_field(mut(jw), "iterations", iters)
+    jw_int_field(mut(jw), "total_ir_bytes", total_ir)
+    jw_float_field(mut(jw), "elapsed_ms", elapsed_ms)
+    jw_float_field(mut(jw), "ms_per_compile", per_run_ms)
+    jw_end_obj(mut(jw))
+    print(jw_view(jw))
+    return 0
+
+
+def build_native(opts, out_path, ir) -> int:
+    ll_path = join_suffix(out_path, ".ll")
+    fs_write_text(ll_path, ir)
+    rt_path = "pa_lang/runtime_core.c"
+    if int(opts.rt_idx) >= 0:
+        rt_path = cli_arg(int(opts.rt_idx))
+
+    if int(opts.clang_idx) >= 0:
+        return link_with_clang(
+            clang_bin=cli_arg(int(opts.clang_idx)),
+            ll_path=ll_path,
+            rt_path=rt_path,
+            out_path=out_path,
+        )
+
+    if int(opts.ir2obj_idx) >= 0:
+        if int(opts.cc_idx) >= 0:
+            return link_with_ir2obj(
+                ir2obj_bin=cli_arg(int(opts.ir2obj_idx)),
+                cc_bin=cli_arg(int(opts.cc_idx)),
+                ll_path=ll_path,
+                rt_path=rt_path,
+                out_path=out_path,
+            )
+        gcc_found = proc_which("gcc")
+        if len(gcc_found) > 0:
+            return link_with_ir2obj(
+                ir2obj_bin=cli_arg(int(opts.ir2obj_idx)),
+                cc_bin=gcc_found,
+                ll_path=ll_path,
+                rt_path=rt_path,
+                out_path=out_path,
+            )
+        return link_with_ir2obj(
+            ir2obj_bin=cli_arg(int(opts.ir2obj_idx)),
+            cc_bin="cc",
+            ll_path=ll_path,
+            rt_path=rt_path,
+            out_path=out_path,
+        )
+
+    clang_found = proc_which("clang")
+    if len(clang_found) > 0:
+        return link_with_clang(
+            clang_bin=clang_found,
+            ll_path=ll_path,
+            rt_path=rt_path,
+            out_path=out_path,
+        )
+
+    write_stderr("pac_mini: no clang found in PATH and no --ir2obj helper provided\n")
+    return 2
+
+
+def main() -> int:
+    argc = cli_argc()
+    if argc < 2:
+        write_stderr("usage: pac_mini [--emit-ir] [--bench N] [-o out] <input.pa>\n")
+        return 2
+    opts = parse_opts(argc)
+    if int(opts.in_idx) < 0:
+        write_stderr("pac_mini: missing input .pa file\n")
+        return 2
+
+    in_path = cli_arg(int(opts.in_idx))
+    if int(opts.bench_iters) > 0:
+        return run_bench(in_path, int(opts.bench_iters))
+
+    src = fs_read_text(in_path)
+    pctx = parse_source(src)
+    vctx = validate_ast(src=src, path=in_path, ctx=pctx, strict=False)
+    if emit_diag_errors(in_path, vctx) > 0:
+        return 1
+
+    ic = infer_module(src, pctx)
+    ir = emit_llvm_ir(src, pctx, ic)
+    if int(opts.emit_ir) == 1:
+        if int(opts.out_idx) >= 0:
+            fs_write_text(cli_arg(int(opts.out_idx)), ir)
+        else:
+            print(ir)
+        return 0
+
+    out_path = "a.out"
+    if int(opts.out_idx) >= 0:
+        out_path = cli_arg(int(opts.out_idx))
+    return build_native(opts, out_path, ir)

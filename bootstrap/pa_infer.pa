@@ -1,0 +1,504 @@
+"""Stage 2 Bootstrap pure-Pa bidirectional Type Inferer over the Flat AST."""
+
+from libpa.map import map_str_int
+from pa_ast import (
+    ND_ANN_ASSIGN,
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BINOP,
+    ND_BOOL,
+    ND_BOOLOP,
+    ND_CALL,
+    ND_COMPARE,
+    ND_EXPR_STMT,
+    ND_FLOAT,
+    ND_FOR,
+    ND_FUNC_DEF,
+    ND_IF,
+    ND_IFEXP,
+    ND_INT,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_MODULE,
+    ND_NAME,
+    ND_RETURN,
+    ND_STR,
+    ND_STRUCT_DEF,
+    ND_SUBSCRIPT,
+    ND_UNARY,
+    ND_WHILE,
+    TK_SLASH,
+    TK_STAR,
+)
+
+# Type codes
+TY_UNK = 0
+TY_I64 = 1
+TY_F64 = 2
+TY_BOOL = 3
+TY_VOID = 4
+TY_STR = 5
+TY_VEC_I64 = 6
+TY_VEC_F64 = 7
+TY_STRUCT_BASE = 100
+
+
+@struct
+class FieldDef:
+    name_start: int32
+    name_len: int32
+    ty: int32
+
+
+@struct
+class StructDef:
+    node_id: int32
+    name_start: int32
+    name_len: int32
+    field_start: int32
+    field_len: int32
+
+
+@struct
+class VarSlot:
+    fn_idx: int32
+    name_start: int32
+    name_len: int32
+    ty: int32
+    is_param: int32
+
+
+@struct
+class FnSig:
+    node_id: int32
+    name_start: int32
+    name_len: int32
+    param_start: int32
+    param_len: int32
+    ret_ty: int32
+
+
+@struct
+class InferCtx:
+    expr_ty: Vec[int32]
+    structs: Vec[StructDef]
+    fields: Vec[FieldDef]
+    struct_map: Map[str_view, int]
+    funcs: Vec[FnSig]
+    params: Vec[VarSlot]
+    locals: Vec[VarSlot]
+    fn_map: Map[str_view, int]
+
+
+def _ts(src, ctx, tok_idx) -> str_view:
+    if tok_idx < 0 or tok_idx >= len(ctx.toks):
+        return ""
+    t = ctx.toks[tok_idx]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def is_vec_ty(ty) -> bool:
+    return ty == TY_VEC_I64 or ty == TY_VEC_F64
+
+
+def vec_elem_ty(ty) -> int:
+    if ty == TY_VEC_I64:
+        return TY_I64
+    if ty == TY_VEC_F64:
+        return TY_F64
+    return TY_UNK
+
+
+def is_struct_ty(ty) -> bool:
+    return ty >= TY_STRUCT_BASE
+
+
+def promote_ty(a, b) -> int:
+    if a == TY_F64 or b == TY_F64:
+        return TY_F64
+    if a == TY_I64 or b == TY_I64:
+        return TY_I64
+    if a == TY_BOOL or b == TY_BOOL:
+        return TY_BOOL
+    return a if a != TY_UNK else b
+
+
+def _parse_ann_name(ic, nm) -> int:
+    if nm == "int" or nm == "int64" or nm == "i64":
+        return TY_I64
+    if nm == "float" or nm == "float64" or nm == "f64":
+        return TY_F64
+    if nm == "bool":
+        return TY_BOOL
+    if nm == "void" or nm == "None":
+        return TY_VOID
+    if nm == "str" or nm == "str_view":
+        return TY_STR
+    if ic.struct_map.has(nm):
+        return TY_STRUCT_BASE + ic.struct_map[nm]
+    return TY_UNK
+
+
+def parse_ann_ty(src, ctx, ic, ann_nid) -> int:
+    if ann_nid < 0 or ann_nid >= len(ctx.nodes):
+        return TY_UNK
+    nd = ctx.nodes[ann_nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        return _parse_ann_name(ic, _ts(src, ctx, int(nd.tok_idx)))
+    if tg == ND_SUBSCRIPT:
+        head = ctx.nodes[int(nd.a)]
+        if int(head.tag) == ND_NAME:
+            hnm = _ts(src, ctx, int(head.tok_idx))
+            if hnm == "Vec" or hnm == "list":
+                et = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
+                if et == TY_I64:
+                    return TY_VEC_I64
+                if et == TY_F64:
+                    return TY_VEC_F64
+    return TY_UNK
+
+
+def lookup_field_idx(src, ic, st_id, fname) -> int:
+    sd = ic.structs[st_id]
+    fs = int(sd.field_start)
+    for i in range(int(sd.field_len)):
+        fd = ic.fields[fs + i]
+        if src[int(fd.name_start):int(fd.name_start) + int(fd.name_len)] == fname:
+            return i
+    return -1
+
+
+def lookup_var_ty(src, ic, fn_idx, vname) -> int:
+    sig = ic.funcs[fn_idx]
+    ps = int(sig.param_start)
+    for i in range(int(sig.param_len)):
+        p = ic.params[ps + i]
+        if src[int(p.name_start):int(p.name_start) + int(p.name_len)] == vname:
+            return int(p.ty)
+    for loc in ic.locals:
+        if int(loc.fn_idx) == fn_idx:
+            if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
+                return int(loc.ty)
+    return TY_UNK
+
+
+def bind_local(src, ic, fn_idx, tok, ty) -> bool:
+    """Bind or update a local variable in fn_idx; returns True if type changed."""
+    vname = src[int(tok.start):int(tok.start) + int(tok.length)]
+    sig = ic.funcs[fn_idx]
+    ps = int(sig.param_start)
+    for i in range(int(sig.param_len)):
+        p = ic.params[ps + i]
+        if src[int(p.name_start):int(p.name_start) + int(p.name_len)] == vname:
+            return False
+    for i in range(len(ic.locals)):
+        if int(ic.locals[i].fn_idx) == fn_idx:
+            loc = ic.locals[i]
+            if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
+                if int(loc.ty) == TY_UNK and ty != TY_UNK:
+                    ic.locals[i].ty = int32(ty)
+                    return True
+                return False
+    ic.locals.append(VarSlot(fn_idx=int32(fn_idx), name_start=tok.start, name_len=tok.length, ty=int32(ty), is_param=int32(0)))
+    return ty != TY_UNK
+
+
+def collect_sigs(src, ctx, ic) -> void:
+    if len(ctx.nodes) == 0:
+        return
+    mod = ctx.nodes[len(ctx.nodes) - 1]
+    if int(mod.tag) != ND_MODULE:
+        return
+    ex = int(mod.extra_start)
+    # Pass 1: register @struct names
+    for i in range(int(mod.extra_len)):
+        sid = int(ctx.extra[ex + i])
+        nd = ctx.nodes[sid]
+        if int(nd.tag) == ND_STRUCT_DEF:
+            t = ctx.toks[int(nd.tok_idx)]
+            nm = src[int(t.start):int(t.start) + int(t.length)]
+            st_id = len(ic.structs)
+            ic.struct_map.set(nm, st_id)
+            fstart = len(ic.fields)
+            sex = int(nd.extra_start)
+            for j in range(int(nd.extra_len)):
+                cid = int(ctx.extra[sex + j])
+                cnd = ctx.nodes[cid]
+                if int(cnd.tag) == ND_ANN_ASSIGN:
+                    ftok = ctx.toks[int(ctx.nodes[int(cnd.a)].tok_idx)]
+                    fty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(cnd.b))
+                    ic.fields.append(FieldDef(name_start=ftok.start, name_len=ftok.length, ty=int32(fty)))
+            ic.structs.append(StructDef(node_id=int32(sid), name_start=t.start, name_len=t.length, field_start=int32(fstart), field_len=int32(len(ic.fields) - fstart)))
+
+    # Pass 2: register functions & params
+    for i in range(int(mod.extra_len)):
+        sid = int(ctx.extra[ex + i])
+        nd = ctx.nodes[sid]
+        if int(nd.tag) == ND_FUNC_DEF:
+            t = ctx.toks[int(nd.tok_idx)]
+            nm = src[int(t.start):int(t.start) + int(t.length)]
+            fidx = len(ic.funcs)
+            ic.fn_map.set(nm, fidx)
+            pstart = len(ic.params)
+            fex = int(nd.extra_start)
+            for j in range(int(nd.a)):
+                pnd = ctx.nodes[int(ctx.extra[fex + j])]
+                ptok = ctx.toks[int(pnd.tok_idx)]
+                pty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(pnd.a))
+                ic.params.append(VarSlot(fn_idx=int32(fidx), name_start=ptok.start, name_len=ptok.length, ty=int32(pty), is_param=int32(1)))
+            rty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
+            ic.funcs.append(FnSig(node_id=int32(sid), name_start=t.start, name_len=t.length, param_start=int32(pstart), param_len=nd.a, ret_ty=int32(rty)))
+
+
+def _infer_user_call(src, ctx, ic, cidx, ex, nargs, arg_tys, changed_box) -> int:
+    csig = ic.funcs[cidx]
+    ps = int(csig.param_start)
+    plen = int(csig.param_len)
+    pos_i = 0
+    for i in range(nargs):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        p_i = pos_i
+        if int(and_.tag) == ND_KW_ARG:
+            knm = _ts(src, ctx, int(and_.tok_idx))
+            p_i = -1
+            for j in range(plen):
+                pr = ic.params[ps + j]
+                if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == knm:
+                    p_i = j
+                    break
+        else:
+            pos_i = pos_i + 1
+        if p_i >= 0 and p_i < plen and arg_tys[i] != TY_UNK:
+            cur_pt = int(ic.params[ps + p_i].ty)
+            if cur_pt == TY_I64 or cur_pt == TY_F64:
+                new_pt = promote_ty(cur_pt, arg_tys[i])
+            else:
+                new_pt = arg_tys[i] if cur_pt == TY_UNK else cur_pt
+            if new_pt != cur_pt:
+                ic.params[ps + p_i].ty = int32(new_pt)
+                changed_box[0] = 1
+    return int(ic.funcs[cidx].ret_ty)
+
+
+def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
+    if cname == "mut" and nargs >= 1:
+        return arg_tys[0]
+    if cname == "int" or cname == "len":
+        return TY_I64
+    if cname == "float":
+        return TY_F64
+    if cname == "bool":
+        return TY_BOOL
+    if cname == "print":
+        return TY_VOID
+    if (cname == "abs" or cname == "min" or cname == "max") and nargs >= 1:
+        t0 = arg_tys[0]
+        return promote_ty(t0, arg_tys[1]) if nargs >= 2 else t0
+    if ic.struct_map.has(cname):
+        return TY_STRUCT_BASE + ic.struct_map[cname]
+    return -1
+
+
+def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
+    nd = ctx.nodes[nid]
+    cal = ctx.nodes[int(nd.a)]
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+
+    arg_tys = [0] * 0
+    for i in range(nargs):
+        aid = int(ctx.extra[ex + i])
+        val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        arg_tys.append(infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=val_id, changed_box=mut(changed_box)))
+
+    if int(cal.tag) == ND_ATTR:
+        recv_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(cal.a), changed_box=mut(changed_box))
+        if _ts(src, ctx, int(cal.tok_idx)) == "pop":
+            return vec_elem_ty(recv_ty)
+        return TY_VOID
+
+    if int(cal.tag) != ND_NAME:
+        return TY_UNK
+    cname = _ts(src, ctx, int(cal.tok_idx))
+    bty = _infer_builtin_call(ic=ic, cname=cname, nargs=nargs, arg_tys=arg_tys)
+    if bty >= 0:
+        return bty
+    if ic.fn_map.has(cname):
+        return _infer_user_call(
+            src=src,
+            ctx=ctx,
+            ic=mut(ic),
+            cidx=ic.fn_map[cname],
+            ex=ex,
+            nargs=nargs,
+            arg_tys=arg_tys,
+            changed_box=mut(changed_box),
+        )
+    return TY_UNK
+
+
+def infer_binop(src, ctx, ic, fn_idx, nid, changed_box) -> int:
+    nd = ctx.nodes[nid]
+    op_k = int(ctx.toks[int(nd.tok_idx)].kind)
+    lt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+    rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+    if op_k == TK_STAR and int(ctx.nodes[int(nd.a)].tag) == ND_LIST:
+        lst = ctx.nodes[int(nd.a)]
+        if int(lst.extra_len) == 1:
+            el_ty = int(ic.expr_ty[int(ctx.extra[int(lst.extra_start)])])
+            if el_ty == TY_I64:
+                return TY_VEC_I64
+            if el_ty == TY_F64:
+                return TY_VEC_F64
+    if op_k == TK_SLASH:
+        return TY_F64
+    return promote_ty(lt, rt)
+
+
+def _infer_expr_compound(src, ctx, ic, fn_idx, nid, changed_box) -> int:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_COMPARE or tg == ND_BOOLOP:
+        infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+        return TY_BOOL
+    if tg == ND_IFEXP:
+        t1 = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+        t2 = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[int(nd.extra_start)]), changed_box=mut(changed_box))
+        return promote_ty(t1, t2)
+    if tg == ND_CALL:
+        return infer_call(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=nid, changed_box=mut(changed_box))
+    if tg == ND_ATTR:
+        bt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        if is_struct_ty(bt):
+            st_id = bt - TY_STRUCT_BASE
+            fi = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(nd.tok_idx)))
+            if fi >= 0:
+                return int(ic.fields[int(ic.structs[st_id].field_start) + fi].ty)
+        return TY_UNK
+    if tg == ND_SUBSCRIPT:
+        bt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+        return vec_elem_ty(bt)
+    if tg == ND_LIST:
+        ex = int(nd.extra_start)
+        el = TY_UNK
+        for i in range(int(nd.extra_len)):
+            et = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[ex + i]), changed_box=mut(changed_box))
+            el = promote_ty(el, et)
+        return TY_VEC_I64 if el == TY_I64 else (TY_VEC_F64 if el == TY_F64 else TY_UNK)
+    return TY_UNK
+
+
+def infer_expr(src, ctx, ic, fn_idx, nid, changed_box) -> int:
+    if nid < 0 or nid >= len(ctx.nodes):
+        return TY_UNK
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    ty = TY_UNK
+    if tg == ND_INT:
+        ty = TY_I64
+    elif tg == ND_FLOAT:
+        ty = TY_F64
+    elif tg == ND_BOOL:
+        ty = TY_BOOL
+    elif tg == ND_STR:
+        ty = TY_STR
+    elif tg == ND_NAME:
+        ty = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(nd.tok_idx)))
+    elif tg == ND_BINOP:
+        ty = infer_binop(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=nid, changed_box=mut(changed_box))
+    elif tg == ND_UNARY:
+        ot = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        ty = TY_BOOL if _ts(src, ctx, int(nd.tok_idx)) == "not" else ot
+    else:
+        ty = _infer_expr_compound(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=nid, changed_box=mut(changed_box))
+
+    if ty != int(ic.expr_ty[nid]) and ty != TY_UNK:
+        ic.expr_ty[nid] = int32(ty)
+        changed_box[0] = 1
+    return int(ic.expr_ty[nid])
+
+
+def infer_if(src, ctx, ic, fn_idx, if_nid, changed_box) -> void:
+    nd = ctx.nodes[if_nid]
+    infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+    infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            infer_if(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, if_nid=int(nd.b), changed_box=mut(changed_box))
+        else:
+            infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), changed_box=mut(changed_box))
+
+
+def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN:
+            rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=rt):
+                    changed_box[0] = 1
+            else:
+                infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        elif tg == ND_AUG_ASSIGN:
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+        elif tg == ND_EXPR_STMT:
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+        elif tg == ND_RETURN:
+            rt = TY_VOID if int(nd.a) < 0 else infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+            cur_r = int(ic.funcs[fn_idx].ret_ty)
+            if cur_r == TY_UNK and rt != TY_UNK:
+                ic.funcs[fn_idx].ret_ty = int32(rt)
+                changed_box[0] = 1
+        elif tg == ND_IF:
+            infer_if(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, if_nid=sid, changed_box=mut(changed_box))
+        elif tg == ND_WHILE:
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+            infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
+        elif tg == ND_FOR:
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=TY_I64):
+                    changed_box[0] = 1
+            infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
+
+
+def infer_module(src, ctx) -> InferCtx:
+    """Run fixed-point bidirectional type inference over the Flat AST."""
+    ic = InferCtx(
+        expr_ty=[],
+        structs=[],
+        fields=[],
+        struct_map=map_str_int(),
+        funcs=[],
+        params=[],
+        locals=[],
+        fn_map=map_str_int(),
+    )
+    for _ in range(len(ctx.nodes)):
+        ic.expr_ty.append(int32(TY_UNK))
+    collect_sigs(src=src, ctx=ctx, ic=mut(ic))
+    changed = [1]
+    for _ in range(8):
+        if changed[0] == 0:
+            break
+        changed[0] = 0
+        for fi in range(len(ic.funcs)):
+            fnd = ctx.nodes[int(ic.funcs[fi].node_id)]
+            pcount = int(fnd.a)
+            infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fi, ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, changed_box=mut(changed))
+    for fi in range(len(ic.funcs)):
+        if int(ic.funcs[fi].ret_ty) == TY_UNK:
+            ic.funcs[fi].ret_ty = int32(TY_VOID)
+    return ic
