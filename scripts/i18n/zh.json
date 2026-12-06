@@ -1080,15 +1080,19 @@
       ],
       [
         "03 / Usage Modes &amp; The 4-Tier Python Ladder",
-        "03 / 三种使用模式与 Python 四阶加速阶梯"
+        "03 / 四种使用模式与 Python 四阶加速阶梯"
       ],
       [
-        "            Every <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> release bundles a prebuilt native wheel (Tier 1 of <code class=\"font-mono text-xs text-ink-primary\">pa-py</code>),\n            pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> source modules via <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code>,\n            and a customizable <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> (Tier 3) for stateful loops beyond single-expression\n            <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>, Tier 2).\n            All wheels compile with hardened <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class=\"font-mono text-xs text-ink-primary\">span()</code>, narrow-int <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>, and leak-free RAII fault unwinds).",
-        "            每个 <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> 发行版内置预构建原生 wheel（<code class=\"font-mono text-xs text-ink-primary\">pa-py</code> 第一阶）、<code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> 注册的纯 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 源码，以及面向有状态循环的 <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code>（第三阶，承接第二阶 <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> 单表达式快车道）。全系 wheel 均经加固型 <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> 构建，自带可写/dtype/重叠校验、溢出安全 <code class=\"font-mono text-xs text-ink-primary\">span()</code>、窄整数 <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code> 与零泄漏 RAII 展开。"
+        "Pick the lightest native tier for your hot path.",
+        "按热路径复杂度，选最轻的一阶原生加速。"
       ],
       [
-        "01 · PYTHON WHEELS",
-        "01 · PYTHON 预构建 WHEEL"
+        "            Start with prebuilt <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> PyPI wheels (Tier 1), escalate to the in-place\n            <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> fast lane (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.filter</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.reduce</code>, Tier 2)\n            for stateless buffer expressions, fuse stateful loops with <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> (Tier 3),\n            or statically link pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> modules via <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> for whole-module <code class=\"font-mono text-xs text-ink-primary\">@export</code> or standalone builds (Tier 4).\n            All wheels compile with hardened <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class=\"font-mono text-xs text-ink-primary\">span()</code>, narrow-int <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>, and leak-free RAII fault unwinds).",
+        "            从预构建 <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> PyPI wheel（第一阶）起步；无状态连续缓冲区表达式直接用 <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> 原地快车道（<code class=\"font-mono text-xs text-ink-primary\">pa.map</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.filter</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.reduce</code>，第二阶）；有状态或提前退出循环用 <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> 融合编译（第三阶）；整模块 <code class=\"font-mono text-xs text-ink-primary\">@export</code> 迁移或无 Python 独立构建则通过 <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> 静态导入纯 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 源码（第四阶）。全系 wheel 均经加固型 <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> 构建，自带可写/dtype/重叠校验、溢出安全 <code class=\"font-mono text-xs text-ink-primary\">span()</code>、窄整数 <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code> 与零泄漏 RAII 展开。"
+      ],
+      [
+        "01 · TIER 1 · PYTHON WHEELS",
+        "01 · 第一阶 · PYTHON 预构建 WHEEL"
       ],
       [
         "Direct <code class=\"font-mono text-sm\">pip install</code>",
@@ -1107,32 +1111,36 @@
         "1:1 命名映射：<span class=\"text-ink-secondary\">levenshtein-pa &rarr; import levenshtein_pa</span>"
       ],
       [
-        "02 · PURE PA STATIC",
-        "02 · 纯 PA 静态导入"
+        "02 · TIER 2 · PYTHON FAST LANE",
+        "02 · 第二阶 · PYTHON 原地快车道"
       ],
       [
-        "Static <code class=\"font-mono text-sm\">.pa</code> import",
-        "静态 <code class=\"font-mono text-sm\">.pa</code> 源码导入"
+        "In-place <code class=\"font-mono text-sm\">pa.map</code> / <code class=\"font-mono text-sm\">filter</code> / <code class=\"font-mono text-sm\">reduce</code>",
+        "原地 <code class=\"font-mono text-sm\">pa.map</code> / <code class=\"font-mono text-sm\">filter</code> / <code class=\"font-mono text-sm\">reduce</code>"
       ],
       [
-        "                Every wheel registers its pure <code class=\"font-mono text-ink-primary\">pa/</code> source via\n                <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> for standalone <code class=\"font-mono text-ink-primary\">.pa</code> builds with no Python runtime.",
-        "                每个 wheel 通过 <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> 自动注册纯 <code class=\"font-mono text-ink-primary\">pa/</code> 源码，直连无 Python 运行时的独立 <code class=\"font-mono text-ink-primary\">.pa</code> 构建。"
+        "Compile stateless, non-capturing <code class=\"font-mono text-ink-primary\">lambda</code> expressions over contiguous buffers (<code class=\"font-mono text-ink-primary\">ndarray</code>, <code class=\"font-mono text-ink-primary\">array.array</code>, <code class=\"font-mono text-ink-primary\">bytes</code>) into private <code class=\"font-mono text-ink-primary\">0700</code>-cached native kernels.",
+        "将连续缓冲区（<code class=\"font-mono text-ink-primary\">ndarray</code>、<code class=\"font-mono text-ink-primary\">array.array</code>、<code class=\"font-mono text-ink-primary\">bytes</code>）上的无状态、非捕获 <code class=\"font-mono text-ink-primary\">lambda</code> 表达式即时编译为原生内核，并缓存于私有 <code class=\"font-mono text-ink-primary\">0700</code> 目录。"
       ],
       [
-        "Auto-discovered via <span class=\"text-ink-secondary\">pip install</span> or <span class=\"text-ink-secondary\">-I pa/</span>",
-        "通过 <span class=\"text-ink-secondary\">pip install</span> 或 <span class=\"text-ink-secondary\">-I pa/</span> 自动发现"
+        "<span>Requires <code class=\"text-ink-secondary\">pa-compiler</code> · <code class=\"text-ink-secondary\">mode=\"dev\"</code> NaN/Inf checks</span>",
+        "<span>需安装 <code class=\"text-ink-secondary\">pa-compiler</code> · 支持 <code class=\"text-ink-secondary\">mode=\"dev\"</code> 边界校验</span>"
       ],
       [
-        "03 · CUSTOM BUILD",
-        "03 · 定制循环融合"
+        "<span>Fast lane guide</span>",
+        "<span>快车道指南</span>"
+      ],
+      [
+        "03 · TIER 3 · CUSTOM BUILD",
+        "03 · 第三阶 · 定制循环融合"
       ],
       [
         "Fuse loops via <code class=\"font-mono text-sm\">loop-template/</code>",
         "基于 <code class=\"font-mono text-sm\">loop-template/</code> 融合循环"
       ],
       [
-        "                Move Python <code class=\"font-mono text-ink-primary\">for</code> loops into native code: edit only the marked loop body in\n                <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> and compile your own <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>.",
-        "                将 Python <code class=\"font-mono text-ink-primary\">for</code> 循环整段下沉原生代码：仅改 <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> 指定循环体，直出专属 <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>。"
+        "                When a loop turns stateful, multi-array, or needs early exits: edit only the marked loop body in\n                <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> and compile your own <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>.",
+        "                当循环涉及多变量状态、跨数组索引或提前退出：仅改 <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> 指定循环体，一键编出专属 <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>。"
       ],
       [
         "<span>clone template, compile &amp; import</span>",
@@ -1145,6 +1153,22 @@
       [
         "<span>Browse template</span>",
         "<span>查看模板源码</span>"
+      ],
+      [
+        "04 · TIER 4 &amp; STANDALONE · PURE PA STATIC",
+        "04 · 第四阶与独立构建 · 纯 PA 静态导入"
+      ],
+      [
+        "Static <code class=\"font-mono text-sm\">.pa</code> import",
+        "静态 <code class=\"font-mono text-sm\">.pa</code> 源码导入"
+      ],
+      [
+        "                Every wheel registers its pure <code class=\"font-mono text-ink-primary\">pa/</code> source via\n                <code class=\"font-mono text-ink-primary\">pa_lang.libs</code>—link directly into whole-module <code class=\"font-mono text-ink-primary\">@export</code> ports or standalone <code class=\"font-mono text-ink-primary\">.pa</code> builds with no Python runtime.",
+        "                每个 wheel 通过 <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> 自动注册纯 <code class=\"font-mono text-ink-primary\">pa/</code> 源码，直连整模块 <code class=\"font-mono text-ink-primary\">@export</code> 迁移或无 Python 运行时的独立 <code class=\"font-mono text-ink-primary\">.pa</code> 构建。"
+      ],
+      [
+        "Auto-discovered via <span class=\"text-ink-secondary\">pip install</span> or <span class=\"text-ink-secondary\">-I pa/</span>",
+        "通过 <span class=\"text-ink-secondary\">pip install</span> 或 <span class=\"text-ink-secondary\">-I pa/</span> 自动发现"
       ],
       [
         "Build your own <code class=\"text-ink-secondary\">*-pa</code> package",

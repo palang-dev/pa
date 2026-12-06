@@ -1061,15 +1061,19 @@
       ],
       [
         "03 / Usage Modes &amp; The 4-Tier Python Ladder",
-        "03 / 3つの利用モードと Python 4段階アクセラレーション"
+        "03 / 4つの利用モードと Python 4段階アクセラレーション"
       ],
       [
-        "            Every <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> release bundles a prebuilt native wheel (Tier 1 of <code class=\"font-mono text-xs text-ink-primary\">pa-py</code>),\n            pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> source modules via <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code>,\n            and a customizable <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> (Tier 3) for stateful loops beyond single-expression\n            <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code>/<code class=\"font-mono text-xs text-ink-primary\">filter</code>/<code class=\"font-mono text-xs text-ink-primary\">reduce</code>, Tier 2).\n            All wheels compile with hardened <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class=\"font-mono text-xs text-ink-primary\">span()</code>, narrow-int <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>, and leak-free RAII fault unwinds).",
-        "            各 <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> リリースは、ビルド済みネイティブ wheel（<code class=\"font-mono text-xs text-ink-primary\">pa-py</code> Tier 1）・<code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> 経由の純 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> ソース・ステートフル処理向け <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code>（Tier 3、単一式 Fast Lane Tier 2 の上位層）を同梱。全 wheel が堅牢な <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> ラッパー（書き込み/dtype/重複検査、オーバーフロー安全な <code class=\"font-mono text-xs text-ink-primary\">span()</code>、狭整数 <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>、リークゼロ RAII アンワインド）でビルド済。"
+        "Pick the lightest native tier for your hot path.",
+        "ホットパスに合わせて、最も軽いネイティブ階層を選択。"
       ],
       [
-        "01 · PYTHON WHEELS",
-        "01 · PYTHON ビルド済み WHEEL"
+        "            Start with prebuilt <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> PyPI wheels (Tier 1), escalate to the in-place\n            <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> fast lane (<code class=\"font-mono text-xs text-ink-primary\">pa.map</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.filter</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.reduce</code>, Tier 2)\n            for stateless buffer expressions, fuse stateful loops with <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code> (Tier 3),\n            or statically link pure <code class=\"font-mono text-xs text-ink-primary\">.pa</code> modules via <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> for whole-module <code class=\"font-mono text-xs text-ink-primary\">@export</code> or standalone builds (Tier 4).\n            All wheels compile with hardened <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> wrappers (writable/dtype/overlap buffer checks, overflow-safe <code class=\"font-mono text-xs text-ink-primary\">span()</code>, narrow-int <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>, and leak-free RAII fault unwinds).",
+        "            ビルド済み <code class=\"font-mono text-xs text-ink-primary\">*-pa</code> PyPI wheel（Tier 1）から始め、ステートレスな連続バッファ式は <code class=\"font-mono text-xs text-ink-primary\">from pa_lang import pa</code> の Fast Lane（<code class=\"font-mono text-xs text-ink-primary\">pa.map</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.filter</code> / <code class=\"font-mono text-xs text-ink-primary\">pa.reduce</code>、Tier 2）へ、状態保持や早期脱出を含むループは <code class=\"font-mono text-xs text-ink-primary\">loop-template/</code>（Tier 3）へ、モジュール全体の <code class=\"font-mono text-xs text-ink-primary\">@export</code> 移植や単体ネイティブビルドは <code class=\"font-mono text-xs text-ink-primary\">pa_lang.libs</code> 経由の純 <code class=\"font-mono text-xs text-ink-primary\">.pa</code> 静的リンク（Tier 4）へ段階的に移行可能。全 wheel が堅牢な <code class=\"font-mono text-xs text-ink-primary\">pac build --shared --abi3</code> ラッパー（書き込み/dtype/重複検査、オーバーフロー安全な <code class=\"font-mono text-xs text-ink-primary\">span()</code>、狭整数 <code class=\"font-mono text-xs text-ink-primary\">OverflowError</code>、リークゼロ RAII アンワインド）でビルド済。"
+      ],
+      [
+        "01 · TIER 1 · PYTHON WHEELS",
+        "01 · TIER 1 · PYTHON ビルド済み WHEEL"
       ],
       [
         "Direct <code class=\"font-mono text-sm\">pip install</code>",
@@ -1088,32 +1092,36 @@
         "1対1命名規約：<span class=\"text-ink-secondary\">levenshtein-pa &rarr; import levenshtein_pa</span>"
       ],
       [
-        "02 · PURE PA STATIC",
-        "02 · 純 PA 静的リンク"
+        "02 · TIER 2 · PYTHON FAST LANE",
+        "02 · TIER 2 · PYTHON FAST LANE"
       ],
       [
-        "Static <code class=\"font-mono text-sm\">.pa</code> import",
-        "静的 <code class=\"font-mono text-sm\">.pa</code> インポート"
+        "In-place <code class=\"font-mono text-sm\">pa.map</code> / <code class=\"font-mono text-sm\">filter</code> / <code class=\"font-mono text-sm\">reduce</code>",
+        "インプレース <code class=\"font-mono text-sm\">pa.map</code> / <code class=\"font-mono text-sm\">filter</code> / <code class=\"font-mono text-sm\">reduce</code>"
       ],
       [
-        "                Every wheel registers its pure <code class=\"font-mono text-ink-primary\">pa/</code> source via\n                <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> for standalone <code class=\"font-mono text-ink-primary\">.pa</code> builds with no Python runtime.",
-        "                各 wheel が <code class=\"font-mono text-ink-primary\">pa/</code> ソースを <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> へ自動登録。Python ランタイムなしの単体 <code class=\"font-mono text-ink-primary\">.pa</code> ビルドへ直接リンク。"
+        "Compile stateless, non-capturing <code class=\"font-mono text-ink-primary\">lambda</code> expressions over contiguous buffers (<code class=\"font-mono text-ink-primary\">ndarray</code>, <code class=\"font-mono text-ink-primary\">array.array</code>, <code class=\"font-mono text-ink-primary\">bytes</code>) into private <code class=\"font-mono text-ink-primary\">0700</code>-cached native kernels.",
+        "連続バッファ（<code class=\"font-mono text-ink-primary\">ndarray</code>・<code class=\"font-mono text-ink-primary\">array.array</code>・<code class=\"font-mono text-ink-primary\">bytes</code>）上のステートレス・非キャプチャ <code class=\"font-mono text-ink-primary\">lambda</code> を初回実行時にネイティブ化し、プライベート <code class=\"font-mono text-ink-primary\">0700</code> キャッシュへ保存。"
       ],
       [
-        "Auto-discovered via <span class=\"text-ink-secondary\">pip install</span> or <span class=\"text-ink-secondary\">-I pa/</span>",
-        "<span class=\"text-ink-secondary\">pip install</span> / <span class=\"text-ink-secondary\">-I pa/</span> で自動解決"
+        "<span>Requires <code class=\"text-ink-secondary\">pa-compiler</code> · <code class=\"text-ink-secondary\">mode=\"dev\"</code> NaN/Inf checks</span>",
+        "<span>要 <code class=\"text-ink-secondary\">pa-compiler</code> · <code class=\"text-ink-secondary\">mode=\"dev\"</code> 境界検証対応</span>"
       ],
       [
-        "03 · CUSTOM BUILD",
-        "03 · カスタムループ融合"
+        "<span>Fast lane guide</span>",
+        "<span>Fast Lane ガイド</span>"
+      ],
+      [
+        "03 · TIER 3 · CUSTOM BUILD",
+        "03 · TIER 3 · カスタムループ融合"
       ],
       [
         "Fuse loops via <code class=\"font-mono text-sm\">loop-template/</code>",
         "<code class=\"font-mono text-sm\">loop-template/</code> でループ融合"
       ],
       [
-        "                Move Python <code class=\"font-mono text-ink-primary\">for</code> loops into native code: edit only the marked loop body in\n                <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> and compile your own <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>.",
-        "                Python の <code class=\"font-mono text-ink-primary\">for</code> ループごとネイティブ化。<code class=\"font-mono text-ink-primary\">custom_batch.pa</code> の指定ブロックだけ編集して独自 <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code> をビルド。"
+        "                When a loop turns stateful, multi-array, or needs early exits: edit only the marked loop body in\n                <code class=\"font-mono text-ink-primary\">custom_batch.pa</code> and compile your own <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code>.",
+        "                状態保持・複数配列・早期脱出が必要なループは、<code class=\"font-mono text-ink-primary\">custom_batch.pa</code> の指定ブロックだけ編集して独自 <code class=\"font-mono text-ink-primary\">.so</code>/<code class=\"font-mono text-ink-primary\">.pyd</code> をビルド。"
       ],
       [
         "<span>clone template, compile &amp; import</span>",
@@ -1126,6 +1134,22 @@
       [
         "<span>Browse template</span>",
         "<span>テンプレートを見る</span>"
+      ],
+      [
+        "04 · TIER 4 &amp; STANDALONE · PURE PA STATIC",
+        "04 · TIER 4 / 単体ビルド · 純 PA 静的リンク"
+      ],
+      [
+        "Static <code class=\"font-mono text-sm\">.pa</code> import",
+        "静的 <code class=\"font-mono text-sm\">.pa</code> インポート"
+      ],
+      [
+        "                Every wheel registers its pure <code class=\"font-mono text-ink-primary\">pa/</code> source via\n                <code class=\"font-mono text-ink-primary\">pa_lang.libs</code>—link directly into whole-module <code class=\"font-mono text-ink-primary\">@export</code> ports or standalone <code class=\"font-mono text-ink-primary\">.pa</code> builds with no Python runtime.",
+        "                各 wheel が <code class=\"font-mono text-ink-primary\">pa/</code> ソースを <code class=\"font-mono text-ink-primary\">pa_lang.libs</code> へ自動登録。モジュール全体の <code class=\"font-mono text-ink-primary\">@export</code> 移植や Python ランタイムなしの単体 <code class=\"font-mono text-ink-primary\">.pa</code> ビルドへ直接リンク。"
+      ],
+      [
+        "Auto-discovered via <span class=\"text-ink-secondary\">pip install</span> or <span class=\"text-ink-secondary\">-I pa/</span>",
+        "<span class=\"text-ink-secondary\">pip install</span> / <span class=\"text-ink-secondary\">-I pa/</span> で自動解決"
       ],
       [
         "Build your own <code class=\"text-ink-secondary\">*-pa</code> package",
