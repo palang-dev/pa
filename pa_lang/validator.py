@@ -7,7 +7,7 @@ from typing import Iterator, Optional
 
 from .diagnostics import Diagnostic, DiagnosticSink
 from .infer import _decorators, analyze
-from .modules import is_pa_import_node, link_modules
+from .modules import STDLIB_DIR, is_pa_import_node, link_modules
 from .paw import find_paw, parse_paw
 from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import ALLOWED_IMPORT_ROOTS, FORBIDDEN_CALLS, INTRINSICS, LIST_MUTATORS
@@ -154,11 +154,14 @@ def _is_parallel_assign(n: ast.AST) -> bool:
 
 # ---------------------------------------------------------------------------
 class Validator:
-    def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None, allow_unsafe: bool = False):
+    def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None, allow_unsafe: bool = False,
+                 extra_paw_aliases=None):
         self.tree, self.sink = tree, sink
         self.search_dirs = search_dirs or []
         self.allow_unsafe = allow_unsafe
         self.paw_aliases = self.collect_paw_aliases()
+        if extra_paw_aliases:
+            self.paw_aliases |= set(extra_paw_aliases)
         self.funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
         for n in ast.walk(tree):
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Tuple):
@@ -782,6 +785,8 @@ class Validator:
 
     # ---- batching rule -----------------------------------------------
     def compute_pycalling(self) -> set:
+        if not self.paw_aliases:
+            return set()
         direct = {n for n, f in self.funcs.items() if any(self.is_boundary_call(x) for x in walk_code(f))}
         changed = True
         while changed:
@@ -884,6 +889,38 @@ def default_search_dirs(filename: str) -> list:
     return [d]
 
 
+_STDLIB_VAL_CACHE: dict[tuple, list] = {}
+
+
+def _validate_dep_pa(dep_path: str, dirs: list, allow_unsafe: bool, strict: bool) -> list:
+    abs_dep = os.path.abspath(dep_path)
+    in_stdlib = abs_dep.startswith(STDLIB_DIR + os.sep)
+    cache_key = None
+    if in_stdlib:
+        try:
+            st = os.stat(abs_dep)
+            cache_key = (abs_dep, st.st_mtime_ns, st.st_size, allow_unsafe, strict)
+            cached = _STDLIB_VAL_CACHE.get(cache_key)
+            if cached is not None:
+                return list(cached)
+        except OSError:
+            pass
+    with open(dep_path, encoding="utf-8") as df:
+        dep_src = df.read()
+    dep_sink = DiagnosticSink(dep_src, dep_path)
+    try:
+        dep_tree = ast.parse(dep_src, dep_path)
+    except SyntaxError as e:
+        dep_sink.report("PA_E000", None, f"syntax error: {e.msg}", line=e.lineno or 1)
+    else:
+        dep_dirs = [os.path.dirname(abs_dep)] + [d for d in dirs if d != os.path.dirname(abs_dep)]
+        Validator(dep_tree, dep_sink, dep_dirs, allow_unsafe=allow_unsafe).run()
+    items = list(dep_sink.items) if strict else [d for d in dep_sink.items if d.code not in READABILITY_WARNINGS]
+    if cache_key is not None:
+        _STDLIB_VAL_CACHE[cache_key] = items
+    return list(items)
+
+
 def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = None, search_dirs=None,
                  mode: str = "dev", allow_unsafe: bool = False, strict: bool = False) -> list:
     """Run all front-end checks. kind: 'pa' (default) or 'paw' (inferred from *.paw).
@@ -905,26 +942,10 @@ def check_source(source: str, filename: str = "<mem>", kind: Optional[str] = Non
         linked_tree, imported_pa, paw_paths = link_modules(tree, filename, dirs, sink)
         extra_diags = []
         for dep_path in imported_pa:
-            with open(dep_path, encoding="utf-8") as df:
-                dep_src = df.read()
-            dep_sink = DiagnosticSink(dep_src, dep_path)
-            try:
-                dep_tree = ast.parse(dep_src, dep_path)
-            except SyntaxError as e:
-                dep_sink.report("PA_E000", None, f"syntax error: {e.msg}", line=e.lineno or 1)
-            else:
-                dep_dirs = [os.path.dirname(os.path.abspath(dep_path))] + [d for d in dirs if d != os.path.dirname(os.path.abspath(dep_path))]
-                Validator(dep_tree, dep_sink, dep_dirs, allow_unsafe=allow_unsafe).run()
-            if strict:
-                extra_diags.extend(dep_sink.items)
-            else:
-                extra_diags.extend(d for d in dep_sink.items if d.code not in READABILITY_WARNINGS)
+            extra_diags.extend(_validate_dep_pa(dep_path, dirs, allow_unsafe, strict))
         if imported_pa:
             # Cross-module checks (mut() requirements, .paw calls in loops, >2 positional args) on entry functions
-            lv = Validator(linked_tree, sink, dirs, allow_unsafe=allow_unsafe)
-            lv.paw_aliases |= set(paw_paths.keys())
-            lv.boundary_funcs = lv.compute_pycalling()
-            lv.mutated = lv.compute_mutated()
+            lv = Validator(linked_tree, sink, dirs, allow_unsafe=allow_unsafe, extra_paw_aliases=paw_paths.keys())
             entry_fns = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
             for fname in entry_fns:
                 fn = lv.funcs.get(fname)
