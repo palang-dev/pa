@@ -1289,23 +1289,23 @@
       ],
       [
         "<span class=\"hero-cond\">ai_friendly</span>",
-        "<span class=\"hero-cond\">AIネイティブ</span>"
+        "<span class=\"hero-cond\">AIが書きやすい</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">human_auditable</span>",
+        "<span class=\"hero-cond\">人間が読みやすい</span>"
       ],
       [
         "<span class=\"hero-cond\">high_speed</span>",
         "<span class=\"hero-cond\">高速実行</span>"
       ],
       [
-        "<span class=\"hero-cond\">human_auditable</span>",
-        "<span class=\"hero-cond\">人間が監査可能</span>"
-      ],
-      [
         "<span class=\"hero-cond\">secure_by_default</span>",
-        "<span class=\"hero-cond\">デフォルト安全</span>"
+        "<span class=\"hero-cond\">高い安全性</span>"
       ],
       [
         "<span class=\"hero-cond\">feeling_adventurous</span>",
-        "<span class=\"hero-cond\">冒険心あり</span>"
+        "<span class=\"hero-cond\">新しいものが好き</span>"
       ],
       [
         "<span class=\"text-ink-secondary\">\"it depends...\"</span>",
