@@ -50,6 +50,52 @@ All implementations are differential-verified against one another (`Δ < 1e-9`) 
 
 ---
 
-## 2. Token Efficiency & E2E LLM Benchmark (`token_bench/`)
+## 2. `.pa → .paw` Interop & End-to-End Pipeline Benchmark (`paw_interop_bench.py`)
+
+Measures `.pa → .paw` zero-copy interoperability (`PaBuffer` via DLPack v1.0 / `PyBUF_READ`) and batched ecosystem pipelines (`pac build --mode prod`, `PA_DEEP_CHECKS=0`):
+
+1. **Workload A — 10M-Float `.pa → NumPy` Zero-Copy Percentile (`80,000,000 B = 76.29 MiB`)**:
+   - `.pa` natively allocates and fills `10,000,000` `float64` values, then passes the contiguous buffer into `.paw` to compute `np.percentile(arr, 95.0)`:
+     - **Pa Zero-Copy (`PaBuffer → np.from_dlpack`)**: read-only zero-copy DLPack view (`arr.ctypes.data == xs.ptr`, `0 B` boundary copy).
+     - **Buffer Deep-Copy Baseline (`memcpy 76.29 MB`)**: `np.from_dlpack(xs, copy=True)` simulating a full `76.29 MiB` boundary deep copy before percentile.
+     - **Sequence Boxing Baseline (`PyList → np.asarray`)**: compiled C `-O2` helper boxing the 10M native `float64`s into a Python `list[float]`, then `np.asarray(py_list)` and `np.percentile`.
+2. **Workload B — 1M-Record End-to-End Pipeline (`.pa` Filter → NumPy Quantiles → SQLite Batch)**:
+   - Follows the `.paw` batching principle (single crossing, never calling `.paw` inside a loop): filters and calibrates `1,000,000` stateful telemetry records (`114,492` valid rows), passes `ids: span[i64]` & `scores: span[f64]` zero-copy to `.paw`, computes `p50`/`p95`/`p99` via `np.from_dlpack`, and batch-inserts all valid rows into an in-memory SQLite database in a single transaction (`executemany` over `memoryview`).
+   - Compares **Pa (`.pa` + `.paw` NumPy/SQLite)** vs **Pure Python (`list` + NumPy + SQLite)** on end-to-end latency and isolated Peak RSS (`VmHWM`).
+
+### Reproduce
+
+```bash
+python benchmarks/paw_interop_bench.py --mode prod --runs 3
+```
+
+Optional JSON export:
+
+```bash
+python benchmarks/paw_interop_bench.py --mode prod --runs 3 --json /tmp/paw_interop_results.json
+```
+
+### Reference Results (Linux x86-64, Python 3.12.16, NumPy 2.5.5, SQLite 3.53.1, `--mode prod`, 3× median)
+
+#### Workload A: 10M-Float `.pa → NumPy` Zero-Copy Percentile (`76.29 MiB` payload, `p95 = 449.952066`)
+
+| Implementation | Total Time | vs Pa | Boundary + p95 | Peak RSS (`VmHWM`) | Boundary Extra Copy |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Pa Zero-Copy (`PaBuffer → np.from_dlpack`)** | **175.25 ms** | **1.0×** | 84.52 ms | **186.78 MB** | **0 B** |
+| Buffer Deep-Copy Baseline (`memcpy 76.29 MB`) | 226.08 ms | 1.3× slower | 133.21 ms | 262.96 MB | 76.29 MB |
+| Sequence Boxing Baseline (`PyList → np.asarray`) | 1,100.58 ms | 6.3× slower | 1,008.58 ms | 645.59 MB | 76.29 MB + PyList |
+
+#### Workload B: 1M-Record End-to-End Pipeline (`.pa` Filter → NumPy Quantiles → SQLite Batch, `114,492` valid rows)
+
+| Implementation | Total Time | vs Pa | Filter/Transform | NumPy Quantiles | SQLite Batch | Peak RSS (`VmHWM`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Pa (`.pa` + `.paw` NumPy/SQLite)** | **119.53 ms** | **1.0×** | 19.62 ms | 2.56 ms | 97.45 ms | **39.73 MB** |
+| Pure Python (`list` + NumPy + SQLite) | 495.03 ms | 4.1× slower | 402.26 ms | 7.90 ms | 85.10 ms | 51.13 MB |
+
+All implementations are differential-verified (exact row count & ID sum; `Δ < 1e-9` across all quantiles and floating-point sums).
+
+---
+
+## 3. Token Efficiency & E2E LLM Benchmark (`token_bench/`)
 
 See [token_bench/README.md](token_bench/README.md) for the static token density and end-to-end LLM self-healing benchmark comparing Pa, Cython, and Rust + PyO3.
