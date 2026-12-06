@@ -326,11 +326,11 @@
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3">
             <div class="flex items-center gap-2.5 font-mono text-xs sm:text-[13px] overflow-x-auto min-w-0">
               <span class="text-accent select-none shrink-0">$</span>
-              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa</code>
+              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa dtw-pa ahocorasick-pa fft-pa bloom-pa geohash-pa</code>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <span id="selected-count" class="font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded tabular-nums">
-                4件選択
+                9件選択
               </span>
               <button
                 id="btn-copy-combined"
@@ -353,7 +353,7 @@
 
         <!-- Scaffold CTA under Catalog -->
         <div class="mt-8 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-          <span>全4パッケージにビルド済み <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheel、<code class="text-ink-secondary">.pyi</code> 型スタブ、純 <code class="text-ink-secondary">.pa</code> ソース、<code class="text-ink-secondary">loop-template/</code> を同梱。</span>
+          <span>全9パッケージにビルド済み <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheel、<code class="text-ink-secondary">.pyi</code> 型スタブ、純 <code class="text-ink-secondary">.pa</code> ソース、<code class="text-ink-secondary">loop-template/</code> を同梱。</span>
           <a
             href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
             target="_blank"
@@ -816,6 +816,111 @@
           '<span class="tok-id">scores</span> <span class="tok-op">=</span> <span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">score_all</span><span class="tok-op">(</span><span class="tok-id">"llvm"</span><span class="tok-op">)</span>',
         pypiUrl: 'https://pypi.org/project/bm25-pa/',
         sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/bm25-pa',
+      },
+      {
+        name: 'dtw-pa',
+        importName: 'dtw_pa',
+        version: '0.1.0',
+        category: '時系列解析',
+        origin: '純 Pa クリーンルーム実装 · Sakoe–Chiba バンド / LB_Keogh / 早期打ち切り 1D DTW',
+        description:
+          'Sakoe–Chiba バンド制約・LB_Keogh 下界枝刈り・ゼロコピー CSR バッチ検索を備えた高速 1次元動的時間伸縮（DTW）。',
+        metrics: [
+          { label: '単発呼出', value: '21.1×', accent: false },
+          { label: 'loop-template', value: '84.0×', accent: true },
+          { label: '純 Pa RSS', value: '2.7 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">dtw_pa</span> <span class="tok-kw">as</span> <span class="tok-id">dtw</span>\n' +
+          '<span class="tok-id">d</span> <span class="tok-op">=</span> <span class="tok-id">dtw</span><span class="tok-op">.</span><span class="tok-id">dtw_distance</span><span class="tok-op">([</span><span class="tok-id">1.0</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">,</span> <span class="tok-id">3.0</span><span class="tok-op">], [</span><span class="tok-id">1.0</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">,</span> <span class="tok-id">3.0</span><span class="tok-op">],</span> <span class="tok-id">window</span><span class="tok-op">=</span><span class="tok-id">2</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">up</span><span class="tok-op">,</span> <span class="tok-id">lo</span> <span class="tok-op">=</span> <span class="tok-id">dtw</span><span class="tok-op">.</span><span class="tok-id">lb_keogh_envelope</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">window</span><span class="tok-op">=</span><span class="tok-id">4</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">hit</span> <span class="tok-op">=</span> <span class="tok-id">dtw</span><span class="tok-op">.</span><span class="tok-id">dtw_nearest_batch</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">corpus</span><span class="tok-op">,</span> <span class="tok-id">offsets</span><span class="tok-op">,</span> <span class="tok-id">window</span><span class="tok-op">=</span><span class="tok-id">4</span><span class="tok-op">)</span>',
+        pypiUrl: 'https://pypi.org/project/dtw-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/dtw-pa',
+      },
+      {
+        name: 'ahocorasick-pa',
+        importName: 'ahocorasick_pa',
+        version: '0.1.0',
+        category: '複数パターン検索',
+        origin: '純 Pa クリーンルーム実装 · フラット配列バイト単位 Aho–Corasick DFA（1975）',
+        description:
+          '分岐なしフラット配列 Aho–Corasick 複数パターン DFA。線形時間カウント・初回一致・全一致・CSR バッチ文書走査に対応。',
+        metrics: [
+          { label: '単発呼出', value: '10.1×', accent: false },
+          { label: 'loop-template', value: '48.7×', accent: true },
+          { label: '純 Pa RSS', value: '2.9 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">ahocorasick_pa</span> <span class="tok-kw">as</span> <span class="tok-id">ac</span>\n' +
+          '<span class="tok-id">auto</span> <span class="tok-op">=</span> <span class="tok-id">ac</span><span class="tok-op">.</span><span class="tok-id">Automaton</span><span class="tok-op">([</span><span class="tok-id">b"he"</span><span class="tok-op">,</span> <span class="tok-id">b"she"</span><span class="tok-op">,</span> <span class="tok-id">b"his"</span><span class="tok-op">,</span> <span class="tok-id">b"hers"</span><span class="tok-op">])</span>\n' +
+          '<span class="tok-id">n</span> <span class="tok-op">=</span> <span class="tok-id">auto</span><span class="tok-op">.</span><span class="tok-id">count</span><span class="tok-op">(</span><span class="tok-id">b"ushers"</span><span class="tok-op">)</span>              <span class="tok-cm"># 3</span>\n' +
+          '<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">auto</span><span class="tok-op">.</span><span class="tok-id">find_all</span><span class="tok-op">(</span><span class="tok-id">b"ushers"</span><span class="tok-op">)</span>',
+        pypiUrl: 'https://pypi.org/project/ahocorasick-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/ahocorasick-pa',
+      },
+      {
+        name: 'fft-pa',
+        importName: 'fft_pa',
+        version: '0.1.0',
+        category: '信号処理・DSP',
+        origin: '純 Pa クリーンルーム実装 · 反復基数2 Cooley–Tukey FFT / IFFT & Hann STFT',
+        description:
+          'ビット反転スワップによるインプレース反復基数2 FFT/IFFT、Hann 窓、ピーク周波数ビン検出、ゼロコピー多フレームバッチ解析。',
+        metrics: [
+          { label: '単発呼出', value: '8.1×', accent: false },
+          { label: 'バッチ STFT', value: '74.7×', accent: true },
+          { label: '純 Pa RSS', value: '3.6 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">fft_pa</span> <span class="tok-kw">as</span> <span class="tok-id">fp</span>\n' +
+          '<span class="tok-id">re</span><span class="tok-op">,</span> <span class="tok-id">im</span> <span class="tok-op">=</span> <span class="tok-id">fp</span><span class="tok-op">.</span><span class="tok-id">fft</span><span class="tok-op">(</span><span class="tok-id">signal</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">pk</span> <span class="tok-op">=</span> <span class="tok-id">fp</span><span class="tok-op">.</span><span class="tok-id">peak_frequency_bin</span><span class="tok-op">(</span><span class="tok-id">re</span><span class="tok-op">,</span> <span class="tok-id">im</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">mags</span> <span class="tok-op">=</span> <span class="tok-id">fp</span><span class="tok-op">.</span><span class="tok-id">fft_batch_magnitude</span><span class="tok-op">(</span><span class="tok-id">frames</span><span class="tok-op">,</span> <span class="tok-id">400</span><span class="tok-op">,</span> <span class="tok-id">256</span><span class="tok-op">,</span> <span class="tok-id">apply_hann</span><span class="tok-op">=</span><span class="tok-kw">True</span><span class="tok-op">)</span>',
+        pypiUrl: 'https://pypi.org/project/fft-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/fft-pa',
+      },
+      {
+        name: 'bloom-pa',
+        importName: 'bloom_pa',
+        version: '0.1.0',
+        category: 'ストリーム確率構造',
+        origin: '純 Pa クリーンルーム実装 · Bloom Filter / HyperLogLog / Count-Min Sketch',
+        description:
+          'フラット・ゼロコピーバッファ上の確率的スケッチ群：ダブルハッシュ Bloom Filter、HyperLogLog カーディナリティ推定、Count-Min 頻度推定。',
+        metrics: [
+          { label: 'loop-template', value: '75.5×', accent: false },
+          { label: '純 Pa バイナリ', value: '81.6×', accent: true },
+          { label: '純 Pa RSS', value: '2.2 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">bloom_pa</span> <span class="tok-kw">as</span> <span class="tok-id">bp</span>\n' +
+          '<span class="tok-id">bf</span> <span class="tok-op">=</span> <span class="tok-id">bp</span><span class="tok-op">.</span><span class="tok-id">BloomFilter</span><span class="tok-op">.</span><span class="tok-id">from_capacity</span><span class="tok-op">(</span><span class="tok-id">10_000</span><span class="tok-op">,</span> <span class="tok-id">0.01</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">hll</span> <span class="tok-op">=</span> <span class="tok-id">bp</span><span class="tok-op">.</span><span class="tok-id">HyperLogLog</span><span class="tok-op">(</span><span class="tok-id">precision</span><span class="tok-op">=</span><span class="tok-id">12</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">cms</span> <span class="tok-op">=</span> <span class="tok-id">bp</span><span class="tok-op">.</span><span class="tok-id">CountMinSketch</span><span class="tok-op">(</span><span class="tok-id">width</span><span class="tok-op">=</span><span class="tok-id">1024</span><span class="tok-op">,</span> <span class="tok-id">depth</span><span class="tok-op">=</span><span class="tok-id">5</span><span class="tok-op">)</span>',
+        pypiUrl: 'https://pypi.org/project/bloom-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/bloom-pa',
+      },
+      {
+        name: 'geohash-pa',
+        importName: 'geohash_pa',
+        version: '0.1.0',
+        category: '測地・GIS',
+        origin: '純 Pa クリーンルーム実装 · WGS84 Base32 Geohash エンコード・デコード・8近傍',
+        description:
+          'バウンディングボックス誤差幅・日付変更線対応 8近傍検索・ゼロコピーバッチ配列を備えた WGS84 Base32 Geohash。',
+        metrics: [
+          { label: '単発呼出', value: '3.2×', accent: false },
+          { label: 'バッチ符号化', value: '17.0×', accent: true },
+          { label: '純 Pa RSS', value: '2.9 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">geohash_pa</span> <span class="tok-kw">as</span> <span class="tok-id">gh</span>\n' +
+          '<span class="tok-id">code</span> <span class="tok-op">=</span> <span class="tok-id">gh</span><span class="tok-op">.</span><span class="tok-id">encode</span><span class="tok-op">(</span><span class="tok-id">35.6812</span><span class="tok-op">,</span> <span class="tok-id">139.7671</span><span class="tok-op">,</span> <span class="tok-id">precision</span><span class="tok-op">=</span><span class="tok-id">7</span><span class="tok-op">)</span>  <span class="tok-cm"># "xn76urx"</span>\n' +
+          '<span class="tok-id">box</span> <span class="tok-op">=</span> <span class="tok-id">gh</span><span class="tok-op">.</span><span class="tok-id">decode</span><span class="tok-op">(</span><span class="tok-id">code</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">nbrs</span> <span class="tok-op">=</span> <span class="tok-id">gh</span><span class="tok-op">.</span><span class="tok-id">neighbors</span><span class="tok-op">(</span><span class="tok-id">code</span><span class="tok-op">)</span>',
+        pypiUrl: 'https://pypi.org/project/geohash-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/geohash-pa',
       },
     ];
 

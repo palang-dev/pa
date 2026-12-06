@@ -1146,6 +1146,8 @@ class FnGen:
             return b.uitofp(v, want) if frm in (U8, U32, U64, BOOL) else b.sitofp(v, want)
         if not fi_ and ti:
             return b.fptoui(v, want) if to in UNSIGNED else b.fptosi(v, want)
+        if not isinstance(v.type, (ir.FloatType, ir.DoubleType)) or not isinstance(want, (ir.FloatType, ir.DoubleType)):
+            self.err(f"cannot coerce {frm.fmt()} to {to.fmt()}", None)
         return b.fpext(v, want) if want == F64T else b.fptrunc(v, want)
 
     def binop_type(self, a: Type, b: Type, op) -> Type:
@@ -1320,6 +1322,16 @@ class FnGen:
 
     def bytes_view_of(self, e):
         """bytes_view / str_view value {ptr, i64} of any byte-like or string-like expression."""
+        b = self.b
+        p, n, _ = self.seq_view(e)
+        v = b.insert_value(ir.Constant(VIEW, ir.Undefined), p, 0)
+        return b.insert_value(v, n, 1)
+
+    def span_view_of(self, e):
+        """Zero-copy Span view {ptr, i64} of any FixedList, Vec, StackVec, or Span expression."""
+        t = self.ty(e)
+        if isinstance(t, Span):
+            return self.value(e)
         b = self.b
         p, n, _ = self.seq_view(e)
         v = b.insert_value(ir.Constant(VIEW, ir.Undefined), p, 0)
@@ -1833,6 +1845,11 @@ class FnGen:
                 args.append(self.view_of(a))
             elif pt == BYTES_VIEW and (is_bytes(at) or is_str(at)):
                 args.append(self.bytes_view_of(a))
+            elif isinstance(pt, Span) and (
+                isinstance(at, (FixedList, Vec, StackVec, Span))
+                or (pt.elem == U8 and at == BYTES_VIEW)
+            ):
+                args.append(self.span_view_of(a))
             else:
                 v = self.value(a)
                 self.narrow_check(v, at, pt, a, False, f"argument '{pname}' of {name}()")

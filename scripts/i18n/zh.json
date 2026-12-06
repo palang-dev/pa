@@ -1059,8 +1059,8 @@
         "\n              清空\n            "
       ],
       [
-        "4 selected",
-        "已选 4 项"
+        "9 selected",
+        "已选 9 项"
       ],
       [
         "<span>Copy Command</span>",
@@ -1071,8 +1071,8 @@
         "<span>预构建 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 4 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全部 4 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
+        "<span>All 9 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全部 9 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1233,6 +1233,74 @@
       [
         "'Okapi BM25 lexical scoring over flat CSR token corpora with pre-allocated top-K buffers and native FNV-1a tokenization.'",
         "'基于扁平 CSR 词元语料的 Okapi BM25 词法打分，内置预分配 Top-K 缓冲与原生 FNV-1a 分词哈希。'"
+      ],
+      [
+        "category: 'Time Series'",
+        "category: '时序分析'"
+      ],
+      [
+        "origin: 'Clean-room Pa · 1D DTW with Sakoe–Chiba band, LB_Keogh & early abandoning'",
+        "origin: '纯 Pa 净室实现 · 1D DTW（Sakoe–Chiba 带宽约束、LB_Keogh 下界与早停）'"
+      ],
+      [
+        "'Fast 1D Dynamic Time Warping with Sakoe–Chiba band constraints, LB_Keogh lower-bound pruning, and zero-copy CSR batch search.'",
+        "'支持 Sakoe–Chiba 带宽约束、LB_Keogh 下界剪枝与零拷贝 CSR 批检索的高速一维动态时间规整。'"
+      ],
+      [
+        "category: 'Pattern Matching'",
+        "category: '多模式匹配'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Flat-array byte-level Aho–Corasick DFA (1975)'",
+        "origin: '纯 Pa 净室实现 · 扁平数组字节级 Aho–Corasick DFA（1975）'"
+      ],
+      [
+        "'Branchless flat-array Aho–Corasick multi-pattern DFA matcher for linear-time counting, first-hit, all-matches, and CSR batch document scanning.'",
+        "'无分支扁平数组 Aho–Corasick 多模式 DFA，支持线性时间计数、首命中、全匹配与 CSR 批量文档扫描。'"
+      ],
+      [
+        "category: 'Signal & DSP'",
+        "category: '信号与频谱'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Iterative Radix-2 Cooley–Tukey FFT / IFFT & Hann STFT'",
+        "origin: '纯 Pa 净室实现 · 迭代基-2 Cooley–Tukey FFT / IFFT 与 Hann STFT'"
+      ],
+      [
+        "'In-place iterative Radix-2 FFT/IFFT with bit-reversal swaps, Hann windowing, peak frequency bin detection, and zero-copy multi-frame batch spectrum.'",
+        "'原地迭代基-2 FFT/IFFT，支持位反转交换、Hann 窗、峰值频点检测与零拷贝多帧批频谱计算。'"
+      ],
+      [
+        "category: 'Streaming Sketches'",
+        "category: '流式概率结构'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Bloom Filter, HyperLogLog & Count-Min Sketch'",
+        "origin: '纯 Pa 净室实现 · Bloom Filter、HyperLogLog 与 Count-Min Sketch'"
+      ],
+      [
+        "'Probabilistic streaming sketch suite over flat zero-copy buffers: double-hashed Bloom Filter, HyperLogLog cardinality, and Count-Min frequency estimation.'",
+        "'面向扁平零拷贝缓冲区的概率草图套件：双哈希布隆过滤器、HyperLogLog 基数估计与 Count-Min 频次统计。'"
+      ],
+      [
+        "origin: 'Clean-room Pa · WGS84 Base32 Geohash encode, decode & 8-neighbors'",
+        "origin: '纯 Pa 净室实现 · WGS84 Base32 Geohash 编解码与八邻域'"
+      ],
+      [
+        "'WGS84 Base32 Geohash encoding/decoding with bounding-box half-extents, antimeridian-safe 8-neighbor lookup, and zero-copy batch arrays.'",
+        "'WGS84 Base32 Geohash 编解码，支持边界误差盒、跨日界线八邻域查询与零拷贝批量转换。'"
+      ],
+      [
+        "label: 'Batch STFT'",
+        "label: '批量 STFT'"
+      ],
+      [
+        "label: 'Pure Pa Binary'",
+        "label: '纯 Pa 二进制'"
+      ],
+      [
+        "label: 'Batch Encode'",
+        "label: '批量编码'"
       ],
       [
         "label: 'Single-call'",
