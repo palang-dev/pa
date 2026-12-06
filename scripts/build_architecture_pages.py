@@ -37,7 +37,7 @@ DOCS = ROOT / "docs" / "architecture"
 SITE = ROOT / "site"
 SPEC_DIR = SITE / "spec"
 BASE = "https://palang.dev"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 PAGE_FILES = [
     "language.md",

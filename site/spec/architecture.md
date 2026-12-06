@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture.html
 - Raw Markdown: https://palang.dev/spec/architecture.md
-- Version: 0.1.3
+- Version: 0.1.4
 
 > **TL;DR:** The **Pa Programming Language (palang)** is inspired by Python and 100% Python-syntax compatible — written by AI, auditable by humans. Pa (`.pa`) compiles zero-annotation Python syntax into contiguous C++-style memory with deterministic RAII, zero GC, and LLVM machine code, while crossing into the Python ecosystem through typed, checked, replayable `.paw` modules.
 

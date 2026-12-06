@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-language.html
 - Raw Markdown: https://palang.dev/spec/architecture-language.md
-- Version: 0.1.3
+- Version: 0.1.4
 
 ## 01 · Design principles
 
@@ -62,14 +62,14 @@ def main() -> int:
 | Aspect | Allowed | Rejected (Diagnostic) |
 | :--- | :--- | :--- |
 | Annotations | `@struct` fields; `@export` & `.paw` signatures; `-> T` return type on any function | Body or non-export param annotations (`PA_E005`); `Any`/`Union`/`Optional`; return mismatch (`PA_E085`) |
-| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / `tuple` literals (`PA_E031`) |
+| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, balanced parallel assignment (`a, b = b, a`, `xs[i], xs[j] = xs[j], xs[i]`), RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / standalone `tuple` literals (`PA_E031`) |
 | Control flow | `if/elif/else`, `for … in range/list`, `while`, `break`, `continue`, guard returns | `try/except`, `with`, `yield`, `await`, `global`, `nonlocal`, `del` (`PA_E003`) |
 | Functions | Top-level functions, keyword calls, LLVM-intrinsic & `libm` math builtins (`sin`, `cos`, `sqrt`, `fma`, `log2`, `hypot`, `isnan`, `isfinite`, …) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
 | Views & slicing | `s[i]`, `s[a:b]`, `b[a:b]`, `span(arr, start, len)` | List slices `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
 
 ### Static readability & safety guardrails
 
-Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; pass `--strict` to promote soft warnings to errors):
+Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; top-level early-return guard clauses count as `+1` total without inflating complexity per `or`/`and`; pass `--strict` to promote soft warnings to errors):
 
 - `PA_W060` / `PA_E060`: > 50 warn / > 90 err logical lines
 - `PA_W061` / `PA_E061`: > 10 warn / > 18 err complexity
