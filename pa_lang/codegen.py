@@ -17,7 +17,7 @@ from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
 from .types import (
     BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
     STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
-    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, Scalar,
+    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, has_owned_field, has_view_field, Scalar,
 )
 
 UNSIGNED = (U8, U32, U64)
@@ -115,6 +115,7 @@ class ModuleGen:
         self.p_sep = d("pa_print_sep", VOIDT, [])
         self.p_nl = d("pa_print_nl", VOIDT, [])
         self.memcpy = d("llvm.memcpy.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
+        self.memset = d("llvm.memset.p0.i64", VOIDT, [PTR, I8, I64T, I1])
         self.memmove = d("llvm.memmove.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
         self.llvm_fabs = d("llvm.fabs.f64", F64T, [F64T])
         self.call_paw = d("pa_call_paw", VOIDT, [PTR, PTR, PTR, I32T, I32T, I32T, I32T, PTR])
@@ -229,16 +230,163 @@ class ModuleGen:
                     stack.append(x.func.id)
         return seen
 
+    def _analyze_param_mutations(self, names: list) -> tuple[dict, dict]:
+        """Type-aware transitive parameter mutation & direct struct-field mutation analysis."""
+        mutated: dict[str, set[str]] = {}
+        field_mutated: dict[str, set[str]] = {}
+        alias_by_fn: dict[str, dict[str, set[str]]] = {}
+
+        def _unwrap_mut(e):
+            if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "mut" and e.args:
+                return e.args[0]
+            return e
+
+        def _root(e) -> Optional[str]:
+            e = _unwrap_mut(e)
+            while isinstance(e, (ast.Attribute, ast.Subscript)):
+                e = e.value
+            return e.id if isinstance(e, ast.Name) else None
+
+        def _is_ref_like(t: Type) -> bool:
+            rt = resolve(t)
+            return is_view(rt) or isinstance(rt, Ptr) or (isinstance(rt, StructT) and has_view_field(rt))
+
+        def _collect_roots(expr, params: set[str], aliases: dict[str, set[str]]) -> set[str]:
+            found: set[str] = set()
+            for sub in ast.walk(expr):
+                if isinstance(sub, ast.Name):
+                    if sub.id in params:
+                        found.add(sub.id)
+                    if sub.id in aliases:
+                        found.update(aliases[sub.id])
+            return found
+
+        for n in names:
+            fi = self.info.funcs[n]
+            params = set(fi.params.keys())
+            if "parallel" in _decorators(fi.node):
+                mutated[n] = set(params)
+                field_mutated[n] = set(params)
+                alias_by_fn[n] = {}
+                continue
+            aliases: dict[str, set[str]] = {}
+            changed_a = True
+            while changed_a:
+                changed_a = False
+                for st in ast.walk(fi.node):
+                    if isinstance(st, ast.Assign):
+                        for raw_t in st.targets:
+                            if isinstance(raw_t, ast.Name) and raw_t.id not in params:
+                                loc = fi.locals.get(raw_t.id)
+                                if loc is not None and _is_ref_like(loc.type):
+                                    rs = _collect_roots(st.value, params, aliases)
+                                    prev = aliases.get(raw_t.id, set())
+                                    if not rs.issubset(prev):
+                                        aliases[raw_t.id] = prev | rs
+                                        changed_a = True
+            alias_by_fn[n] = aliases
+            mset: set[str] = set()
+            fset: set[str] = set()
+            for node in ast.walk(fi.node):
+                if isinstance(node, (ast.Assign, ast.AugAssign)):
+                    tgts = []
+                    if isinstance(node, ast.Assign):
+                        for raw_t in node.targets:
+                            tgts.extend(raw_t.elts if isinstance(raw_t, ast.Tuple) else [raw_t])
+                    else:
+                        tgts = [node.target]
+                    for tgt in tgts:
+                        if isinstance(tgt, ast.Name) and tgt.id in params:
+                            mset.add(tgt.id)
+                            fset.add(tgt.id)
+                        elif isinstance(tgt, ast.Attribute):
+                            r = _root(tgt)
+                            if r in params:
+                                mset.add(r)
+                                fset.add(r)
+                            elif r in aliases:
+                                mset.update(aliases[r])
+                        elif isinstance(tgt, ast.Subscript):
+                            r = _root(tgt)
+                            if r in params:
+                                mset.add(r)
+                            elif r in aliases:
+                                mset.update(aliases[r])
+                elif isinstance(node, ast.Call):
+                    f = node.func
+                    if isinstance(f, ast.Attribute):
+                        r = _root(f.value)
+                        if r in params:
+                            mset.add(r)
+                            fset.add(r)
+                        elif r in aliases:
+                            mset.update(aliases[r])
+                        for a in list(node.args) + [k.value for k in node.keywords]:
+                            mset.update(_collect_roots(a, params, aliases))
+                            ra = _root(a)
+                            if ra in params:
+                                fset.add(ra)
+                    elif isinstance(f, ast.Name) and f.id not in self.info.funcs:
+                        spec = STDLIB_PRIMITIVES.get(f.id)
+                        all_args = list(node.args) + [k.value for k in node.keywords]
+                        for idx, a in enumerate(all_args):
+                            is_m = isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut"
+                            if not is_m and spec is not None and idx < len(spec.params):
+                                is_m = spec.params[idx][0] in ("mut_view", "mut_vec")
+                            if is_m:
+                                mset.update(_collect_roots(a, params, aliases))
+                                ra = _root(a)
+                                if ra in params:
+                                    fset.add(ra)
+            mutated[n] = mset
+            field_mutated[n] = fset
+
+        changed = True
+        while changed:
+            changed = False
+            for n in names:
+                fi = self.info.funcs[n]
+                params = set(fi.params.keys())
+                aliases = alias_by_fn[n]
+                for c in ast.walk(fi.node):
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in mutated:
+                        callee = c.func.id
+                        cparams = list(self.info.funcs[callee].params.keys())
+                        bound = list(zip(cparams, c.args)) + [(k.arg, k.value) for k in c.keywords]
+                        for cp, arg in bound:
+                            if cp in mutated[callee]:
+                                rs = _collect_roots(arg, params, aliases)
+                                if not rs.issubset(mutated[n]):
+                                    mutated[n].update(rs)
+                                    changed = True
+                            if cp in field_mutated[callee]:
+                                ua = _unwrap_mut(arg)
+                                if isinstance(ua, ast.Name) and ua.id in params and ua.id not in field_mutated[n]:
+                                    field_mutated[n].add(ua.id)
+                                    changed = True
+        return mutated, field_mutated
+
     def emit(self) -> str:
         names = self.reachable()
         if not self.shared and "main" not in self.info.funcs:
             raise CodegenError("executable build needs a main() function")
+        self.mutated_params, self.field_mutated_params = self._analyze_param_mutations(names)
         for n in names:
             fi = self.info.funcs[n]
-            ft = ir.FunctionType(self.lt_ret(fi), [self.param_lt(t, fi.node) for t in fi.params.values()])
-            self.fns[n] = ir.Function(self.m, ft, self.symbol(n, fi.exported))
+            pitems = list(fi.params.items())
+            ft = ir.FunctionType(self.lt_ret(fi), [self.param_lt(t, fi.node) for _, t in pitems])
+            fn = ir.Function(self.m, ft, self.symbol(n, fi.exported))
+            if self.shared or not fi.exported:
+                fn.linkage = "internal"
             if ft.return_type == I1:
-                self.fns[n].return_value.add_attribute("zeroext")
+                fn.return_value.add_attribute("zeroext")
+            mset = self.mutated_params.get(n, set())
+            for arg, (pname, pt) in zip(fn.args, pitems):
+                if is_agg(pt):
+                    arg.add_attribute("nonnull")
+                    if pname not in mset:
+                        arg.add_attribute("readonly")
+            self.fns[n] = fn
         for n in names:
             FnGen(self, self.info.funcs[n], self.fns[n]).emit()
         if self.shared:
@@ -309,6 +457,7 @@ class FnGen:
         self.entry_b = PBuilder(fn.append_basic_block("entry"))
         self.b = PBuilder(fn.append_basic_block("body"))
         self.slots: dict = {}          # name -> (ptr, Type)
+        self.cached_struct_vals: dict = {}  # non-field-mutated flat @struct params -> entry SSA value
         self.loops: list = []          # (continue_block, break_block)
         self.returned = self.returned_names()
         self.raii_mark = None
@@ -357,6 +506,45 @@ class FnGen:
 
     def memcpy(self, dst, src, nbytes):
         self.b.call(self.mg.memcpy, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
+
+    def memset_zero(self, dst, nbytes, b=None):
+        (b or self.b).call(self.mg.memset, [dst, ci(0, I8), ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
+
+    def _iter_owned_fields(self, slot, t: StructT, b, prefix: str = ""):
+        """Yield (label, field_ptr, field_type) for every leaf Vec / HandleT inside an owned @struct."""
+        st_lt = self.lt(t)
+        for idx, (fname, ft) in enumerate(t.fields):
+            rft = resolve(ft)
+            if not (isinstance(rft, (Vec, HandleT)) or has_owned_field(rft)):
+                continue
+            fptr = b.gep(slot, [ci(0), ci(idx)], inbounds=True, source_etype=st_lt)
+            lbl = f"{prefix}.{fname}" if prefix else fname
+            if isinstance(rft, StructT):
+                yield from self._iter_owned_fields(fptr, rft, b, lbl)
+            else:
+                yield (lbl, fptr, rft)
+
+    def free_owned_struct(self, slot, t: StructT) -> None:
+        for _, fptr, ft in self._iter_owned_fields(slot, t, self.b):
+            if isinstance(ft, HandleT):
+                self.free_handle(fptr, ft)
+            elif is_csr(ft):
+                self.free_csr(fptr)
+            elif isinstance(ft, Vec):
+                self.free_vec(fptr)
+
+    def construct_owned_struct_into(self, ptr, st: StructT, call_node: ast.Call) -> None:
+        """Construct an owned RAII @struct in-place into `ptr` (frees any prior owned fields first)."""
+        self.free_owned_struct(ptr, st)
+        self.memset_zero(ptr, st.size)
+        names = [n for n, _ in st.fields]
+        bound = list(zip(names, call_node.args)) + [(k.arg, k.value) for k in call_node.keywords if k.arg]
+        st_lt = self.lt(st)
+        for fname, val in bound:
+            idx = names.index(fname)
+            ft = st.fields[idx][1]
+            fptr = self.b.gep(ptr, [ci(0), ci(idx)], inbounds=True, source_etype=st_lt)
+            self.store_to(fptr, ft, val, fresh_ok=True)
 
     def memmove(self, dst, src, nbytes):
         self.b.call(self.mg.memmove, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
@@ -423,6 +611,13 @@ class FnGen:
                 self.err(f"cannot infer the type of parameter '{name}' of '{fi.name}'", fi.node)
             if is_agg(t):
                 self.slots[name] = (arg, t)
+                rt = resolve(t)
+                if (
+                    isinstance(rt, StructT)
+                    and not any(is_agg(resolve(ft)) for _, ft in rt.fields)
+                    and name not in self.mg.field_mutated_params.get(fi.name, set())
+                ):
+                    self.cached_struct_vals[name] = self.entry_b.load(arg, typ=self.lt(rt, fi.node))
             else:
                 slot = self.alloca(self.lt(t, fi.node), name)
                 self.entry_b.store(arg, slot)
@@ -438,13 +633,28 @@ class FnGen:
             for name, (slot, t) in self.slots.items()
             if name not in fi.params and (
                 isinstance(t, Vec)
+                or has_owned_field(t)
                 or ((loc := fi.locals.get(name)) and isinstance(t, HandleT) and not loc.escapes and name not in self.returned)
             )
         ]
         if raii_locals:
             self.raii_mark = self.entry_b.call(self.mg.raii_mark, [])
             for name, slot, t in raii_locals:
-                if isinstance(t, HandleT):
+                if isinstance(t, StructT) and has_owned_field(t):
+                    for lbl, fptr, ft in self._iter_owned_fields(slot, t, self.entry_b, name):
+                        if isinstance(ft, HandleT):
+                            nd = self.alloca(RAII_NODE, lbl + ".raii_h")
+                            dtor = self.mg.get_dtor(ft.dtor)
+                            self.entry_b.call(self.mg.raii_push_dtor, [nd, fptr, dtor])
+                        elif is_csr(ft):
+                            n1 = self.alloca(RAII_NODE, lbl + ".raii_d")
+                            n2 = self.alloca(RAII_NODE, lbl + ".raii_o")
+                            self.entry_b.call(self.mg.raii_push, [n1, self.csr_data(fptr, self.entry_b)])
+                            self.entry_b.call(self.mg.raii_push, [n2, self.csr_offs(fptr, self.entry_b)])
+                        else:
+                            nd = self.alloca(RAII_NODE, lbl + ".raii")
+                            self.entry_b.call(self.mg.raii_push, [nd, fptr])
+                elif isinstance(t, HandleT):
                     nd = self.alloca(RAII_NODE, name + ".raii_h")
                     dtor = self.mg.get_dtor(t.dtor)
                     self.entry_b.call(self.mg.raii_push_dtor, [nd, slot, dtor])
@@ -469,6 +679,8 @@ class FnGen:
         self.slots[name] = (slot, t)
         if isinstance(t, HandleT):
             self.entry_b.store(ir.Constant(PTR, None), slot)
+        elif isinstance(t, StructT) and has_owned_field(t):
+            self.memset_zero(slot, t.size, b=self.entry_b)
         elif is_csr(t):
             self.store_vec_header(self.entry_b, self.csr_data(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
             self.store_vec_header(self.entry_b, self.csr_offs(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
@@ -568,14 +780,17 @@ class FnGen:
             if isinstance(bt, MapT):
                 return self.map_set_item(tgt.value, bt, tgt.slice, s.value, s)
         ptr, t = self.lvalue(tgt)
-        self.store_to(ptr, t, s.value)
+        if isinstance(s.value, ast.List) and not s.value.elts and isinstance(resolve(t), Vec):
+            self.reset_vec(ptr, resolve(t))
+        else:
+            self.store_to(ptr, t, s.value, fresh_ok=True)
 
     def assign_parallel(self, lhs_elts, rhs_elts, s) -> None:
         """Evaluate all RHS expressions first, then assign left-to-right (Python swap semantics)."""
         evaled = []
         for rv in rhs_elts:
             rt = resolve(self.ty(rv))
-            if isinstance(rt, (Vec, StackVec, HandleT)):
+            if isinstance(rt, (Vec, StackVec, HandleT)) or has_owned_field(rt):
                 self.err("parallel tuple assignment is only supported for scalars, views, and value @structs", s)
             if is_agg(rt):
                 tmp = self.alloca(self.lt(rt, rv), "par_tmp")
@@ -628,6 +843,14 @@ class FnGen:
     def store_to(self, ptr, t: Type, val, fresh_ok: bool = False) -> None:
         """Store expression `val` into memory at `ptr` of declared type t (value semantics)."""
         t = resolve(t)
+        if isinstance(t, StructT) and has_owned_field(t):
+            if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == t.name:
+                self.construct_owned_struct_into(ptr, t, val)
+                return
+            self.err(f"owned RAII @struct '{t.name}' cannot be copied; construct inline or borrow via mut()", val)
+        if isinstance(t, Vec) and isinstance(val, ast.List) and not val.elts:
+            self.reset_vec(ptr, t)
+            return
         if isinstance(t, HandleT):
             nv = self.value(val)
             self.free_handle(ptr, t)
@@ -793,7 +1016,9 @@ class FnGen:
     def emit_return_value(self, v) -> None:
         for name, (slot, t) in self.slots.items():
             if name not in self.fi.params:
-                if isinstance(t, Vec):
+                if isinstance(t, StructT) and has_owned_field(t):
+                    self.free_owned_struct(slot, t)
+                elif isinstance(t, Vec):
                     if is_csr(t):
                         self.free_csr(slot)
                     else:
@@ -1439,6 +1664,11 @@ class FnGen:
         return b.insert_value(v, ln, 1)
 
     def v_Attribute(self, e):
+        if isinstance(e.value, ast.Name) and e.value.id in self.cached_struct_vals:
+            bt = self.ty(e.value)
+            if isinstance(bt, StructT):
+                idx = [n for n, _ in bt.fields].index(e.attr)
+                return self.b.extract_value(self.cached_struct_vals[e.value.id], idx)
         return self.b.load(self.addr_of(e), typ=self.lt(self.ty(e), e))
 
     def v_Call(self, e):

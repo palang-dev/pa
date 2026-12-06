@@ -1043,6 +1043,7 @@ class ArgumentAttributes(AttributeSet):
         'nonnull': False,
         'noundef': False,
         'preallocated': True,
+        'readonly': False,
         'returned': False,
         'signext': False,
         'sret': True,
