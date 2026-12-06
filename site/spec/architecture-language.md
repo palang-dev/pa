@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-language.html
 - Raw Markdown: https://palang.dev/spec/architecture-language.md
-- Version: 0.1.2
+- Version: 0.1.3
 
 ## 01 · Design principles
 

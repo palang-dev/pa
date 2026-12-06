@@ -3,9 +3,11 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
-## [Unreleased]
+## [0.1.3] - 2026-12-06
 
 ### Added
+- **Zero-dependency platform wheels with bundled trimmed LLVM 19 multicall toolchain**: self-contained `py3-none-<platform>.whl` builds for Linux (`manylinux_2_28_x86_64`, ~28 MB), macOS (`macosx_11_0_arm64`, ~23 MB), and Windows (`win_amd64`, ~37 MB) shipping a single stripped `llvm` binary (`clang` + `lld`), pruned builtin headers, precompiled `runtime_core_{dev,prod}.o/.obj`, and minimal OS CRT/sysroot (including bare-container Linux glibc runtime bridge and Windows MinGW-UCRT sysroot) — zero `llvmlite` and zero external C compiler required.
+- **Race-free `@parallel` / `parallel()` data-parallel loops**: native pthread / Win32 thread pool lowering with compile-time data-race checking (`PA_E042`).
 - **Bidirectional zero-copy NumPy / AI memory interop (`runtime_interop.h`, Buffer Protocol + `__array_interface__` v3 + DLPack v0.8/v1.0, standard & `--abi3`)**:
   - **Pa → Python/NumPy/AI (`PaBuffer` & `PaCSR`)**: `@export` functions can now return flat `Vec[T]` (all 8 scalar dtypes) as zero-copy owned `PaBuffer` and flattened ragged CSR `Vec[Vec[T]]` as `PaCSR` (`.data`, `.offsets`/`.indptr`, row views, `.to_numpy()`), implementing Python Buffer Protocol, `__array_interface__` v3, and DLPack v0.8/v1.0 (`__dlpack__` / `__dlpack_device__` with GIL-safe deleters and refcount-pinned lifetime) so `np.asarray()`, `np.from_dlpack()`, `torch.from_dlpack()`, and `memoryview()` share Pa's raw pointer with 0 B copy.
   - **NumPy/AI → Pa (`PaSpanLease` 3-protocol zero-copy takeover)**: `@export` `span[T]` parameters accept 1D/N-D C-contiguous `ndarray` / Buffer Protocol objects, DLPack CPU tensors (v1.0 `READ_ONLY` checked & legacy v0.8), and `__array_interface__` v3 objects zero-copy (read-only or in-place mutable) with cross-protocol alias/overlap rejection; `.paw` bridges and `from pa_lang import pa` fast lane adopt the same 3-protocol interop.
@@ -16,6 +18,8 @@ versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI m
   - **Math, stats, RNG, crypto & timers**: LLVM `llvm.*.f64` intrinsics (`sqrt`, `sin`, `cos`, `fma`, `log2`, `log10`, `floor`, `ceil`, `round`, `trunc`, `isnan`/`isinf`/`isfinite`), `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (FIPS 180-4 SHA-256, HMAC-SHA256, official-vector BLAKE3 & keyed BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns clocks).
   - **Lightweight secure HTTP & TCP client**: `libpa.http` (sync GET/POST via runtime `dlopen` `libcurl` + built-in HTTP/1.1 socket fallback with TLS verification, timeouts, response size limits, CRLF injection blocking, and `PA_ALLOW_NET`), `libpa.net` (RAII `TcpStream`).
 - **Generalized RAII handle support (`HandleT` / `pa_raii_push_dtor`)**: deterministic cleanup on normal exit and `--shared` `longjmp` unwinds, with static checks for handle aliasing (`PA_E070`), temporary resource leaks (`PA_E072`), and cross-function borrow/invalidation (`PA_E040`/`PA_E041`).
+- **CLI, AI skills & LSP upgrades**: two-tier readability guardrails, `pac check --fix` autofixer, `--compact` repair tickets, `pac sig` signature inspector, split `core_cheatsheet` + on-demand micro-rule AI skills, LSP `-I`/`--include` / `PA_PATH` / relative import resolution, `pa.includePaths` VS Code setting, and automated VS Code Marketplace / Open VSX release publishing.
+- **Documentation & site**: single-source Architecture spec + generated `/diagnostics` reference (`diagnostics.json`), enriched `/llms.txt` & `/llms-full.txt`, EN/ZH/JA trilingual pages, and `Pa Programming Language (palang)` SEO + `SoftwareSourceCode` JSON-LD.
 
 ## [0.1.2] - 2026-12-06
 
