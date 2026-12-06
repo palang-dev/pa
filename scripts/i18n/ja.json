@@ -1040,8 +1040,8 @@
         "\n              解除\n            "
       ],
       [
-        "9 selected",
-        "9件選択"
+        "10 selected",
+        "10件選択"
       ],
       [
         "<span>Copy Command</span>",
@@ -1052,8 +1052,8 @@
         "<span>対応 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 9 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全9パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
+        "<span>All 10 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全10パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1282,6 +1282,22 @@
       [
         "label: 'Batch Encode'",
         "label: 'バッチ符号化'"
+      ],
+      [
+        "category: 'Vector ANN'",
+        "category: 'ベクトル検索'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Flat-array HNSW (Malkov & Yashunin 2018, L2 / Cosine / IP)'",
+        "origin: '純 Pa クリーンルーム実装 · フラット配列 HNSW（Malkov & Yashunin 2018・L2/Cosine/IP）'"
+      ],
+      [
+        "'Zero-dependency flat-array HNSW vector index with heuristic pruning, soft delete, zero-copy batch search, and SHA-256 verified binary persistence.'",
+        "'ヒューリスティック剪定・論理削除・ゼロコピーバッチ検索・SHA-256 検証付きバイナリ永続化を備えた依存ゼロ HNSW ベクトル索引。'"
+      ],
+      [
+        "label: 'Batch Search'",
+        "label: 'バッチ検索'"
       ],
       [
         "label: 'Single-call'",
