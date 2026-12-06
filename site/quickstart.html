@@ -603,9 +603,14 @@
             </div>
 
             <div class="mt-5 pt-4 border-t hairline text-xs text-ink-secondary leading-relaxed">
-              Generated <code class="font-mono text-[11px] text-ink-primary">@export</code> wrappers enforce writable-buffer checks,
-              strict <code class="font-mono text-[11px] text-ink-primary">dtype</code>/endianness validation, overlap rejection,
-              narrow-int <code class="font-mono text-[11px] text-ink-primary">OverflowError</code>, and leak-free RAII unwinds on faults.
+              Generated <code class="font-mono text-[11px] text-ink-primary">@export</code> wrappers support bidirectional zero-copy
+              interop via Buffer Protocol, <code class="font-mono text-[11px] text-ink-primary">__array_interface__</code> v3, and
+              <code class="font-mono text-[11px] text-ink-primary">DLPack</code> v0.8/v1.0: take over contiguous
+              <code class="font-mono text-[11px] text-ink-primary">ndarray</code>/tensor memory in-place via
+              <code class="font-mono text-[11px] text-ink-primary">span[T]</code>, or return
+              <code class="font-mono text-[11px] text-ink-primary">Vec[T]</code>/<code class="font-mono text-[11px] text-ink-primary">Vec[Vec[T]]</code>
+              directly as <code class="font-mono text-[11px] text-ink-primary">PaBuffer</code>/<code class="font-mono text-[11px] text-ink-primary">PaCSR</code>
+              with writable/dtype/overlap checks and leak-free RAII unwinds.
               For prebuilt wheels first, browse <a href="libpa.html" class="text-accent hover:underline">libpa</a>.
             </div>
           </article>

@@ -28,13 +28,48 @@ LOCALES = {
         "html_lang": "zh-CN",
         "og_locale": "zh_CN",
         "hreflang": "zh-Hans",
-        "font_family": "'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif",
+        "font_family": '"Inter", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif',
+        "extra_css": (
+            "\n    /* Chinese typography: clean CJK/Latin balance + compact mobile headings */\n"
+            "    :lang(zh-CN) h1 {\n"
+            "      font-size: clamp(1.75rem, 5.5vw, 2.5rem);\n"
+            "      line-height: 1.22;\n"
+            "    }\n"
+            "    :lang(zh-CN) h2,\n"
+            "    :lang(zh-CN) h3 {\n"
+            "      line-height: 1.3;\n"
+            "    }"
+        ),
     },
     "ja": {
         "html_lang": "ja",
         "og_locale": "ja_JP",
         "hreflang": "ja",
-        "font_family": "'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', system-ui, -apple-system, sans-serif",
+        "font_family": '"Inter", "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif',
+        "google_fonts_extra": "&family=Noto+Sans+JP:wght@400;500;600;700",
+        "extra_css": (
+            "\n    /* Japanese typography: proportional kerning + clean phrase wrapping */\n"
+            "    :lang(ja) body {\n"
+            '      font-feature-settings: "palt";\n'
+            "      line-break: strict;\n"
+            "    }\n"
+            "    :lang(ja) h1 {\n"
+            "      font-size: clamp(1.65rem, 5.5vw, 2.35rem);\n"
+            "      line-height: 1.25;\n"
+            "      word-break: keep-all;\n"
+            "      overflow-wrap: anywhere;\n"
+            "    }\n"
+            "    :lang(ja) h2,\n"
+            "    :lang(ja) h3 {\n"
+            "      line-height: 1.3;\n"
+            "      word-break: keep-all;\n"
+            "      overflow-wrap: anywhere;\n"
+            "    }\n"
+            "    :lang(ja) p {\n"
+            "      word-break: auto-phrase;\n"
+            "      overflow-wrap: anywhere;\n"
+            "    }"
+        ),
     },
 }
 
@@ -133,6 +168,14 @@ def _rewrite_meta(html: str, locale: str, page: str) -> str:
         f"font-family: {cfg['font_family']};",
         1,
     )
+    if cfg.get("google_fonts_extra"):
+        html = html.replace(
+            "&display=swap",
+            f"{cfg['google_fonts_extra']}&display=swap",
+            1,
+        )
+    if cfg.get("extra_css"):
+        html = html.replace("\n  </style>", f"{cfg['extra_css']}\n  </style>", 1)
     return html
 
 

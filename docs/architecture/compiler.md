@@ -18,15 +18,16 @@ order: 4
 
 | Module | Responsibility |
 | :--- | :--- |
-| `pa_lang/types.py` | Contiguous memory type system (`i32`/`i64`/`u8`/`u32`/`u64`/`f32`/`f64`/`bool`, structs, vecs, spans), intrinsics (`parallel`, `zeroize`, `ct_eq`) & math registry. |
+| `pa_lang/types.py` & `stdlib_spec.py` | Contiguous memory type system (`i32`/`i64`/`u8`/`u32`/`u64`/`f32`/`f64`/`bool`, `Bytes`, structs, vecs, spans, RAII `HandleT`/`MapT`), LLVM math intrinsics & native stdlib primitive specs. |
 | `pa_lang/validator.py` | Subset rules, `.paw` import isolation, loop batching, `@parallel` data-race checks (`PA_E042`), `mut()` checks, definite assignment, readability limits. |
-| `pa_lang/infer.py` | Fixed-point bidirectional type inference, stack-bound escape analysis, `Vec` promotion, span-invalidation (`PA_E041`), alias & temp-string checks, LSP hints. |
+| `pa_lang/infer.py` | Fixed-point bidirectional type inference, stack-bound escape analysis, `Vec` promotion, cross-function borrow & invalidation tracking (`PA_E040`/`PA_E041`), handle alias & temp-resource checks (`PA_E070`/`PA_E072`), LSP hints. |
 | `pa_lang/paw.py` | `.paw` signature header parser, static security audit (`PA_E091`, `PA_W002`), and dev-mode deep static lint (`PA_E083`, `PA_E084`). |
 | `pa_lang/diagnostics.py` | Structured JSON repair tickets and `PA_E030` `@struct` surgery engine. |
-| `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup, `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
-| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers with buffer & overflow checks. |
+| `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, LLVM math intrinsics (`llvm.*.f64`), `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup (`pa_raii_push_dtor`), `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
+| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, on-demand `runtime_stdlib.c` linking, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers. |
+| `pa_lang/stdlib/libpa/` & `runtime_stdlib.c` | Bundled zero-Python native standard library (17 `.pa` modules + modular C runtime `runtime/std_*.c`: `Bytes`/`Map`/`Arena`, zero-copy JSON/CSV, capability-sandboxed I/O, RNG/SHA-256/BLAKE3/timers, sync HTTP/TCP client). |
 | `pa_lang/pa/` | Python fast lane (`from pa_lang import pa`): non-capturing `lambda` `map`/`filter`/`reduce`, contiguous buffer validator, private `0700` `.so`/`.pyd` cache. |
-| `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + RAII unwind, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge with prod snapshot redaction. |
+| `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + typed RAII unwind, CLI argv init, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge. |
 | `doctor.py` / `skills_cmd.py` / `lsp_server.py` | Pure-Python ELF / Mach-O / PE inspector (`pac doctor`/`bundle`), `pac skill` installer, and `pygls` LSP server. |
 
 ## 09 · Diagnostics for AI agents {#diagnostics}

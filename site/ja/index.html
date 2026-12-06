@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pa Programming Language (palang) — Python 構文と LLVM ネイティブ速度を備えた AI ネイティブ・システム言語</title>
+  <title>Pa Programming Language (palang) — Python構文・LLVMネイティブ速度のAIネイティブシステム言語</title>
   <link rel="icon" type="image/png" href="../pa-icon-128.png" />
   <link rel="apple-touch-icon" href="../pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Programming Language (palang) — Python 構文、LLVM ネイティブ C++ 速度、ゼロコピー Python 連携、決定論的 JSON 診断、フラット RAII メモリレイアウトを備えた AI ネイティブ・コンパイル型システム言語。"
+    content="Pa Programming Language (palang) — 標準 Python 構文を LLVM で C++ 級のネイティブコードへ直結。ゼロコピー Python 連携、決定論的 JSON 診断、フラット RAII メモリを備えた AI ネイティブシステム言語。"
   />
   <link rel="canonical" href="https://palang.dev/ja/" />
   <link rel="alternate" hreflang="en" href="https://palang.dev/" />
@@ -21,16 +21,16 @@
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="ja_JP" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
-  <meta property="og:title" content="Pa Programming Language (palang) — AI ネイティブ・システムプログラミング言語" />
-  <meta property="og:description" content="Pa Programming Language (palang)：100% Python 構文を LLVM でネイティブ速度にコンパイル。ゼロコピー Python 連携、フラット RAII メモリ、決定論的 JSON 診断を提供。" />
+  <meta property="og:title" content="Pa Programming Language (palang) — AIネイティブ・システム言語" />
+  <meta property="og:description" content="Pa Programming Language (palang) — 標準 Python 構文を LLVM でネイティブ化。ゼロコピー Python 連携、フラット RAII、決定論的 JSON 診断。" />
   <meta property="og:url" content="https://palang.dev/ja/" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Pa Programming Language (palang) — AI ネイティブ・システムプログラミング言語" />
-  <meta name="twitter:description" content="Pa Programming Language (palang)：Python 構文を LLVM でネイティブ実行。ゼロコピー Python 連携と構造化 JSON 診断に対応。" />
+  <meta name="twitter:title" content="Pa Programming Language (palang) — AIネイティブ・システム言語" />
+  <meta name="twitter:description" content="Pa Programming Language (palang) — Python 構文 × LLVM ネイティブ速度 × ゼロコピー Python 連携 × JSON 診断。" />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <meta name="twitter:image:alt" content="Pa Programming Language (palang) — Python syntax compiled to LLVM native speed with zero-copy Python interop" />
   <script type="application/ld+json">
@@ -110,7 +110,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
 
@@ -128,7 +128,7 @@
     body {
       background-color: #09090B;
       color: #FAFAFA;
-      font-family: 'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
     }
@@ -194,6 +194,27 @@
       background: rgba(255, 255, 255, 0.12);
       border-radius: 3px;
     }
+    /* Japanese typography: proportional kerning + clean phrase wrapping */
+    :lang(ja) body {
+      font-feature-settings: "palt";
+      line-break: strict;
+    }
+    :lang(ja) h1 {
+      font-size: clamp(1.65rem, 5.5vw, 2.35rem);
+      line-height: 1.25;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    :lang(ja) h2,
+    :lang(ja) h3 {
+      line-height: 1.3;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    :lang(ja) p {
+      word-break: auto-phrase;
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
@@ -222,19 +243,19 @@
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">
-          クイックスタート
+          Quickstart
         </a>
         <a href="libpa.html" class="hover:text-ink-primary transition-colors">
           libpa
         </a>
         <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
-          アーキテクチャ
+          Architecture
         </a>
         <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
-          診断リファレンス
+          Diagnostics
         </a>
         <a href="#benchmarks" class="hover:text-ink-primary transition-colors">
-          ベンチマーク
+          Benchmarks
         </a>
         <a
           href="https://github.com/palang-dev/pa"
@@ -257,7 +278,7 @@
       <button
         id="mobile-menu-btn"
         type="button"
-        aria-label="ナビゲーションを切り替え"
+        aria-label="ナビゲーション切替"
         aria-expanded="false"
         aria-controls="mobile-menu"
         class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
@@ -275,11 +296,11 @@
     </div>
 
     <nav id="mobile-menu" aria-label="モバイルナビゲーション" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
-      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">クイックスタート</a>
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">Quickstart</a>
       <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
-      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">アーキテクチャ</a>
-        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">診断リファレンス</a>
-      <a href="#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">ベンチマーク</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">Architecture</a>
+        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">Diagnostics</a>
+      <a href="#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">Benchmarks</a>
       <a
         href="https://github.com/palang-dev/pa"
         target="_blank"
@@ -316,12 +337,12 @@
             </div>
 
             <h1 class="text-4xl sm:text-[42px] font-semibold tracking-tight leading-[1.08] text-ink-primary">
-              Pa Programming Language —<br />
-              <span class="text-ink-secondary">AIネイティブ・システムプログラミング言語。</span>
+              Pa —<br />
+              <span class="text-ink-secondary">AIネイティブ・<wbr>システム言語</span>
             </h1>
 
             <p class="mt-5 text-[15px] leading-relaxed text-ink-secondary max-w-md">
-              <strong class="text-ink-primary font-medium">palang</strong> は標準 Python 構文を LLVM で C++ 級のネイティブ機械語へコンパイルし、ゼロコピーの Python 高速化と手軽なスタンドアロン実行を実現します。決定論的 JSON 診断がエージェントの無駄なリトライループを断ち切ります。
+              標準 Python 構文を LLVM で C++ 級の<span class="whitespace-nowrap">ネイティブコード</span>へ直結。<span class="whitespace-nowrap">ゼロコピー</span>の Python 高速化と単体実行を両立し、決定論的 JSON 診断で AI <span class="whitespace-nowrap">エージェント</span>の試行錯誤をゼロに。
             </p>
 
             <!-- Interactive Terminal Install Box -->
@@ -338,16 +359,16 @@
                   class="ml-3 shrink-0 inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border hairline bg-canvas px-2 py-1 rounded transition-colors cursor-pointer"
                 >
                   <i data-lucide="copy" class="w-3 h-3"></i>
-                  <span>コピー</span>
+                  <span>Copy</span>
                 </button>
               </div>
               <div class="px-3.5 py-2 border-t hairline bg-canvas/60 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-                <span>収録ツール：<span class="text-ink-secondary">pac run</span> · build --shared · LSP · doctor</span>
+                <span>同梱ツール：<span class="text-ink-secondary">pac run</span> · build --shared · LSP · doctor</span>
                 <span class="tabular-nums">CPython 3.10–3.14</span>
               </div>
               <div class="px-3.5 py-2 border-t hairline bg-canvas flex items-center gap-2 font-mono text-[11px] text-ink-secondary tabular-nums">
                 <span class="w-1.5 h-1.5 rounded-full bg-[#5EEAD4] shrink-0"></span>
-                <span><span class="text-ink-primary">約25 MB</span> wheel <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">サブ秒</span>コンパイル <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">依存ゼロ</span> .so</span>
+                <span><span class="text-ink-primary">約25 MB</span> wheel <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">サブ秒</span> AOT <span class="text-ink-muted">&middot;</span> <span class="text-ink-primary">依存ゼロ</span> .so</span>
               </div>
             </div>
 
@@ -357,7 +378,7 @@
                 href="quickstart.html"
                 class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
               >
-                <span>クイックスタート</span>
+                <span>Quickstart</span>
                 <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
               </a>
               <a
@@ -373,14 +394,14 @@
                 href="../architecture.html"
                 class="inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary font-mono text-xs px-2 py-2.5 transition-colors"
               >
-                <span>アーキテクチャ</span>
+                <span>Architecture</span>
                 <i data-lucide="arrow-right" class="w-3.5 h-3.5 text-ink-muted"></i>
               </a>
             </div>
 
             <p class="mt-5 text-xs text-ink-muted leading-relaxed">
-              コンパイラ導入不要のビルド済み Python ネイティブ wheel をお探しですか？
-              <a href="libpa.html" class="text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors">libpa を見る &rarr;</a>
+              コンパイラ不要のビルド済み wheel はこちら &rarr;
+              <a href="libpa.html" class="text-ink-secondary hover:text-accent underline underline-offset-4 transition-colors">libpa</a>
             </p>
           </div>
 
@@ -421,7 +442,7 @@
             コードが少ないほど、APIコストも下がる。
           </h2>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
-            関数本体アノテーションレス構文と単発の決定論的自己修復ループにより、事前学習コーパスがゼロの状態でも既存コンパイル言語より低い LLM トークン消費を実現します。
+            関数本体アノテーションレス構文と単発の決定論的自己修復。事前学習コーパスがゼロでも、既存のコンパイル言語より低いトークン消費に収束。
           </p>
         </div>
 
@@ -431,14 +452,14 @@
             <!-- Stage 1: Prompt & Skill Trigger -->
             <div class="flex flex-col">
               <div class="px-4 py-2.5 border-b hairline bg-canvas flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                <span class="text-ink-primary font-semibold">01 · プロンプトと SKILL 起動</span>
+                <span class="text-ink-primary font-semibold">01 · プロンプト &amp; SKILL</span>
                 <span class="hidden lg:inline text-ink-muted">&rarr;</span>
-                <span class="lg:hidden text-accent">ゼロからの生成</span>
+                <span class="lg:hidden text-accent">ゼロから生成</span>
               </div>
               <div class="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded">
                   <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
-                  <span>有効化 Skill：pa-coder</span>
+                  <span>Skill 適用：pa-coder</span>
                 </span>
                 <span class="font-mono text-[11px] text-ink-muted">sensor_cal.pa</span>
               </div>
@@ -449,7 +470,7 @@
 <span class="tok-kw">def</span> <span class="tok-id">run</span><span class="tok-op">(</span><span class="tok-id">readings</span><span class="tok-op">:</span> <span class="tok-id">span</span><span class="tok-op">[</span><span class="tok-id">float</span><span class="tok-op">],</span> <span class="tok-id">bias</span><span class="tok-op">:</span> <span class="tok-id">float</span><span class="tok-op">) -&gt;</span> <span class="tok-id">void</span><span class="tok-op">:</span>
 <span class="block -mx-4 px-4 bg-red-500/10 border-l-2 border-red-400">    <span class="tok-id">calibrate_in_place</span><span class="tok-op">(</span><span class="tok-id">readings</span><span class="tok-op">,</span> <span class="tok-id">bias</span><span class="tok-op">)</span></span></code></pre>
               <div class="px-4 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
-                借用ルールと RAII メモリレイアウト規約を自動注入。
+                借用ルールと RAII メモリ配置規約を自動注入。
               </div>
             </div>
 
@@ -474,14 +495,14 @@
   <span class="tok-op">}]</span>
 <span class="tok-op">}]</span></code></pre>
               <div class="px-4 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
-                1ショットで修正完了 &mdash; 散文エラーの推測や無駄な再試行を排除。
+                1ショット修正 &mdash; 散文エラーの推測や再試行コストを排除。
               </div>
             </div>
 
             <!-- Stage 3: Verified Native Delivery -->
             <div class="flex flex-col">
               <div class="px-4 py-2.5 border-b hairline bg-canvas flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                <span class="text-ink-primary font-semibold">03 · ネイティブ成果物</span>
+                <span class="text-ink-primary font-semibold">03 · ネイティブ出力</span>
                 <span class="text-[#5EEAD4]">LLVM -O2</span>
               </div>
               <pre class="px-4 py-3.5 font-mono text-[11px] leading-[1.65] overflow-x-auto tabular-nums flex-1"><code><span class="tok-cm"># Auto-patched sensor_cal.pa</span>
@@ -493,7 +514,7 @@
 <span class="tok-kw">import</span> <span class="tok-id">sensor_cal</span>
 <span class="tok-id">sensor_cal</span><span class="tok-op">.</span><span class="tok-id">run</span><span class="tok-op">(</span><span class="tok-id">readings</span><span class="tok-op">,</span> <span class="tok-id">0.02</span><span class="tok-op">)</span></code></pre>
               <div class="px-4 py-2.5 border-t border-[#5EEAD4]/25 bg-[#5EEAD4]/[0.06] font-mono text-[11px] text-[#5EEAD4]">
-                ✓ pac build --shared --mode prod ビルド成功
+                ✓ pac build --shared --mode prod 完了
               </div>
             </div>
           </div>
@@ -504,11 +525,11 @@
           <div>
             <div class="flex items-center gap-2 font-mono text-[11px] text-accent mb-2">
               <i data-lucide="zap" class="w-3.5 h-3.5"></i>
-              <span>トークンと計算コストを削減</span>
+              <span>トークン・APIコスト削減</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">散文エラーの当て推量ループに終止符を</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">散文エラーの当て推量ループを排除</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              従来コンパイラの人間向け散文エラーは、コーディングエージェントを複数ターンの試行錯誤へ追い込みます。Pa の構造化因果チェーンと決定論的パッチによる<strong class="text-ink-primary">1ショット修復</strong>が、トークン消費・API コスト・待ち時間を大幅に削減します。
+              従来コンパイラの人間向け散文エラーは、エージェントを複数ターンの試行錯誤に追い込む原因。Pa の構造化因果チェーンと決定論的パッチによる<strong class="text-ink-primary">1ショット修復</strong>で、トークン消費・APIコスト・待ち時間を圧縮。
             </p>
           </div>
 
@@ -519,18 +540,18 @@
             </div>
             <h3 class="text-sm font-semibold text-ink-primary">1コマンドでスキル一式を導入</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              <code class="font-mono text-ink-primary">pa-coder</code>、<code class="font-mono text-ink-primary">pa-py</code>、<code class="font-mono text-ink-primary">py-to-pa</code>、<code class="font-mono text-ink-primary">cpp-to-pa</code> を標準同梱。<code class="font-mono text-ink-primary">pac skill --install</code> だけで Claude・Cursor・Codex・Copilot に導入できます。
+              <code class="font-mono text-ink-primary">pa-coder</code>・<code class="font-mono text-ink-primary">pa-py</code>・<code class="font-mono text-ink-primary">py-to-pa</code>・<code class="font-mono text-ink-primary">cpp-to-pa</code> を標準同梱。<code class="font-mono text-ink-primary">pac skill --install</code> だけで Claude・Cursor・Codex・Copilot へ即時配備。
             </p>
           </div>
 
           <div>
             <div class="flex items-center gap-2 font-mono text-[11px] text-accent mb-2">
               <i data-lucide="file-code-2" class="w-3.5 h-3.5"></i>
-              <span>堅牢な境界と障害監査</span>
+              <span>境界保護・障害監査</span>
             </div>
-            <h3 class="text-sm font-semibold text-ink-primary">決定論的かつ安全な境界デバッグ</h3>
+            <h3 class="text-sm font-semibold text-ink-primary">決定論的な境界デバッグと秘匿化</h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              <code class="font-mono text-ink-primary">.paw</code> 境界での <code class="font-mono text-ink-primary">None</code>・<code class="font-mono text-ink-primary">NaN</code>・型逸脱はすべて <code class="font-mono text-ink-primary">pa_boundary_fault.json</code> に記録（<code class="font-mono text-ink-primary">dev</code> では再現スナップショット出力、<code class="font-mono text-ink-primary">prod</code> ではデフォルト秘匿化）。さらに <code class="font-mono text-ink-primary">PA_E091</code> が <code class="font-mono text-ink-primary">.paw</code> 内の危険な <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code>/shell 呼び出しを静的遮断します。
+              <code class="font-mono text-ink-primary">.paw</code> 境界での <code class="font-mono text-ink-primary">None</code>・<code class="font-mono text-ink-primary">NaN</code>・型逸脱はすべて <code class="font-mono text-ink-primary">pa_boundary_fault.json</code> へ出力（<code class="font-mono text-ink-primary">dev</code> は再現スナップショット、<code class="font-mono text-ink-primary">prod</code> はデフォルト秘匿化）。危険な <code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code>/shell 呼び出しは <code class="font-mono text-ink-primary">PA_E091</code> で静的遮断。
             </p>
           </div>
         </div>
@@ -543,14 +564,14 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-              02 / 双方向シームレス Python 連携
+              02 / 双方向 Python 連携
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              コールドスタートなし。Python を呼ぶのも、ネイティブ <code class="font-mono text-accent">.so</code> を Python へ提供するのも自在。
+              コールドスタートなし。<wbr>Python 呼び出しも、<wbr>ネイティブ <code class="font-mono text-accent">.so</code> 出力も双方向。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary">
-            入力ゼロコピー <code class="text-ink-primary">PyBUF_READ</code> · 出力堅牢 C-ABI <code class="text-ink-primary">--shared</code>
+            双方向ゼロコピー：<code class="text-ink-primary">Buffer Protocol</code> · <code class="text-ink-primary">__array_interface__</code> · <code class="text-ink-primary">DLPack</code>
           </p>
         </div>
 
@@ -559,16 +580,16 @@
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between gap-2 mb-3">
-                <span class="font-mono text-[11px] text-accent">PA &rarr; PYTHON · .PAW 隔離ブリッジ</span>
+                <span class="font-mono text-[11px] text-accent">PA &rarr; PYTHON · .PAW ブリッジ</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  読み取り専用 memoryview
+                  Buffer · __array_interface__ · DLPack
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                既存スタックを書き直さずに NumPy・PyTorch・SQLite を活用
+                既存スタックそのまま。NumPy・PyTorch・SQLite を直接利用
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                型ロックされた <code class="font-mono text-xs text-ink-primary">.paw</code> ヘッダ経由で、<code class="font-mono text-xs text-ink-primary">.pa</code> から任意の Python ライブラリを直接呼び出せます。配列は読み取り専用のゼロコピー <code class="font-mono text-xs text-ink-primary">memoryview</code>（<code class="font-mono text-xs text-ink-primary">PyBUF_READ</code>）として境界を越え、戻り値の <code class="font-mono text-xs text-ink-primary">None</code>・<code class="font-mono text-xs text-ink-primary">NaN</code>・型不整合は <code class="font-mono text-xs text-ink-primary">pa_boundary_fault.json</code> へ安全に捕捉されます。
+                型固定された <code class="font-mono text-xs text-ink-primary">.paw</code> ヘッダ越しに、<code class="font-mono text-xs text-ink-primary">.pa</code> から任意の Python ライブラリを直接呼び出し。配列は読み取り専用のゼロコピー <code class="font-mono text-xs text-ink-primary">PaBuffer</code>（Buffer Protocol・<code class="font-mono text-xs text-ink-primary">__array_interface__</code>・<code class="font-mono text-xs text-ink-primary">DLPack</code> 対応）で渡し、戻り値の <code class="font-mono text-xs text-ink-primary">None</code>・<code class="font-mono text-xs text-ink-primary">NaN</code>・型崩れは <code class="font-mono text-xs text-ink-primary">pa_boundary_fault.json</code> へ確実に捕捉。
               </p>
             </div>
 
@@ -577,11 +598,11 @@
                 <span>bridge.paw &rarr; numpy / torch / sqlite3</span>
                 <span class="text-[#5EEAD4]">locked In &rarr; Out</span>
               </div>
-              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">sqlite3</span><span class="tok-op">,</span> <span class="tok-id">zlib</span><span class="tok-op">,</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
+              <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">numpy</span> <span class="tok-kw">as</span> <span class="tok-id">np</span>
 
 <span class="tok-kw">def</span> <span class="tok-id">score_and_store</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">:</span> <span class="tok-id">span</span><span class="tok-op">[</span><span class="tok-id">float</span><span class="tok-op">]) -&gt;</span> <span class="tok-id">float</span><span class="tok-op">:</span>
-    <span class="tok-cm"># Zero-copy read-only view over Pa's contiguous Vec&lt;float&gt;</span>
-    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">frombuffer</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">,</span> <span class="tok-id">dtype</span><span class="tok-op">=</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">float64</span><span class="tok-op">)</span>
+    <span class="tok-cm"># Zero-copy read-only view (Buffer Protocol / __array_interface__ / DLPack)</span>
+    <span class="tok-id">arr</span> <span class="tok-op">=</span> <span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">from_dlpack</span><span class="tok-op">(</span><span class="tok-id">xs</span><span class="tok-op">)</span>
     <span class="tok-kw">return</span> <span class="tok-id">float</span><span class="tok-op">(</span><span class="tok-id">np</span><span class="tok-op">.</span><span class="tok-id">percentile</span><span class="tok-op">(</span><span class="tok-id">arr</span><span class="tok-op">,</span> <span class="tok-id">95.0</span><span class="tok-op">))</span></code></pre>
             </div>
           </article>
@@ -590,22 +611,22 @@
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
               <div class="flex items-center justify-between gap-2 mb-3">
-                <span class="font-mono text-[11px] text-[#5EEAD4]">PYTHON &rarr; PA · Fast Lane とネイティブ拡張</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4]">PYTHON &rarr; PA · Fast Lane / ネイティブ拡張</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
                   ctypes 不要 · 堅牢 ABI
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                Python ループをその場で高速化、または <code class="font-mono text-base">--shared</code> 拡張をビルド
+                Python ループの即時高速化、または <code class="font-mono text-base">--shared</code> 拡張ビルド
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                インプレース Fast Lane（<code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code>）で非キャプチャ <code class="font-mono text-xs text-ink-primary">lambda</code>（<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>）を <code class="font-mono text-xs text-ink-primary">0700</code> 隔離キャッシュへ自動コンパイル。状態を持つカーネルは <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> で <code class="font-mono text-xs text-ink-primary">@export</code> ビルドでき、書き込み可否・dtype・バッファ重複検査、狭整数オーバーフロー防止、リークゼロの RAII アンワインドを自動付与します。
+                <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> の Fast Lane で <code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code> を即時ネイティブ化。さらに <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> の <code class="font-mono text-xs text-ink-primary">@export</code> なら、<code class="font-mono text-xs text-ink-primary">span[T]</code> で連続 <code class="font-mono text-xs text-ink-primary">ndarray</code>/DLPack メモリをインプレース接収し、計算済みの <code class="font-mono text-xs text-ink-primary">Vec[T]</code> や CSR <code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code> を <code class="font-mono text-xs text-ink-primary">PaBuffer</code>/<code class="font-mono text-xs text-ink-primary">PaCSR</code> として NumPy・PyTorch・JAX へゼロコピー返却。
               </p>
             </div>
 
             <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
-                <span>Python Fast Lane と直接 import 可能な .so</span>
+                <span>Fast Lane &amp; 直接 import 可能な .so</span>
                 <span class="text-accent">LLVM -O2</span>
               </div>
               <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">from</span> <span class="tok-id">pa_lang</span> <span class="tok-kw">import</span> <span class="tok-id">pa</span>
@@ -615,8 +636,8 @@
 <span class="tok-id">tot</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">reduce</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">acc</span><span class="tok-op">,</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">acc</span> <span class="tok-op">+</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span><span class="tok-op">,</span> <span class="tok-id">out</span><span class="tok-op">,</span> <span class="tok-id">0.0</span><span class="tok-op">)</span></code></pre>
             </div>
             <p class="mt-3 text-[11px] text-ink-muted">
-              ビルド済み wheel やカスタマイズ可能な <code class="font-mono text-ink-secondary">loop-template/</code> バッチ拡張をお探しですか？
-              <a href="libpa.html" class="text-ink-secondary underline hover:text-ink-primary transition-colors">libpa パッケージを見る</a>。
+              ビルド済み wheel・<code class="font-mono text-ink-secondary">loop-template/</code> バッチ拡張はこちら &rarr;
+              <a href="libpa.html" class="text-ink-secondary underline hover:text-ink-primary transition-colors">libpa</a>
             </p>
           </article>
         </div>
@@ -629,14 +650,14 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-2">
-              03 / 人間が数秒で監査できる明快さ
+              03 / 数秒で終える白盒監査
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              Python の可読性。フラットな C++ メモリ配置。
+              Python の可読性。<wbr>フラットな C++ メモリ配置。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary">
-            関数本体アノテーション不要 · ゼロ GC RAII · 隔離された <code class="text-ink-primary">.paw</code> 境界壁
+            関数本体アノテーション不要 · ゼロ GC RAII · 隔離 <code class="text-ink-primary">.paw</code> 境界
           </p>
         </div>
 
@@ -647,14 +668,14 @@
               <div class="flex items-center justify-between gap-2 mb-3">
                 <span class="font-mono text-[11px] text-ink-muted">関数本体アノテーションレス</span>
                 <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
-                  簡潔な関数サイズ・低循環的複雑度
+                  簡潔な関数長・低複雑度ガード
                 </span>
               </div>
               <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
                 ライフタイム記号もジェネリクスノイズもない純粋な Python 構文
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                すべての <code class="font-mono text-xs text-ink-primary">.pa</code> ファイルは標準の <code class="font-mono text-xs text-ink-primary">ast.parse</code> で構文解析できます。レビュアーはライフタイム記号やテンプレートの壁に阻まれずロジックとデータフローを一望でき、VS Code のホバーカードで正確な LLVM レイアウト・バイトサイズ・ストライド・RAII 所有権をオンデマンド確認できます。
+                全 <code class="font-mono text-xs text-ink-primary">.pa</code> ファイルが標準 <code class="font-mono text-xs text-ink-primary">ast.parse</code> 互換。ライフタイム記号やテンプレートの壁なしにロジックとデータフローを一望でき、VS Code ホバーで LLVM レイアウト・サイズ・ストライド・RAII 所有権をオンデマンド確認。
               </p>
             </div>
 
@@ -684,16 +705,16 @@
             <div class="space-y-4">
               <div>
                 <div class="flex items-center justify-between gap-2 mb-3">
-                  <span class="font-mono text-[11px] text-ink-muted">RAII と .PAW 隔離ウォール</span>
+                  <span class="font-mono text-[11px] text-ink-muted">RAII &amp; .PAW 隔離ウォール</span>
                   <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
                     LLVM -O2 · C ABI
                   </span>
                 </div>
                 <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
-                  決定論的メモリ管理、安全ガード、監査可能な境界
+                  決定論的メモリ管理・安全ガード・監査可能な境界
                 </h3>
                 <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                  双方向型推論がコンテナをスタック（<code class="font-mono text-xs text-ink-primary">[N x T]</code>）、RAII ヒープ（<code class="font-mono text-xs text-ink-primary">Vec[T]</code>）、またはフラット CSR（<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>）へ自動配置。オーバーフロー検証付きメモリ確保、常時境界検査の <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>、静的スパン無効化検出（<code class="font-mono text-xs text-ink-primary">PA_E041</code>）、競合フリーのマルチコア <code class="font-mono text-xs text-ink-primary">@parallel</code>（<code class="font-mono text-xs text-ink-primary">PA_E042</code>・ネイティブ <code class="font-mono text-xs text-ink-primary">pthread</code>/Win32 プール）、デフォルト無効の生ポインタ（<code class="font-mono text-xs text-ink-primary">PA_E006</code>）、本番向け <code class="font-mono text-xs text-ink-primary">--bounds-check</code>、機密バッファ用の <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> / <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code> を標準装備。
+                  双方向型推論がコンテナをスタック（<code class="font-mono text-xs text-ink-primary">[N x T]</code>）・RAII ヒープ（<code class="font-mono text-xs text-ink-primary">Vec[T]</code>）・フラット CSR（<code class="font-mono text-xs text-ink-primary">Vec[Vec[T]]</code>）へ自動配置。オーバーフロー検証付きメモリ確保、常時検査の <code class="font-mono text-xs text-ink-primary">span()</code>/<code class="font-mono text-xs text-ink-primary">copy()</code>、静的スパン無効化検出（<code class="font-mono text-xs text-ink-primary">PA_E041</code>）、競合フリーの <code class="font-mono text-xs text-ink-primary">@parallel</code> 並列ループ（<code class="font-mono text-xs text-ink-primary">PA_E042</code>・<code class="font-mono text-xs text-ink-primary">pthread</code>/Win32 プール）、デフォルト無効の生ポインタ（<code class="font-mono text-xs text-ink-primary">PA_E006</code>）、本番向け <code class="font-mono text-xs text-ink-primary">--bounds-check</code>、機密バッファ用の <code class="font-mono text-xs text-ink-primary">zeroize(mut(buf))</code> / <code class="font-mono text-xs text-ink-primary">ct_eq(a, b)</code> を内蔵。
                 </p>
               </div>
             </div>
@@ -757,14 +778,14 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-2">
-              04 / ネイティブ実行速度とメモリフットプリント
+              04 / ネイティブ速度 &amp; メモリ消費
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-              C++ 級の速度。メモリ消費は Python の数分の1。
+              C++ 級の速度。<wbr>Python の数分の1のメモリ。
             </h2>
           </div>
           <p class="font-mono text-xs text-ink-secondary tabular-nums">
-            純ネイティブ <code class="text-ink-primary">--mode prod</code> · Linux x86-64 · 差分一致検証済み
+            純ネイティブ <code class="text-ink-primary">--mode prod</code> · Linux x86-64 · 差分検証済み
           </p>
         </div>
 
@@ -778,10 +799,10 @@
           <div class="bg-surface border hairline rounded-md p-5">
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">単体バイナリ Peak RSS</div>
             <div class="mt-2 font-mono text-2xl sm:text-3xl font-semibold tabular-nums text-accent">1.7 MB</div>
-            <div class="mt-1 text-xs text-ink-secondary">純 Pa ネイティブバイナリ（CPython の <span class="font-mono">17.7 MB</span> より <span class="font-mono text-ink-primary">10.4&times;</span> 省メモリ）</div>
+            <div class="mt-1 text-xs text-ink-secondary">純 Pa バイナリ（CPython <span class="font-mono">17.7 MB</span> 比 <span class="font-mono text-ink-primary">10.4&times;</span> 省メモリ）</div>
           </div>
           <div class="bg-surface border hairline rounded-md p-5">
-            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">g++ -O2 より軽量</div>
+            <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">g++ -O2 比の軽量性</div>
             <div class="mt-2 font-mono text-2xl sm:text-3xl font-semibold tabular-nums text-[#5EEAD4]">1.8&times;</div>
             <div class="mt-1 text-xs text-ink-secondary">レイトレーサー Peak RSS（<span class="font-mono text-ink-primary">2.38 MB</span> vs C++ <code class="font-mono">-O2</code> <span class="font-mono">4.23 MB</span>）</div>
           </div>
@@ -792,10 +813,10 @@
           <div class="px-5 py-3.5 border-b hairline bg-canvas flex flex-wrap items-center justify-between gap-2">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-ink-primary font-semibold">
-                ネイティブ速度とメモリフットプリント（--mode prod · 3回中央値 · Linux x86-64）
+                ネイティブ速度・メモリ実測（--mode prod · 3回中央値 · Linux x86-64）
               </p>
               <p class="text-xs text-ink-secondary mt-1">
-                <code class="font-mono text-ink-primary">PyObject*</code> ボクシングなし・GC オーバーヘッドなし・連続 C レイアウト（<code class="font-mono text-ink-primary">float64</code> 1要素あたり <span class="font-mono text-ink-primary">8 B</span>、Python <code class="font-mono text-ink-primary">list</code> は約32–40 B）。
+                <code class="font-mono text-ink-primary">PyObject*</code> ボクシングなし・GC なし・連続 C レイアウト（<code class="font-mono text-ink-primary">float64</code> 1要素 <span class="font-mono text-ink-primary">8 B</span>、Python <code class="font-mono text-ink-primary">list</code> は約32–40 B）。
               </p>
             </div>
             <span class="font-mono text-[11px] text-accent border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -808,18 +829,18 @@
               <thead>
                 <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
                   <th class="px-5 py-3 font-medium">ワークロード</th>
-                  <th class="px-4 py-3 font-medium text-right">Pa 実行時間</th>
-                  <th class="px-4 py-3 font-medium text-right">ベースライン時間</th>
-                  <th class="px-4 py-3 font-medium text-right">高速化倍率</th>
+                  <th class="px-4 py-3 font-medium text-right">Pa 時間</th>
+                  <th class="px-4 py-3 font-medium text-right">比較ベースライン</th>
+                  <th class="px-4 py-3 font-medium text-right">倍率</th>
                   <th class="px-4 py-3 font-medium text-right">Pa Peak RSS</th>
                   <th class="px-4 py-3 font-medium text-right">ベースライン RSS</th>
-                  <th class="px-5 py-3 font-medium text-right">省メモリ倍率</th>
+                  <th class="px-5 py-3 font-medium text-right">省メモリ比</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-white/[0.08] font-mono tabular-nums">
                 <tr>
                   <td class="px-5 py-3.5 font-sans">
-                    <div class="font-medium text-ink-primary">CRC-32 + SHA-256 ハッシュ計算</div>
+                    <div class="font-medium text-ink-primary">CRC-32 + SHA-256 ハッシュ</div>
                     <div class="text-[11px] text-ink-muted font-mono">100 KB &times; 50 / &times; 20 · vs Pure Python 3.12</div>
                   </td>
                   <td class="px-4 py-3.5 text-right text-ink-primary font-semibold">35.5 ms</td>
@@ -831,7 +852,7 @@
                 </tr>
                 <tr>
                   <td class="px-5 py-3.5 font-sans">
-                    <div class="font-medium text-ink-primary">utm（WGS84 地理座標変換）</div>
+                    <div class="font-medium text-ink-primary">utm（WGS84 座標変換）</div>
                     <div class="text-[11px] text-ink-muted font-mono">100k pts forward + inverse, libm · vs CPython 3.12</div>
                   </td>
                   <td class="px-4 py-3.5 text-right text-ink-primary font-semibold">28.9 ms</td>
@@ -855,7 +876,7 @@
                 </tr>
                 <tr>
                   <td class="px-5 py-3.5 font-sans">
-                    <div class="font-medium text-ink-primary">500万浮動小数点スライディングウィンドウ</div>
+                    <div class="font-medium text-ink-primary">500万 float スライディングウィンドウ</div>
                     <div class="text-[11px] text-ink-muted font-mono">10M float64 total = 76.29 MB raw · vs Python list</div>
                   </td>
                   <td class="px-4 py-3.5 text-right text-ink-primary font-semibold">51.5 ms</td>
@@ -894,8 +915,8 @@
           </div>
 
           <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-            <span>純ネイティブ <span class="text-ink-secondary">pac build --mode prod</span>（<span class="text-ink-secondary">ldd</span> で <span class="text-ink-secondary">libpython</span> 依存ゼロを確認済み）；差分検証済み（&Delta; &lt; 1e-9 / 整数完全一致）。</span>
-            <span><code class="text-ink-secondary">.paw</code> ブリッジの RSS 詳細は <a href="../architecture-paw.html#paw" class="text-ink-secondary underline hover:text-ink-primary">アーキテクチャ §07 (EN)</a> を参照。</span>
+            <span>純ネイティブ <span class="text-ink-secondary">pac build --mode prod</span>（<span class="text-ink-secondary">ldd</span> で <span class="text-ink-secondary">libpython</span> 依存ゼロ確認済）・差分一致検証済（&Delta; &lt; 1e-9 / 整数完全一致）。</span>
+            <span><code class="text-ink-secondary">.paw</code> ブリッジの RSS 詳細は <a href="../architecture-paw.html#paw" class="text-ink-secondary underline hover:text-ink-primary">Architecture §07</a> を参照。</span>
           </div>
         </div>
 
@@ -904,13 +925,13 @@
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-                ゼロコピー境界と高頻度呼び出しオーバーヘッド
+                ゼロコピー境界 &amp; 呼び出しオーバーヘッド
               </p>
               <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
-                境界越えゼロコピー。ループ内ボクシングゼロ。
+                境界越えゼロコピー。<wbr>ループ内ボクシングゼロ。
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                <code class="font-mono text-ink-primary">PyBUF_READ</code> ゼロコピー・ポインタ束縛（入力コピー <span class="font-mono text-ink-primary">0 B</span>）と、要素ごとのアンボクシング／動的ディスパッチの比較。
+                <code class="font-mono text-ink-primary">PyBUF_READ</code> ゼロコピー束縛（入力コピー <span class="font-mono text-ink-primary">0 B</span>）と、要素単位のアンボクシング・動的ディスパッチの比較。
               </p>
             </div>
             <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -923,10 +944,10 @@
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
-                    <th class="px-5 py-3 font-medium">境界ワークロード / ランタイム</th>
+                    <th class="px-5 py-3 font-medium">ワークロード / ランタイム</th>
                     <th class="px-4 py-3 font-medium text-right">合計時間</th>
                     <th class="px-4 py-3 font-medium text-right">Pa 比</th>
-                    <th class="px-4 py-3 font-medium text-right">1回あたり / 仕組み</th>
+                    <th class="px-4 py-3 font-medium text-right">1回あたり / 方式</th>
                     <th class="px-4 py-3 font-medium text-right">Peak RSS</th>
                     <th class="px-5 py-3 font-medium text-right">境界コピー量</th>
                   </tr>
@@ -934,7 +955,7 @@
                 <tbody class="divide-y divide-white/[0.08] font-mono tabular-nums">
                   <tr class="bg-canvas/50">
                     <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
-                      1,000万浮動小数点 境界越えゼロコピースキャン &middot; 80,000,000 B（76.29 MiB）連続 float64 バッファ
+                      1,000万 float 境界越えゼロコピースキャン &middot; 80,000,000 B（76.29 MiB）連続 float64 バッファ
                     </td>
                   </tr>
                   <tr class="bg-accent/[0.02]">
@@ -983,7 +1004,7 @@
                   </tr>
                   <tr class="bg-canvas/50">
                     <td colspan="6" class="px-5 py-2 text-[11px] uppercase tracking-wider text-ink-secondary font-medium">
-                      10万回 &times; 128浮動小数点 高頻度ステートフル呼び出し &middot; if/elif/else 分岐フィルタ + リアルタイムドローダウン
+                      10万回 &times; 128 float 高頻度ステートフル呼出 &middot; if/elif/else 分岐フィルタ + 逐次ドローダウン
                     </td>
                   </tr>
                   <tr class="bg-accent/[0.02]">
@@ -1024,8 +1045,8 @@
             </div>
 
             <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-              <span>再現コマンド：<code class="text-ink-secondary">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; 独立プロセス <code class="text-ink-secondary">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9。</span>
-              <span>仕組み：<a href="../architecture.html#memory-flow" class="text-ink-secondary underline hover:text-ink-primary">3段階メモリフロー (EN) &rarr;</a></span>
+              <span>再現：<code class="text-ink-secondary">python benchmarks/zero_copy_bench.py --mode prod --runs 3</code> &middot; 独立プロセス <code class="text-ink-secondary">VmHWM</code> RSS &middot; &Delta; &lt; 1e-9。</span>
+              <span>設計詳細：<a href="../architecture.html#memory-flow" class="text-ink-secondary underline hover:text-ink-primary">3段階メモリフロー (EN) &rarr;</a></span>
             </div>
           </div>
         </div>
@@ -1035,13 +1056,13 @@
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
             <div>
               <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-                ツールチェイン規模と本番デプロイ負荷
+                ツールチェイン規模 &amp; デプロイ負荷
               </p>
               <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
-                超軽量 wheel。サブ秒 AOT。依存ゼロの本番成果物。
+                軽量 wheel。<wbr>サブ秒 AOT。<wbr>依存ゼロの本番成果物。
               </h3>
               <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
-                数 GB の巨大ツールチェイン、長い依存ビルドグラフ、コンテナ起動時の JIT コールドスタートなしで自己完結ネイティブコンパイル。
+                数 GB の巨大ツールチェイン、長い依存ビルド、コンテナ起動時の JIT ウォームアップなしで完結する AOT コンパイル。
               </p>
             </div>
             <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
@@ -1062,7 +1083,7 @@
               <div class="mt-1 text-xs text-ink-secondary"><code class="font-mono text-ink-primary">.so</code> / バイナリへ増分 AOT</div>
             </div>
             <div class="bg-surface border hairline rounded-md p-4">
-              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">本番配布サイズ</div>
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">本番配布物</div>
               <div class="mt-2 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#5EEAD4]">~50 KB</div>
               <div class="mt-1 text-xs text-ink-secondary">依存ゼロの自己完結 <code class="font-mono text-ink-primary">.so</code></div>
             </div>
@@ -1080,15 +1101,15 @@
                   <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
                     <th class="px-5 py-3 font-medium">比較軸</th>
                     <th class="px-4 py-3 font-medium text-accent">Pa (<code class="font-mono text-[11px]">pac</code>)</th>
-                    <th class="px-4 py-3 font-medium">重量級コンパイルツールチェイン</th>
+                    <th class="px-4 py-3 font-medium">重量級コンパイル基盤</th>
                     <th class="px-5 py-3 font-medium">実行時 JIT フレームワーク</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-white/[0.08]">
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
-                      <div class="font-medium text-ink-primary">インストール容量</div>
-                      <div class="text-[11px] text-ink-muted font-mono">開発・CI 環境のダウンロード規模</div>
+                      <div class="font-medium text-ink-primary">導入サイズ</div>
+                      <div class="text-[11px] text-ink-muted font-mono">開発・CI のダウンロード規模</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">約25 MB wheel</div>
@@ -1096,29 +1117,29 @@
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">500 MB &ndash; 2+ GB</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">専用ツールチェイン管理・巨大 SDK・依存キャッシュが必要</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">別ツールチェイン管理・巨大 SDK・依存キャッシュが必須</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">200 MB &ndash; 1+ GB</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">フル JIT コンパイラと LLVM ランタイムライブラリが必要</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">フル JIT コンパイラと LLVM ランタイム一式が必須</div>
                     </td>
                   </tr>
                   <tr>
                     <td class="px-5 py-3.5 font-sans">
                       <div class="font-medium text-ink-primary">単一モジュールビルド / コールドスタート</div>
-                      <div class="text-[11px] text-ink-muted font-mono">編集 &rarr; ネイティブ実行の反復速度</div>
+                      <div class="text-[11px] text-ink-muted font-mono">編集 &rarr; ネイティブ実行の反復</div>
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-accent tabular-nums">サブ秒 AOT</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">数ミリ秒〜1秒未満で増分 <code class="font-mono text-ink-primary">.so</code> 生成；実行時ウォームアップ不要</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">数ミリ秒〜1秒未満で増分 <code class="font-mono text-ink-primary">.so</code> 出力。実行時ウォームアップなし</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数秒 &ndash; 30秒超</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">依存グラフ解決・マクロ展開・LTO リンクに時間がかかる</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">依存グラフ解決・マクロ展開・LTO リンクの待ち時間</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数秒の JIT コールドスタート</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">新規ワーカー／コンテナ起動ごとに初回コンパイル遅延が発生</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">新規ワーカー／コンテナ起動のたびに初回コンパイル遅延</div>
                     </td>
                   </tr>
                   <tr>
@@ -1128,14 +1149,14 @@
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-[#5EEAD4] tabular-nums">数十 KB（約50 KB の <code class="font-mono">.so</code>）</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">自己完結 C-ABI 拡張；本番環境にコンパイラ不要</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">自己完結 C-ABI 拡張。本番環境にコンパイラ不要</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">数百 KB &ndash; 数 MB</div>
                       <div class="text-[11px] text-ink-muted mt-0.5">バインディング層・ランタイムを含み積極的な strip が必要</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
-                      <div class="font-mono tabular-nums text-ink-primary">本番環境にフル JIT ランタイム常駐</div>
+                      <div class="font-mono tabular-nums text-ink-primary">本番にフル JIT ランタイム常駐</div>
                       <div class="text-[11px] text-ink-muted mt-0.5">本番コンテナにコンパイラとバックエンド一式の同梱が必須</div>
                     </td>
                   </tr>
@@ -1146,15 +1167,15 @@
                     </td>
                     <td class="px-4 py-3.5 bg-accent/[0.02]">
                       <div class="font-mono font-semibold text-accent tabular-nums">~1.7 MB Peak RSS</div>
-                      <div class="text-[11px] text-ink-secondary mt-0.5">純ネイティブ RAII バイナリ；<code class="font-mono text-ink-primary">libpython</code> も GC も不要</div>
+                      <div class="text-[11px] text-ink-secondary mt-0.5">純ネイティブ RAII バイナリ。<code class="font-mono text-ink-primary">libpython</code>・GC ともに不要</div>
                     </td>
                     <td class="px-4 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">~2 &ndash; 5 MB Peak RSS</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">軽量ネイティブ基盤；ランタイムとアロケータに依存</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">軽量ネイティブ基盤（ランタイム・アロケータ構成に依存）</div>
                     </td>
                     <td class="px-5 py-3.5 text-ink-secondary">
                       <div class="font-mono tabular-nums text-ink-primary">80 &ndash; 250+ MB Peak RSS</div>
-                      <div class="text-[11px] text-ink-muted mt-0.5">常駐インタプリタ + JIT コンパイラヒープおよびコードキャッシュ</div>
+                      <div class="text-[11px] text-ink-muted mt-0.5">常駐インタプリタ + JIT コンパイラヒープ・コードキャッシュ</div>
                     </td>
                   </tr>
                 </tbody>
@@ -1162,8 +1183,8 @@
             </div>
 
             <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-              <span>開発機でミリ秒コンパイルし、スリムな本番コンテナへ数十 KB の依存ゼロ <code class="text-ink-secondary">.so</code>/<code class="text-ink-secondary">.pyd</code> モジュールを配布。</span>
-              <span>60秒で試す：<a href="quickstart.html" class="text-ink-secondary underline hover:text-ink-primary">クイックスタート &rarr;</a></span>
+              <span>開発機でミリ秒コンパイル、本番スリムコンテナへは数十 KB の依存ゼロ <code class="text-ink-secondary">.so</code>/<code class="text-ink-secondary">.pyd</code> のみ配置。</span>
+              <span>60秒で試す：<a href="quickstart.html" class="text-ink-secondary underline hover:text-ink-primary">Quickstart &rarr;</a></span>
             </div>
           </div>
         </div>
@@ -1199,7 +1220,7 @@
           href="../architecture.html"
           class="hover:text-ink-primary transition-colors"
         >
-          アーキテクチャ
+          Architecture
         </a>
         <a
           href="../llms.txt"
@@ -1221,7 +1242,7 @@
           rel="noopener noreferrer"
           class="hover:text-ink-primary transition-colors"
         >
-          変更履歴
+          Changelog
         </a>
       </div>
     </div>
@@ -1249,13 +1270,13 @@
       }
 
       copyBtn.innerHTML =
-        '<i data-lucide="check" class="w-3 h-3 text-accent"></i><span class="text-accent">コピー済み</span>';
+        '<i data-lucide="check" class="w-3 h-3 text-accent"></i><span class="text-accent">Copied</span>';
       lucide.createIcons();
 
       clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {
         copyBtn.innerHTML =
-          '<i data-lucide="copy" class="w-3 h-3"></i><span>コピー</span>';
+          '<i data-lucide="copy" class="w-3 h-3"></i><span>Copy</span>';
         lucide.createIcons();
       }, 1800);
     });

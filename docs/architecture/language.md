@@ -44,7 +44,7 @@ def main() -> int:
 
 | Suffix | Zone | Rules & Role |
 | :--- | :--- | :--- |
-| `*.pa` | Native zone (LLVM) | 100% compiled to native machine code. May import only `pa`, `pa_lang`, and project-local `.paw` modules (`PA_E001` otherwise). |
+| `*.pa` | Native zone (LLVM) | 100% compiled to native machine code. May import `pa`, `pa_lang`, bundled `libpa.*` stdlib, project `.pa`, and `.paw` modules (`PA_E001` otherwise). |
 | `*.paw` | Crossing zone (CPython) | Standard Python (NumPy, Pandas, PIL, requests, …). Every public function requires a locked static `In -> Out` signature acting like a C header. |
 | `*.py` | Thin shell (optional) | For frameworks owning the event loop (FastAPI, Flask, Streamlit). Calls `@export` functions in a compiled `.so`/`.pyd`; holds no business logic. |
 
@@ -62,10 +62,10 @@ def main() -> int:
 | Aspect | Allowed | Rejected (Diagnostic) |
 | :--- | :--- | :--- |
 | Annotations | `@struct` fields; `@export` & `.paw` signatures; `-> T` return type on any function | Body or non-export param annotations (`PA_E005`); `Any`/`Union`/`Optional`; return mismatch (`PA_E085`) |
-| Data | Scalars, `str`, homogeneous lists, `@struct` | Heterogeneous lists (`PA_E030`), `dict` / `set` / `tuple` (`PA_E031`) |
+| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / `tuple` literals (`PA_E031`) |
 | Control flow | `if/elif/else`, `for … in range/list`, `while`, `break`, `continue`, guard returns | `try/except`, `with`, `yield`, `await`, `global`, `nonlocal`, `del` (`PA_E003`) |
-| Functions | Top-level functions, keyword calls, `libm` math builtins (`sin`, `cos`, `sqrt`, `atan2`, `exp`, `log`, `floor`, `ceil`) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
-| Views & slicing | `s[i]`, `span(arr, start, len)` | `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
+| Functions | Top-level functions, keyword calls, LLVM-intrinsic & `libm` math builtins (`sin`, `cos`, `sqrt`, `fma`, `log2`, `hypot`, `isnan`, `isfinite`, …) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
+| Views & slicing | `s[i]`, `s[a:b]`, `b[a:b]`, `span(arr, start, len)` | List slices `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
 
 ### Static readability & safety guardrails {#subset-limits}
 
@@ -109,10 +109,21 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `uint8`, `uint32` | `uint8(x)`, `uint32(x)` (`u8`, `u32`) | 1 / 4 B | Explicit narrow unsigned integers (matches NumPy `uint8`/`uint32`; short `u8`/`u32` aliases also supported). |
 | `bool` | `bool` / `bool(x)` | 1 B | Boolean scalar. |
 | `str_view` / `String` | `str` | 16 / 24 B | Read-only `{u8*, len}` view vs RAII-owned `{u8*, len, cap}` string from `+` / `+=`. |
+| `bytes_view` / `Bytes` | `b"..."` / `Bytes` | 16 / 24 B | Zero-copy byte slice (`b[a:b]`) vs RAII-owned mutable byte buffer (`Vec[u8]` layout). |
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
-| `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` — stack-backed if bounded & non-escaping (<= 64 KB), else RAII heap. |
+| `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
 | `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`, supports nested structs & fixed-list fields. |
+| `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
+
+### Bundled `libpa` native standard library {#types-stdlib}
+
+Standalone `.pa` programs can import the bundled zero-Python standard library (`from libpa.<mod> import ...`, inspectable via `pac sig libpa.<mod>`) with zero `-I` flags and zero `libpython` linkage:
+
+- **Containers & byte streams:** `libpa.bytes` (`Bytes`, `ByteReader`, endian I/O, UTF-8/Hex), `libpa.string`, `libpa.vec`, `libpa.map` (HashDoS-resistant compact `Map[K, V]`), `libpa.arena` (chained-chunk bump allocator).
+- **Zero-copy parsing & capability I/O:** `libpa.json` (RFC 8259 tape), `libpa.csv` (RFC 4180), `libpa.io` (sandboxed file I/O + scoped `FsDir`), `libpa.env`, `libpa.cli`.
+- **Math, stats, RNG, crypto & timers:** `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256, HMAC-SHA256, BLAKE3, FNV-1a), `libpa.time` (monotonic/UTC ns).
+- **Networking:** `libpa.http` (sync GET/POST over `dlopen` `libcurl` + HTTP/1.1 socket fallback with TLS verification & `PA_ALLOW_NET` sandbox), `libpa.net` (`TcpStream`).
 
 ### Bidirectional fixed-point inference {#types-inference}
 

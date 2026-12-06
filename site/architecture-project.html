@@ -167,34 +167,34 @@
           </section>
           <section id="layout" class="doc-section scroll-mt-20">
             <h2 class="doc-h2"><span class="doc-sec-num">12</span><span>Repository layout &amp; verification</span><a href="#layout" class="doc-anchor" aria-label="Link to Repository layout &amp; verification">#</a></h2>
-            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> The compiler, pure-Python LLVM IR emitter, C runtimes, bundled skills, LSP server, VS Code extension, and 228+ differential &amp; hardening tests live in a single monorepo.</p></aside>
+            <aside class="doc-callout"><p><strong class="text-ink-primary font-semibold">TL;DR:</strong> The compiler, pure-Python LLVM IR emitter, C runtimes, bundled <code class="ic">libpa</code> native stdlib, bundled skills, LSP server, VS Code extension, and 330+ differential &amp; hardening tests live in a single monorepo.</p></aside>
             <h3 id="layout-tree" class="doc-h3 scroll-mt-20"><span>Project directory tree</span><a href="#layout-tree" class="doc-anchor" aria-label="Link to Project directory tree">#</a></h3>
             <div class="doc-code"><div class="doc-code-bar"><span>pa/</span><button type="button" class="copy-trigger doc-copy-btn" data-copy="pa/
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
+├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes, bundled stdlib/libpa/ (17 modules), pa/ fast lane, LSP, bundled skills
 ├── docs/architecture/        single-source Markdown specification (generates site/architecture*.html, site/spec/*.md, site/llms-full.txt)
-├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (&lt; 100 MB), site doc generators
+├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (&lt; 100 MB), site doc &amp; i18n generators
 ├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt)
+├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt, zh/, ja/)
 ├── examples/
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
+├── tests/                    330+ pytest tests (infer, validator, codegen, libpa stdlib, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release">Copy</button></div><pre><code>pa/
 ├── pyproject.toml            package metadata (entry point: pac = pa_lang.cli:main)
-├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes (pthread pool), pa/ fast lane, LSP, bundled skills
+├── pa_lang/                  compiler, pure-Python _ir/, toolchain.py, C runtimes, bundled stdlib/libpa/ (17 modules), pa/ fast lane, LSP, bundled skills
 ├── docs/architecture/        single-source Markdown specification (generates site/architecture*.html, site/spec/*.md, site/llms-full.txt)
-├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (&lt; 100 MB), site doc generators
+├── scripts/                  host-only trimmed LLVM toolchain builder, wheel size guard (&lt; 100 MB), site doc &amp; i18n generators
 ├── skills/                   pa-coder · pa-py · py-to-pa · cpp-to-pa
 ├── vscode-pa/                VS Code extension (TextMate grammar, client, tests)
-├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt)
+├── site/                     palang.dev (index, quickstart, libpa, architecture, diagnostics, llms.txt, zh/, ja/)
 ├── examples/
 │   ├── pipeline_demo/        Host-First minimal .pa + .paw demo
 │   ├── hashlib_pa/           Python port: CRC-32 + SHA-256 (367x vs pure Python)
 │   └── raytracer/            C++ port: Ray Tracing in One Weekend (1.24x g++ -O3, 0 diff)
-├── tests/                    228+ pytest tests (infer, validator, codegen, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
+├── tests/                    330+ pytest tests (infer, validator, codegen, libpa stdlib, @parallel, security hardening, fastlane, LSP, doctor, skill, site docs)
 └── .github/workflows/        CI (Python 3.10–3.14 + npm test) and PyPI release</code></pre></div>
           </section>
           <section id="roadmap" class="doc-section scroll-mt-20">
@@ -203,7 +203,7 @@
             <h3 id="roadmap-choices" class="doc-h3 scroll-mt-20"><span>Intentional design choices</span><a href="#roadmap-choices" class="doc-anchor" aria-label="Link to Intentional design choices">#</a></h3>
             <ul class="doc-list"><li><strong class="text-ink-primary font-semibold">Native LLVM targets</strong> for Linux x86-64, macOS (<code class="ic">arm64</code> / <code class="ic">x86-64</code>), and Windows x64 with zero GC pauses.</li><li><strong class="text-ink-primary font-semibold">Explicit boundary ownership:</strong> <code class="ic">.paw</code> returns text as RAII-managed <code class="ic">Vec[uint8]</code> (UTF-8 byte buffer) rather than raw <code class="ic">str</code>, and structured data crosses as flat SoA arrays instead of opaque structs.</li><li><strong class="text-ink-primary font-semibold">Flat, cache-friendly layouts:</strong> Helpers are monomorphic over container layouts (unify mixed stack/heap callers via <code class="ic">span[T]</code>), ragged 2-D lists lower to flat CSR <code class="ic">Vec[Vec[T]]</code>, and <code class="ic">@struct</code> stays flat POD.</li><li><strong class="text-ink-primary font-semibold">Predictable compute:</strong> No <code class="ic">dict</code>/<code class="ic">set</code>/<code class="ic">tuple</code>, closures, generators, or <code class="ic">try/except</code> in <code class="ic">.pa</code> — keep dynamic Python logic in <code class="ic">.paw</code>.</li></ul>
             <h3 id="roadmap-next" class="doc-h3 scroll-mt-20"><span>Roadmap &amp; non-goals</span><a href="#roadmap-next" class="doc-anchor" aria-label="Link to Roadmap &amp; non-goals">#</a></h3>
-            <ul class="doc-list"><li><strong class="text-ink-primary font-semibold">Ecosystem packages:</strong> Prebuilt <a href="libpa.html" class="doc-link">libpa</a> packages built on multi-file <code class="ic">.pa</code> module imports (<code class="ic">-I</code> / <code class="ic">PA_PATH</code> / <code class="ic">pa_lang.libs</code>).</li><li><strong class="text-ink-primary font-semibold">Low priority:</strong> Nested <code class="ic">Vec</code> fields inside <code class="ic">@struct</code> with recursive RAII destructors (flat SoA arrays and CSR <code class="ic">Vec[Vec[T]]</code> are preferred).</li><li><strong class="text-ink-primary font-semibold">Non-goal:</strong> Static <code class="ic">libpython</code> single-file binaries (incompatible with Windows/macOS CPython distributions and third-party <code class="ic">.pyd</code>/<code class="ic">.so</code> C extensions; use <code class="ic">pac build --bundle --with-stdlib</code> instead).</li></ul>
+            <ul class="doc-list"><li><strong class="text-ink-primary font-semibold">Bundled <code class="ic">libpa</code> native stdlib (shipped):</strong> Zero-Python standard library (<code class="ic">libpa.bytes</code>, <code class="ic">string</code>, <code class="ic">vec</code>, <code class="ic">map</code>, <code class="ic">arena</code>, <code class="ic">json</code>, <code class="ic">csv</code>, <code class="ic">io</code>, <code class="ic">env</code>, <code class="ic">cli</code>, <code class="ic">math</code>, <code class="ic">stats</code>, <code class="ic">rand</code>, <code class="ic">hash</code>, <code class="ic">time</code>, <code class="ic">http</code>, <code class="ic">net</code>) for standalone native binaries, alongside prebuilt <a href="libpa.html" class="doc-link">libpa</a> ecosystem wheels (<code class="ic">-I</code> / <code class="ic">PA_PATH</code> / <code class="ic">pa_lang.libs</code>).</li><li><strong class="text-ink-primary font-semibold">Low priority:</strong> Nested <code class="ic">Vec</code> fields inside <code class="ic">@struct</code> with recursive RAII destructors (flat SoA arrays and CSR <code class="ic">Vec[Vec[T]]</code> are preferred).</li><li><strong class="text-ink-primary font-semibold">Non-goal:</strong> Static <code class="ic">libpython</code> single-file binaries (incompatible with Windows/macOS CPython distributions and third-party <code class="ic">.pyd</code>/<code class="ic">.so</code> C extensions; use <code class="ic">pac build --bundle --with-stdlib</code> instead).</li></ul>
           </section>
       </article>
 

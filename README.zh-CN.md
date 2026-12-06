@@ -8,11 +8,11 @@
   <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="72" height="72" />
 </p>
 
-<h1 align="center">Pa — AI 原生系统编程语言</h1>
+<h1 align="center">Pa — AI 原生系统语言</h1>
 
 <p align="center">
-  <strong>Python 语法，LLVM 原生速度，零拷贝 Python 互操作。更少的代码意味着更少的账单。</strong><br/>
-  <strong>Pa Programming Language (<code>palang</code>)</strong> 仅通过单个 <strong>~25 MB</strong> 自包含 wheel 分发，提供亚秒级 AOT 编译、零依赖 <code>.so</code>/<code>.pyd</code> Python 扩展以及独立原生可执行文件。
+  <strong>标准 Python 语法，直出 LLVM 原生机器码。更少的代码意味着更少的账单。</strong><br/>
+  <strong>Pa Programming Language (<code>palang</code>)</strong> 通过单个 <strong>~25 MB</strong> 自包含 wheel 分发，兼顾亚秒级 AOT 编译、零依赖 <code>.so</code>/<code>.pyd</code> Python 扩展与独立部署。
 </p>
 
 <p align="center">
@@ -24,9 +24,9 @@
 
 <p align="center">
   <a href="https://palang.dev/zh/">官网</a> ·
-  <a href="https://palang.dev/zh/quickstart.html">快速开始</a> ·
+  <a href="https://palang.dev/zh/quickstart.html">快速上手</a> ·
   <a href="https://palang.dev/zh/libpa.html">libpa</a> ·
-  <a href="https://palang.dev/architecture.html">架构文档 (EN)</a> ·
+  <a href="https://palang.dev/architecture.html">架构规范 (EN)</a> ·
   <a href="https://palang.dev/diagnostics.html">诊断参考 (EN)</a> ·
   <a href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md">更新日志</a>
 </p>
@@ -110,6 +110,7 @@ pac run --mode prod hello.pa   # prod 模式（AOT LLVM -O2 优化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
+- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（17 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`json`/`csv`/`io`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
 - **安装内置 AI Skills 并运行结构化自愈检查**：
   ```bash
   pac skill --install claude     # 也支持：cursor, codex, copilot, antigravity
@@ -133,6 +134,8 @@ pa/
 │   ├── paw.py, diagnostics.py, autofix.py # .paw 静态检查、AI JSON 修复工单与 AST --fix 自动修复
 │   ├── codegen.py, build.py, toolchain.py # 纯 Python LLVM IR (_ir/)、内置裁剪 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 故障/打印核心、pthread/Win32 线程池与内嵌 CPython .paw 桥接
+│   ├── runtime_interop.h                  # 双向零拷贝 Buffer Protocol、__array_interface__ v3 与 DLPack（PaBuffer/PaCSR）
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（17 个 .pa 模块 + runtime/std_*.c）
 │   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
 │   ├── lsp_server.py                      # 自动重载 LSP 服务（内联类型提示、悬停内存审计卡片）
 │   ├── pa/                                # Python 原地快车道（`from pa_lang import pa` + 0700 私有缓存）
@@ -168,7 +171,7 @@ pytest -q                          # 运行编译器、运行时、并行、LSP�
 
 **当前版本（`v0.1.2` alpha + `main`）：**
 - **支持平台**：Linux x86-64、macOS（arm64 / x86-64）、Windows x64，CPython 3.10–3.14；平台 wheel 内置宿主架构裁剪版 LLVM 工具链（`clang` + `lld`），源码安装自动回退至 `llvmlite` / 系统 `clang` / `gcc` / MSVC `cl`。
-- **已包含能力**：零函数体注解 `.pa` 编译器（`int`/`uint`/`float`/`bool`、显式位宽 `int32`/`uint8`/`uint32`/`uint64`/`float32` 及短别名 `i32`/`u8`/`u32`/`u64`/`f32`、`**`、零拷贝 `str_view` 切片、`@struct`、栈/RAII `Vec`、扁平 CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` 数据并行循环与编译期竞争检查 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、多文件 `.pa` 模块导入）、Python 原地快车道（`from pa_lang import pa`）、带双向海关校验与静态安全审计（`PA_E091`）的 `.paw` 零拷贝 CPython 桥接、加固型 `--shared` / `--abi3` C-ABI 扩展、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp` 以及 VS Code 扩展。
+- **已包含能力**：零函数体注解 `.pa` 编译器（`int`/`uint`/`float`/`bool`、显式位宽 `int32`/`uint8`/`uint32`/`uint64`/`float32` 及短别名 `i32`/`u8`/`u32`/`u64`/`f32`、`**`、零拷贝 `str_view` 切片、`@struct`、栈/RAII `Vec`、扁平 CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` 数据并行循环与编译期竞争检查 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、多文件 `.pa` 模块导入）、Python 原地快车道（`from pa_lang import pa`）、带双向海关校验与静态安全审计（`PA_E091`）的 `.paw` 零拷贝 CPython 桥接、基于 Python Buffer Protocol / `__array_interface__` v3 / DLPack v0.8–v1.0 的 `--shared` / `--abi3` 双向零拷贝 NumPy/AI 内存互通（`PaBuffer` / `PaCSR` 零拷贝导出与连续 `ndarray` 原地接管）、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp` 以及 VS Code 扩展。
 
 **后续规划：**
 - 持续扩充 [`libpa`](https://github.com/palang-dev/libpa) 生态（`levenshtein-pa`、`utm-pa`、`kdtree-pa`、`bm25-pa`），提供零编译安装的 Python 加速 wheel 与纯 `.pa` 静态库。

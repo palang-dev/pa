@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态</title>
+  <title>libpa — Python 与 Pa Programming Language (palang) 预构建原生库</title>
   <link rel="icon" type="image/png" href="../pa-icon-128.png" />
   <link rel="apple-touch-icon" href="../pa-icon-128.png" />
   <meta name="theme-color" content="#09090B" />
   <meta
     name="description"
-    content="Pa Programming Language (palang) 的 libpa 生态 — 面向 Python 3.10–3.14+ 的预编译 LLVM 原生包，零编译器 pip install 即装即用，同时支持静态 .pa 导入与可定制批处理循环模板。"
+    content="Pa Programming Language (palang) libpa 生态：面向 Python 3.10–3.14+ 的 LLVM 预构建原生库，免编译器 pip install 即装即用，兼顾纯 .pa 静态导入与可定制循环模板。"
   />
   <link rel="canonical" href="https://palang.dev/zh/libpa.html" />
   <link rel="alternate" hreflang="en" href="https://palang.dev/libpa.html" />
@@ -19,16 +19,16 @@
   <meta property="og:type" content="article" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
-  <meta property="og:title" content="libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态" />
-  <meta property="og:description" content="使用 Pa Programming Language (palang) 与 LLVM 构建的零编译器 PyPI wheel：最高较纯 Python 提速 530 倍，独立峰值 RSS 仅 1.7 MB。" />
+  <meta property="og:title" content="libpa — Python 与 Pa Programming Language (palang) 预构建原生库" />
+  <meta property="og:description" content="Pa Programming Language (palang) 与 LLVM 构建的免编译器 PyPI wheel：较纯 Python 最高提速 530 倍，独立峰值 RSS 1.7 MB。" />
   <meta property="og:url" content="https://palang.dev/zh/libpa.html" />
   <meta property="og:image" content="https://palang.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="libpa — Python 与 Pa Programming Language (palang) 预编译原生包生态" />
-  <meta name="twitter:description" content="使用 Pa Programming Language (palang) 与 LLVM 构建的零编译器 PyPI wheel：最高较纯 Python 提速 530 倍，独立峰值 RSS 仅 1.7 MB。" />
+  <meta name="twitter:title" content="libpa — Python 与 Pa Programming Language (palang) 预构建原生库" />
+  <meta name="twitter:description" content="Pa Programming Language (palang) 与 LLVM 构建的免编译器 PyPI wheel：较纯 Python 最高提速 530 倍，独立峰值 RSS 1.7 MB。" />
   <meta name="twitter:image" content="https://palang.dev/og-image.png" />
   <meta name="twitter:image:alt" content="libpa — Native prebuilt LLVM packages for Python and the Pa Programming Language (palang)" />
   <script type="application/ld+json">
@@ -76,7 +76,7 @@
     body {
       background-color: #09090B;
       color: #FAFAFA;
-      font-family: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+      font-family: "Inter", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
     }
@@ -109,6 +109,15 @@
       background: rgba(255, 255, 255, 0.12);
       border-radius: 3px;
     }
+    /* Chinese typography: clean CJK/Latin balance + compact mobile headings */
+    :lang(zh-CN) h1 {
+      font-size: clamp(1.75rem, 5.5vw, 2.5rem);
+      line-height: 1.22;
+    }
+    :lang(zh-CN) h2,
+    :lang(zh-CN) h3 {
+      line-height: 1.3;
+    }
   </style>
 </head>
 <body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
@@ -137,13 +146,13 @@
 
       <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
         <a href="quickstart.html" class="hover:text-ink-primary transition-colors">
-          快速开始
+          快速上手
         </a>
         <a href="libpa.html" class="text-ink-primary">
           libpa
         </a>
         <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
-          架构文档
+          架构规范
         </a>
         <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
           诊断参考
@@ -190,9 +199,9 @@
     </div>
 
     <nav id="mobile-menu" aria-label="移动端导航" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
-      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">快速开始</a>
+      <a href="quickstart.html" class="block py-2 hover:text-ink-primary transition-colors">快速上手</a>
       <a href="libpa.html" class="block py-2 text-ink-primary">libpa</a>
-      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">架构文档</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">架构规范</a>
         <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">诊断参考</a>
       <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">性能基准</a>
       <a
@@ -224,14 +233,14 @@
         <div class="max-w-2xl">
           <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-5">
             <span class="w-1.5 h-1.5 rounded-full bg-[#5EEAD4]"></span>
-            <span>libpa · Pa Programming Language (palang) · 预编译 PyPI wheel · Python 3.10–3.14+</span>
+            <span>libpa · Pa Programming Language (palang) · 预构建 PyPI wheel · Python 3.10–3.14+</span>
           </div>
           <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.1] text-ink-primary">
             libpa —<br />
-            <span class="text-ink-secondary">预编译原生加速库，<code class="font-mono text-2xl sm:text-3xl text-ink-primary">pip install</code> 即装即用。</span>
+            <span class="text-ink-secondary">免编译原生加速库，<code class="font-mono text-2xl sm:text-3xl text-ink-primary">pip install</code> 即装即用。</span>
           </h1>
           <p class="mt-4 text-sm sm:text-[15px] leading-relaxed text-ink-secondary">
-            使用 <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> 编写并经 LLVM&nbsp;<code class="font-mono text-xs text-ink-primary">-O2</code> 编译的算法与科学计算包。无需配置本地编译器即可直接安装 import，也支持在纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 项目中静态链接源码。
+            基于 <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> 编写、LLVM&nbsp;<code class="font-mono text-xs text-ink-primary">-O2</code> 预编译的算法与科学计算库。免本地编译器直接安装 import，亦支持纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 静态源码链接。
           </p>
 
           <div class="mt-6 flex flex-wrap items-center gap-3">
@@ -241,6 +250,12 @@
             >
               <span>选择扩展包</span>
               <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+            </a>
+            <a
+              href="#stdlib"
+              class="inline-flex items-center gap-2 border hairline bg-surface hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
+            >
+              <span>原生标准库</span>
             </a>
             <a
               href="#usage"
@@ -269,7 +284,7 @@
         <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-              01 / 包目录与安装命令生成器
+              01 / 包目录与安装命令生成
             </p>
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
               按需勾选，一键复制安装命令。
@@ -315,7 +330,7 @@
             </div>
           </div>
           <div class="px-4 py-1.5 border-t hairline bg-canvas/70 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-            <span>预编译 Wheel：<span class="text-ink-secondary">Linux (manylinux_2_28) · macOS · Windows</span></span>
+            <span>预构建 Wheel：<span class="text-ink-secondary">Linux (manylinux_2_28) · macOS · Windows</span></span>
             <span><span class="text-ink-secondary">cp310</span> + <span class="text-ink-secondary">cp311-abi3</span> (Python 3.10–3.14+)</span>
           </div>
         </div>
@@ -327,7 +342,7 @@
         <div class="mt-12">
           <div class="flex items-center justify-between gap-2 mb-4">
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-              <code class="text-ink-secondary">libpa</code> 后续规划包
+              <code class="text-ink-secondary">libpa</code> 后续规划
             </p>
             <a
               href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
@@ -335,7 +350,7 @@
               rel="noopener noreferrer"
               class="font-mono text-[11px] text-ink-secondary hover:text-ink-primary inline-flex items-center gap-1 transition-colors"
             >
-              <span>使用 libpa-pkg skill 生成新包脚手架</span>
+              <span>用 libpa-pkg skill 生成包脚手架</span>
               <i data-lucide="arrow-up-right" class="w-3 h-3"></i>
             </a>
           </div>
@@ -367,7 +382,7 @@
                 <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-1.5 py-0.5 rounded">规划中</span>
               </div>
               <p class="text-xs leading-relaxed text-ink-muted">
-                基于扁平 CSR 词元语料的 Okapi BM25 词法打分与预分配 Top-K 缓冲区。
+                扁平 CSR 词元语料 Okapi BM25 词法打分，内置预分配 Top-K 缓冲。
               </p>
             </div>
           </div>
@@ -375,15 +390,132 @@
       </div>
     </section>
 
-    <!-- 4. SECTION 02: THREE USAGE MODES -->
+    <!-- 4. SECTION 02: BUNDLED ZERO-PYTHON NATIVE STDLIB -->
+    <section id="stdlib" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-16 lg:py-20">
+        <div class="mb-8 max-w-3xl">
+          <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+            02 / 内置原生标准库（零 Python 依赖）
+          </p>
+          <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
+            17 个内置模块，支撑零 Python 独立原生闭环。
+          </h2>
+          <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
+            随 <code class="font-mono text-xs text-ink-primary">pa-compiler</code> 内置分发，免 <code class="font-mono text-xs text-ink-primary">-I</code> 路径、零 <code class="font-mono text-xs text-ink-primary">libpython</code> 链接。直接 <code class="font-mono text-xs text-ink-primary">from libpa.&lt;mod&gt; import ...</code> 导入，或运行 <code class="font-mono text-xs text-ink-primary">pac sig libpa.json</code> 查签名。
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-accent font-semibold">01 · 容器与零拷贝字节流</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">RAII · 零拷贝</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              Bytes、String、Vec、Map 与 Arena
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              零拷贝 <code class="font-mono text-ink-primary">bytes_view</code> / <code class="font-mono text-ink-primary">str_view</code> 切片、大小端 <code class="font-mono text-ink-primary">ByteReader</code>、UTF-8/Hex 编解码、抗 HashDoS 紧凑 <code class="font-mono text-ink-primary">Map[K, V]</code> 与链式块 <code class="font-mono text-ink-primary">Arena</code>，编译期生命周期护栏全覆盖（<code class="font-mono text-ink-primary">PA_E040</code>/<code class="font-mono text-ink-primary">PA_E041</code>/<code class="font-mono text-ink-primary">PA_E070</code>）。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.bytes</span> · <span class="text-ink-secondary">libpa.string</span> · <span class="text-ink-secondary">libpa.vec</span> · <span class="text-ink-secondary">libpa.map</span> · <span class="text-ink-secondary">libpa.arena</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-accent font-semibold">02 · 零拷贝解析与权限可控 I/O</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">能力沙箱</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              零拷贝 JSON / CSV、文件、环境变量与 CLI
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              RFC 8259 扁平 Tape JSON 与 RFC 4180 CSV 解析器（O(1) 索引），配合能力沙箱文件/环境/网络 I/O（<code class="font-mono text-ink-primary">PA_SANDBOX</code>、<code class="font-mono text-ink-primary">io_lock_policy()</code>、防越界 <code class="font-mono text-ink-primary">FsDir</code>）与零拷贝 CLI 参数。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">03 · 数学统计、加密哈希与计时器</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">LLVM 内建指令</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              LLVM 数学、统计、随机数、SHA-256 / BLAKE3 与纳秒时钟
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              硬件级 <code class="font-mono text-ink-primary">llvm.*.f64</code> 内建指令（<code class="font-mono text-ink-primary">sqrt</code>、<code class="font-mono text-ink-primary">sin</code>、<code class="font-mono text-ink-primary">cos</code>、<code class="font-mono text-ink-primary">fma</code>）、统计原语（<code class="font-mono text-ink-primary">mean</code>/<code class="font-mono text-ink-primary">stddev</code>/<code class="font-mono text-ink-primary">percentile</code>/<code class="font-mono text-ink-primary">softmax</code>）、<code class="font-mono text-ink-primary">Xoshiro256**</code> 与系统 CSPRNG、标准向量核验 SHA-256 / BLAKE3 以及单调纳秒计时器。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.math</span> · <span class="text-ink-secondary">libpa.stats</span> · <span class="text-ink-secondary">libpa.rand</span> · <span class="text-ink-secondary">libpa.hash</span> · <span class="text-ink-secondary">libpa.time</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">04 · 轻量安全网络客户端</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">TLS + 沙箱</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              同步 HTTP/HTTPS 与 TCP Socket 客户端
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              运行时动态加载 <code class="font-mono text-ink-primary">libcurl</code> 实现同步 GET/POST（默认强校 TLS 证书与主机名、超时及响应体上限），内置 HTTP/1.1 Socket 回退、CRLF 注入拦截、<code class="font-mono text-ink-primary">PA_ALLOW_NET</code> 白名单与 RAII <code class="font-mono text-ink-primary">TcpStream</code>。
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.http</span> · <span class="text-ink-secondary">libpa.net</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="mt-8 bg-canvas border hairline rounded-md overflow-hidden">
+          <div class="px-3 py-1.5 border-b hairline flex items-center justify-between font-mono text-[10px] text-ink-muted">
+            <span>standalone_pipeline.pa — 零 Python、零 libpython 依赖</span>
+            <button
+              type="button"
+              class="copy-snippet inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary cursor-pointer"
+              data-copy="from libpa.io import io_allow_net, io_allow_write, io_lock_policy, fs_write_text&#10;from libpa.http import http_get, http_ok, http_text&#10;from libpa.json import json_parse, json_root, json_get, json_str&#10;from libpa.hash import blake3_hex&#10;&#10;def main() -> int:&#10;    io_allow_net(&quot;api.example.com:443&quot;)&#10;    io_allow_write(&quot;./out&quot;)&#10;    io_lock_policy()&#10;    resp = http_get(&quot;https://api.example.com/status&quot;)&#10;    if http_ok(resp):&#10;        body = http_text(resp)&#10;        doc = json_parse(body)&#10;        name = json_str(doc, json_get(doc, json_root(doc), &quot;service&quot;))&#10;        digest = blake3_hex(body)&#10;        line = name + &quot;:&quot; + digest + &quot;\n&quot;&#10;        fs_write_text(&quot;./out/digest.txt&quot;, line)&#10;    return 0"
+            >
+              <i data-lucide="copy" class="w-3 h-3"></i>
+              <span>复制</span>
+            </button>
+          </div>
+          <pre class="p-3 font-mono text-[11px] leading-[1.65] overflow-x-auto"><code><span class="tok-kw">from</span> <span class="tok-id">libpa.io</span> <span class="tok-kw">import</span> <span class="tok-id">io_allow_net</span><span class="tok-op">,</span> <span class="tok-id">io_allow_write</span><span class="tok-op">,</span> <span class="tok-id">io_lock_policy</span><span class="tok-op">,</span> <span class="tok-id">fs_write_text</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.http</span> <span class="tok-kw">import</span> <span class="tok-id">http_get</span><span class="tok-op">,</span> <span class="tok-id">http_ok</span><span class="tok-op">,</span> <span class="tok-id">http_text</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.json</span> <span class="tok-kw">import</span> <span class="tok-id">json_parse</span><span class="tok-op">,</span> <span class="tok-id">json_root</span><span class="tok-op">,</span> <span class="tok-id">json_get</span><span class="tok-op">,</span> <span class="tok-id">json_str</span>
+<span class="tok-kw">from</span> <span class="tok-id">libpa.hash</span> <span class="tok-kw">import</span> <span class="tok-id">blake3_hex</span>
+
+<span class="tok-kw">def</span> <span class="tok-id">main</span><span class="tok-op">() -&gt;</span> <span class="tok-id">int</span><span class="tok-op">:</span>
+    <span class="tok-id">io_allow_net</span><span class="tok-op">(</span><span class="tok-id">"api.example.com:443"</span><span class="tok-op">)</span>
+    <span class="tok-id">io_allow_write</span><span class="tok-op">(</span><span class="tok-id">"./out"</span><span class="tok-op">)</span>
+    <span class="tok-id">io_lock_policy</span><span class="tok-op">()</span>
+    <span class="tok-id">resp</span> <span class="tok-op">=</span> <span class="tok-id">http_get</span><span class="tok-op">(</span><span class="tok-id">"https://api.example.com/status"</span><span class="tok-op">)</span>
+    <span class="tok-kw">if</span> <span class="tok-id">http_ok</span><span class="tok-op">(</span><span class="tok-id">resp</span><span class="tok-op">):</span>
+        <span class="tok-id">body</span> <span class="tok-op">=</span> <span class="tok-id">http_text</span><span class="tok-op">(</span><span class="tok-id">resp</span><span class="tok-op">)</span>
+        <span class="tok-id">doc</span> <span class="tok-op">=</span> <span class="tok-id">json_parse</span><span class="tok-op">(</span><span class="tok-id">body</span><span class="tok-op">)</span>
+        <span class="tok-id">name</span> <span class="tok-op">=</span> <span class="tok-id">json_str</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">,</span> <span class="tok-id">json_get</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">,</span> <span class="tok-id">json_root</span><span class="tok-op">(</span><span class="tok-id">doc</span><span class="tok-op">),</span> <span class="tok-id">"service"</span><span class="tok-op">))</span>
+        <span class="tok-id">digest</span> <span class="tok-op">=</span> <span class="tok-id">blake3_hex</span><span class="tok-op">(</span><span class="tok-id">body</span><span class="tok-op">)</span>
+        <span class="tok-id">line</span> <span class="tok-op">=</span> <span class="tok-id">name</span> <span class="tok-op">+</span> <span class="tok-id">":"</span> <span class="tok-op">+</span> <span class="tok-id">digest</span> <span class="tok-op">+</span> <span class="tok-id">"\n"</span>
+        <span class="tok-id">fs_write_text</span><span class="tok-op">(</span><span class="tok-id">"./out/digest.txt"</span><span class="tok-op">,</span> <span class="tok-id">line</span><span class="tok-op">)</span>
+    <span class="tok-kw">return</span> <span class="tok-id">0</span>
+
+<span class="tok-op">$</span> <span class="tok-id">pac build --mode prod standalone_pipeline.pa -o app</span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. SECTION 03: THREE USAGE MODES -->
     <section id="usage" class="border-b hairline">
       <div class="max-w-6xl mx-auto px-6 py-20">
         <div class="mb-10 max-w-3xl">
           <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-            02 / 三种使用模式与 Python 四阶加速阶梯
+            03 / 三种使用模式与 Python 四阶加速阶梯
           </p>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
-            每个 <code class="font-mono text-xs text-ink-primary">*-pa</code> 发行版同时内置预编译原生 wheel（<code class="font-mono text-xs text-ink-primary">pa-py</code> 第一阶）、通过 <code class="font-mono text-xs text-ink-primary">pa_lang.libs</code> 注册的纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 源码模块，以及面向复杂有状态循环的 <code class="font-mono text-xs text-ink-primary">loop-template/</code> 模板（第三阶，衔接第二阶单表达式 <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> 快车道）。全部 wheel 均采用加固型 <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> 包装（含可写性/dtype/重叠校验、溢出安全 <code class="font-mono text-xs text-ink-primary">span()</code>、窄整数 <code class="font-mono text-xs text-ink-primary">OverflowError</code> 与零泄漏 RAII 异常展开）。
+            每个 <code class="font-mono text-xs text-ink-primary">*-pa</code> 发行版内置预构建原生 wheel（<code class="font-mono text-xs text-ink-primary">pa-py</code> 第一阶）、<code class="font-mono text-xs text-ink-primary">pa_lang.libs</code> 注册的纯 <code class="font-mono text-xs text-ink-primary">.pa</code> 源码，以及面向有状态循环的 <code class="font-mono text-xs text-ink-primary">loop-template/</code>（第三阶，承接第二阶 <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> 单表达式快车道）。全系 wheel 均经加固型 <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> 构建，自带可写/dtype/重叠校验、溢出安全 <code class="font-mono text-xs text-ink-primary">span()</code>、窄整数 <code class="font-mono text-xs text-ink-primary">OverflowError</code> 与零泄漏 RAII 展开。
           </p>
         </div>
 
@@ -392,12 +524,12 @@
           <!-- Mode 1: Prebuilt PyPI Wheels -->
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
-              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">01 · PYTHON 预编译 WHEEL</span>
+              <span class="font-mono text-[11px] text-accent font-semibold block mb-3">01 · PYTHON 预构建 WHEEL</span>
               <h3 class="text-base font-semibold tracking-tight text-ink-primary">
                 直接 <code class="font-mono text-sm">pip install</code>
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                从 PyPI 开箱即用安装原生扩展，无需本地编译器或胶水代码。
+                PyPI 直接装入原生扩展，零本地编译器、零胶水代码。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
@@ -434,7 +566,7 @@
                 静态 <code class="font-mono text-sm">.pa</code> 源码导入
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                每个 wheel 都会通过 <code class="font-mono text-ink-primary">pa_lang.libs</code> 自动注册纯 <code class="font-mono text-ink-primary">pa/</code> 源码，可直接用于无 Python 运行时的独立 <code class="font-mono text-ink-primary">.pa</code> 构建。
+                每个 wheel 通过 <code class="font-mono text-ink-primary">pa_lang.libs</code> 自动注册纯 <code class="font-mono text-ink-primary">pa/</code> 源码，直连无 Python 运行时的独立 <code class="font-mono text-ink-primary">.pa</code> 构建。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
@@ -467,12 +599,12 @@
           <!-- Mode 3: Custom Batch Loop Template -->
           <article class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
             <div>
-              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold block mb-3">03 · 定制循环融合编译</span>
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold block mb-3">03 · 定制循环融合</span>
               <h3 class="text-base font-semibold tracking-tight text-ink-primary">
-                通过 <code class="font-mono text-sm">loop-template/</code> 融合批处理循环
+                基于 <code class="font-mono text-sm">loop-template/</code> 融合循环
               </h3>
               <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-                将 Python <code class="font-mono text-ink-primary">for</code> 循环整段下沉至原生机器码：只需修改 <code class="font-mono text-ink-primary">custom_batch.pa</code> 中标记的循环体，即可编译专属 <code class="font-mono text-ink-primary">.so</code>/<code class="font-mono text-ink-primary">.pyd</code>。
+                将 Python <code class="font-mono text-ink-primary">for</code> 循环整段下沉原生代码：仅改 <code class="font-mono text-ink-primary">custom_batch.pa</code> 指定循环体，直出专属 <code class="font-mono text-ink-primary">.so</code>/<code class="font-mono text-ink-primary">.pyd</code>。
               </p>
 
               <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
@@ -499,7 +631,7 @@
             </div>
 
             <div class="mt-4 pt-3 border-t hairline flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-              <span>需要安装 <code class="text-ink-secondary">pa-compiler</code></span>
+              <span>需安装 <code class="text-ink-secondary">pa-compiler</code></span>
               <a
                 href="https://github.com/palang-dev/libpa/tree/main/packages/levenshtein-pa/loop-template"
                 target="_blank"
@@ -518,10 +650,10 @@
         <div class="mt-10 bg-surface border hairline rounded-md p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">
-              构建你自己的 <code class="text-ink-secondary">*-pa</code> 加速包
+              构建自定义 <code class="text-ink-secondary">*-pa</code> 加速包
             </p>
             <p class="text-sm font-medium text-ink-primary">
-              使用 <code class="font-mono text-xs text-accent">libpa-pkg</code> skill 一键生成新包脚手架、差分精度测试与 <code class="font-mono text-xs text-accent">loop-template/</code>。
+              用 <code class="font-mono text-xs text-accent">libpa-pkg</code> skill 一键生成包脚手架、差分测试与 <code class="font-mono text-xs text-accent">loop-template/</code>。
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-3 shrink-0">
@@ -538,7 +670,7 @@
               href="quickstart.html"
               class="inline-flex items-center gap-2 border hairline bg-canvas hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
             >
-              <span>Pa 快速开始</span>
+              <span>Pa 快速上手</span>
             </a>
           </div>
         </div>
@@ -555,12 +687,12 @@
         <span>&middot;</span>
         <span>MIT License</span>
         <span>&middot;</span>
-        <span>专为 AI 编写与人类白盒审计而生</span>
+        <span>AI 编写 · 人类白盒审计</span>
       </div>
       <div class="flex items-center gap-5 font-mono">
         <a href="index.html" class="hover:text-ink-primary transition-colors">首页</a>
-        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">快速开始</a>
-        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">架构文档</a>
+        <a href="quickstart.html" class="hover:text-ink-primary transition-colors">快速上手</a>
+        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">架构规范</a>
         <a
           href="https://github.com/palang-dev/libpa"
           target="_blank"
@@ -583,7 +715,7 @@
         category: '文本与哈希',
         origin: '纯 Pa 净室实现 · Wagner–Fischer 编辑距离与标准 64 位 FNV-1a',
         description:
-          '基于 LLVM 原生机器码的 UTF-8 字节级 Levenshtein 编辑距离（单次与零拷贝 CSR 批处理）及 64 位无符号 FNV-1a 哈希。',
+          'LLVM 原生机器码实现的 UTF-8 字节级 Levenshtein 编辑距离（单次与零拷贝 CSR 批处理）及 64 位无符号 FNV-1a 哈希。',
         metrics: [
           { label: '单次调用', value: '40.5×', accent: false },
           { label: 'loop-template', value: '530.0×', accent: true },
