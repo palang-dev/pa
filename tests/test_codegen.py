@@ -388,3 +388,21 @@ def test_u32_and_u64_unsigned_ops_and_paw(tmp_path):
         str(4000000000 >> 28),
         str(0x9E3779B97F4A7C15 ^ 1),
     ]
+
+
+def test_unary_not_evaluates_operand_once(tmp_path):
+    """Regression test: `not fn(mut(x))` must evaluate its operand exactly once."""
+    r = run_pa(tmp_path, """
+        def bump(c) -> bool:
+            c[0] = c[0] + 1
+            return c[0] == 1
+
+        def main() -> int:
+            c = [0]
+            r1 = 1 if not bump(mut(c)) else 0
+            r2 = 1 if not bump(mut(c)) else 0
+            print(c[0], r1, r2)
+            return 0
+    """)
+    assert r.stdout.strip() == "2 0 1"
+
