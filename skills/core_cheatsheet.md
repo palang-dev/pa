@@ -10,7 +10,7 @@ Draft natural `.pa`: thin `@export`, split helpers (cap 90L/cx18; never count ma
 
 ## Types, Memory & @export
 - Scalars: int/i64, uint/u64, float/f64, bool; casts: u8 u32 u64 i32 f32.
-- Containers: homogeneous lists (`[0]*n`, `[0.0]*0`+`append`); `@struct` (annotated fields; keyword ctor `Vec3(x=1, y=2, z=3)`; view `@struct` may hold `span[T]` fields, non-escaping over locals).
+- Containers: homogeneous lists (`[0]*n`, `[0.0]*0`+`append`); `@struct` (annotated fields; keyword ctor `Vec3(x=1, y=2, z=3)`; view `@struct` may hold `span[T]`; RAII `@struct` may own `Vec`/handle fields, non-copyable, pass `mut(ctx)`).
 - Views/Borrows: `span(arr, start, len)` (no slices, `+`, `.extend()`, a[-1]); mixed FixedList/Vec/Span callsites auto-lower to `Span`. Read-only default; mutated args need `mut(x)`.
 - Annotations: omit on locals/internal params; add `-> T`; annotate `@export` (u8->span[u8], f32->span[f32], f64->span[float], i64->span[int]; scalar `@struct` return -> Python `tuple`). Build: `pac build --shared --mode prod kernel.pa -o kernel.so`.
 - Traps: `%`/`//` use C remainder on negatives (`r = a % m; if r < 0: r += m`); ternary is scalar-only (if/else for `@struct`).

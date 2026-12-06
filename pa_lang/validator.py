@@ -286,8 +286,9 @@ class Validator:
     def check_alias(self, n: ast.Call, name: str) -> None:
         """PA_E089: the same variable passed twice while one occurrence is mut(...)."""
         args = list(n.args) + [k.value for k in n.keywords]
-        muts = [a.args[0].id for a in args if self.is_mut_call(a) and a.args and isinstance(a.args[0], ast.Name)]
-        roots = [a.args[0].id if self.is_mut_call(a) and a.args and isinstance(a.args[0], ast.Name) else self.root_name(a)
+        muts = [self.root_name(a.args[0]) for a in args if self.is_mut_call(a) and a.args]
+        muts = [m for m in muts if m]
+        roots = [self.root_name(a.args[0]) if self.is_mut_call(a) and a.args else self.root_name(a)
                  for a in args]
         for m in dict.fromkeys(muts):
             if roots.count(m) > 1:
@@ -801,9 +802,10 @@ class Validator:
                     r = Validator.root_name(t)
                     if r in params:
                         out.add(r)
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in LIST_MUTATORS \
-                    and isinstance(n.func.value, ast.Name) and n.func.value.id in params:
-                out.add(n.func.value.id)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in LIST_MUTATORS:
+                r = Validator.root_name(n.func.value)
+                if r in params:
+                    out.add(r)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("zeroize", "copy") and n.args:
                 arg0 = n.args[0]
                 if Validator.is_mut_call(arg0) and arg0.args:

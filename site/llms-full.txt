@@ -149,7 +149,7 @@ def total_mass(pts) -> float:          # inferred: span / Vec[Particle]
 | `bytes_view` / `Bytes` | `b"..."` / `Bytes` | 16 / 24 B | Zero-copy byte slice (`b[a:b]`) vs RAII-owned mutable byte buffer (`Vec[u8]` layout). |
 | `list[T, N]` | `[x] * N` | `N * sizeof(T)` | Flat stack array (<= 64 KB). Nested 2-D arrays flatten and support `m[i, j]`. |
 | `StackVec` / `Vec[T]` | `[]`, `[x] * n`, `[0] * 0` | 24 B header | `{T*, len, cap}` with `.append`/`.pop`/`.clear`/`.reserve` — stack if bounded <= 64 KB, else RAII heap. |
-| `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`, supports nested structs & fixed-list fields. |
+| `@struct` | `class S: …` | C layout | Natural alignment, AoS inside `Vec[S]`; supports nested structs, fixed-list fields, borrowed `span`/`str_view` view fields, and RAII-owned `Vec`/`String`/`Map`/handle fields (non-copyable). |
 | `Map[K, V]` / RAII handles | `libpa.*` | 8 B handle | Deterministic-RAII opaque handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`); non-copyable (`PA_E070`). |
 | `span[T]` / `ptr[T]` | `span(a, s, n)` / `alloc` | 16 / 8 B | Zero-copy borrowed view vs manual FFI pointer (`alloc`/`free`). |
 
@@ -202,7 +202,7 @@ def main() -> int:
 | Storage Tier | Condition | Compiled Representation |
 | :--- | :--- | :--- |
 | Tier 1 · Stack | Scalars, structs, constant lists (<= 64 KB), or non-escaping dynamic lists with a known constant append bound | `[N x T]` or stack-backed `StackVec`: zero `malloc`, O(1) stack pointer release. |
-| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, or `libpa` RAII handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`) | `Vec[T]` / `HandleT` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
+| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, `libpa` RAII handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`), or owned RAII `@struct`s holding `Vec`/handle fields | `Vec[T]` / `HandleT` / field-level RAII `@struct` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
 | Tier 3 · Hard Error | Heterogeneous list (`PA_E030`), uninferable `[]` (`PA_E011`), escaping/invalidated `span` or borrowed view (`PA_E040`/`PA_E041`), bare handle/ptr alias (`PA_E070`), unbound owned temp (`PA_E072`), raw `alloc`/`free` (`PA_E006` unless `--allow-unsafe`; leak/UAF `PA_E004`) | Compilation stops with a structured JSON repair ticket. |
 
 ### Strings, bytes & RAII handles

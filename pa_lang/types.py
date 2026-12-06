@@ -395,6 +395,18 @@ def has_view_field(t: Type) -> bool:
     return False
 
 
+def has_owned_field(t: Type) -> bool:
+    """True when `t` is a @struct containing any RAII-owned field (Vec / String / Bytes / HandleT), recursively."""
+    rt = resolve(t)
+    if not isinstance(rt, StructT):
+        return False
+    for _, ft in rt.fields:
+        rft = resolve(ft)
+        if isinstance(rft, (Vec, HandleT)) or has_owned_field(rft):
+            return True
+    return False
+
+
 def is_numeric(t: Type) -> bool:
     return isinstance(t, Scalar) and t.kind in ("int", "float")
 

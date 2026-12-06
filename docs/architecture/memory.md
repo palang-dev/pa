@@ -36,7 +36,7 @@ def main() -> int:
 | Storage Tier | Condition | Compiled Representation |
 | :--- | :--- | :--- |
 | Tier 1 · Stack | Scalars, structs, constant lists (<= 64 KB), or non-escaping dynamic lists with a known constant append bound | `[N x T]` or stack-backed `StackVec`: zero `malloc`, O(1) stack pointer release. |
-| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, or `libpa` RAII handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`) | `Vec[T]` / `HandleT` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
+| Tier 2 · Heap RAII | Unbounded appends, runtime `[x] * n`, escapes via `return`, > 64 KB, `libpa` RAII handles (`Map`, `Arena`, `StrBuf`, `JsonDoc`, `JsonWriter`, `CsvDoc`, `CsvWriter`, `FsDir`, `File`, `DirList`, `HttpResponse`, `TcpStream`), or owned RAII `@struct`s holding `Vec`/handle fields | `Vec[T]` / `HandleT` / field-level RAII `@struct` allocated via overflow/OOM-checked helpers; compiler frees via typed destructors (`pa_raii_push_dtor`) on every exit and unwinds on `--shared` `longjmp` faults. |
 | Tier 3 · Hard Error | Heterogeneous list (`PA_E030`), uninferable `[]` (`PA_E011`), escaping/invalidated `span` or borrowed view (`PA_E040`/`PA_E041`), bare handle/ptr alias (`PA_E070`), unbound owned temp (`PA_E072`), raw `alloc`/`free` (`PA_E006` unless `--allow-unsafe`; leak/UAF `PA_E004`) | Compilation stops with a structured JSON repair ticket. |
 
 ### Strings, bytes & RAII handles {#memory-strings}
