@@ -35,20 +35,18 @@
 
 ## Is Pa for You?
 
-Think of Pa as **native speed written by AI, audited by you over a cup of coffee**.
+### Good Fit
 
-### Grab Pa if...
+1. **Writing core or low-level logic with AI agents** — Built-in agent skills, AST auto-fixes (`pac check --fix`), and structured JSON diagnostics cut down multi-turn compiler retry loops.
+2. **Fast review of AI-generated native code** — Compatible with standard Python syntax (`ast.parse`) and zero type annotations inside function bodies. Control flow stays immediately readable; hover via VS Code LSP whenever you want to inspect memory layout or RAII lifetimes.
+3. **Latency-, cold-start-, and memory-sensitive workloads** — Flat contiguous memory layout, zero-copy Python interop, and AOT LLVM `-O2` compilation—no GC pauses, no JIT warmup, and ~50 KB `.so` extensions.
+4. **Memory safety and boundary hygiene by default** — Static type inference, deterministic RAII cleanup, and compile-time race-free `@parallel`, paired with `zeroize`, `ct_eq`, redacted prod fault logs, and `0700`-isolated local cache.
+5. **Keeping the toolchain lightweight** — Skip multi-GB native SDKs; a single ~25 MB `pip install` builds standalone binaries and native Python extensions.
 
-1. **You already code with AI** — Built-in skills (`pac skill`), auto-fixes (`pac check --fix`), and structured JSON diagnostics let your agent write and self-heal native code instead of burning tokens guessing compiler prose.
-2. **You want to review code in seconds** — Plain Python syntax with zero type noise inside function bodies. Read the logic at a glance; hover in VS Code only when you care about memory layout.
-3. **You care about speed and lean RAM** — Flat contiguous memory, zero-copy Python interop, and AOT LLVM `-O2` loop fusion—without GC pauses, JIT warmup, or heavy artifacts (~50 KB `.so`, ~1.7 MB binary RSS).
-4. **You want safe defaults without the ceremony** — Static type inference, automatic RAII cleanup, race-free `@parallel` loops, plus built-in secret hygiene (`zeroize`, `ct_eq`, redacted prod fault dumps, isolated `0700` cache).
-5. **You're feeling adventurous** — Skip multi-GB SDKs and lifetime wrestling; one ~25 MB `pip install` gives you sub-second native builds tailored for the AI era.
+### Not a Good Fit
 
-### Skip Pa if...
-
-1. **You enjoy hand-crafting every line from scratch** — Pa is tuned for *AI writes, human audits*, so its strict guardrails and tight syntax will feel bossy if you prefer free-form manual coding.
-2. **You're building a typical Web / API backend** — Keep FastAPI, Node.js, or Go in charge of HTTP, auth, and I/O; only call Pa when a hot compute loop starts hurting.
+1. **Pure hand-written low-level authoring** — Pa is designed around an *AI-generates, human-reviews* workflow; its strict static guardrails and disabled dynamic features feel restrictive when coding freely by hand.
+2. **Typical Web or I/O-bound backend services** — Routing, auth, and database I/O belong in FastAPI, Node.js, or Go; bring in Pa only when a compute-heavy hot loop becomes a bottleneck.
 
 > Want the full numbers? Reproducible speed, Peak RSS, and zero-copy benchmarks live in [benchmarks](https://github.com/palang-dev/pa/tree/main/benchmarks) and on [palang.dev](https://palang.dev/).
 
