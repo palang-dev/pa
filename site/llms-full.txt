@@ -1,4 +1,4 @@
-# Pa Programming Language (palang) — Complete Architecture Specification (v0.1.3)
+# Pa Programming Language (palang) — Complete Architecture Specification (v0.1.4)
 
 > Canonical index: https://palang.dev/architecture.html · AI index: https://palang.dev/llms.txt · Diagnostics JSON: https://palang.dev/diagnostics.json
 
@@ -99,14 +99,14 @@ def main() -> int:
 | Aspect | Allowed | Rejected (Diagnostic) |
 | :--- | :--- | :--- |
 | Annotations | `@struct` fields; `@export` & `.paw` signatures; `-> T` return type on any function | Body or non-export param annotations (`PA_E005`); `Any`/`Union`/`Optional`; return mismatch (`PA_E085`) |
-| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / `tuple` literals (`PA_E031`) |
+| Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, balanced parallel assignment (`a, b = b, a`, `xs[i], xs[j] = xs[j], xs[i]`), RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / standalone `tuple` literals (`PA_E031`) |
 | Control flow | `if/elif/else`, `for … in range/list`, `while`, `break`, `continue`, guard returns | `try/except`, `with`, `yield`, `await`, `global`, `nonlocal`, `del` (`PA_E003`) |
 | Functions | Top-level functions, keyword calls, LLVM-intrinsic & `libm` math builtins (`sin`, `cos`, `sqrt`, `fma`, `log2`, `hypot`, `isnan`, `isfinite`, …) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
 | Views & slicing | `s[i]`, `s[a:b]`, `b[a:b]`, `span(arr, start, len)` | List slices `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
 
 ### Static readability & safety guardrails
 
-Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; pass `--strict` to promote soft warnings to errors):
+Readability rules use a **two-tier soft warning / hard cap** policy (flat `elif` chains stay at the same nesting depth; top-level early-return guard clauses count as `+1` total without inflating complexity per `or`/`and`; pass `--strict` to promote soft warnings to errors):
 
 - `PA_W060` / `PA_E060`: > 50 warn / > 90 err logical lines
 - `PA_W061` / `PA_E061`: > 10 warn / > 18 err complexity
@@ -368,7 +368,7 @@ Pure-native `.pa` binaries link zero `libpython` and run in a **2–3 MB** resid
 | `pa_lang/paw.py` | `.paw` signature header parser, static security audit (`PA_E091`, `PA_W002`), and dev-mode deep static lint (`PA_E083`, `PA_E084`). |
 | `pa_lang/diagnostics.py` | Structured JSON repair tickets and `PA_E030` `@struct` surgery engine. |
 | `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, LLVM math intrinsics (`llvm.*.f64`), `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup (`pa_raii_push_dtor`), `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
-| `pa_lang/build.py` & `toolchain.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, on-demand `runtime_stdlib.c` linking, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`) wrappers. |
+| `pa_lang/build.py`, `toolchain.py` & `pep517.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, on-demand `runtime_stdlib.c` linking, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`, including scalar `@struct` returns auto-boxed to Python `tuple`), and zero-`setup.py` PEP 517/660 wheel backend (`pa_lang.pep517`). |
 | `pa_lang/stdlib/libpa/` & `runtime_stdlib.c` | Bundled zero-Python native standard library (17 `.pa` modules + modular C runtime `runtime/std_*.c`: `Bytes`/`Map`/`Arena`, zero-copy JSON/CSV, capability-sandboxed I/O, RNG/SHA-256/BLAKE3/timers, sync HTTP/TCP client). |
 | `pa_lang/pa/` | Python fast lane (`from pa_lang import pa`): non-capturing `lambda` `map`/`filter`/`reduce`, contiguous buffer validator, private `0700` `.so`/`.pyd` cache. |
 | `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + typed RAII unwind, CLI argv init, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge. |
@@ -411,7 +411,7 @@ Every code below links directly to its full cause, fix strategy, and verified ba
 
 | Command | Purpose |
 | :--- | :--- |
-| `pac check [--fix] [--ai-diagnostic] [--compact] [--max-tickets N] [--mode dev|prod] [--strict] [--allow-unsafe] PATH…` | Front-end & security checks on `.pa` and `.paw` files; `--fix` auto-repairs `import math`, `a[-k]`, and non-aliasing `mut()`, `--compact` emits minimal fail-fast tickets (default `--max-tickets 1`) with `rule_doc` routing. |
+| `pac check [--fix] [--ai-diagnostic] [--compact] [--max-tickets N] [--mode dev|prod] [--strict] [--allow-unsafe] PATH…` | Front-end & security checks on `.pa` and `.paw` files; `--fix` auto-repairs `import math`, `a[-k]`, redundant `PA_E005`, `PA_E085`, `>5` pos args, and non-aliasing `mut()`; `--compact` emits minimal fail-fast tickets (default `--max-tickets 1`, adding `"file"` only on cross-module/multi-file checks) with `rule_doc` routing. |
 | `pac run [--mode dev|prod] [--bounds-check] [--strict] [--allow-unsafe] FILE [-- ARGS…]` | Compile to a temp dir, execute natively with zero leftover artifacts, and clean up. |
 | `pac build FILE [-o OUT] [--mode dev|prod] [--bounds-check] [--strict] [--shared] [--abi3] [--relocatable] [--allow-unsafe] [--emit-ir]` | Compile to a native executable, hardened direct-import shared library (`.so`/`.pyd`, optional `cp311-abi3`), or LLVM IR. |
 | `pac doctor [BINARY]` | Diagnose host toolchain or ELF / Mach-O / PE loader dependencies & Python home of a built binary. |
