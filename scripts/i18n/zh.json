@@ -1059,8 +1059,8 @@
         "\n              清空\n            "
       ],
       [
-        "9 selected",
-        "已选 9 项"
+        "10 selected",
+        "已选 10 项"
       ],
       [
         "<span>Copy Command</span>",
@@ -1071,8 +1071,8 @@
         "<span>预构建 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 9 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全部 9 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
+        "<span>All 10 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全部 10 个包均内置预构建 <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 类型存根、纯 <code class=\"text-ink-secondary\">.pa</code> 源码与 <code class=\"text-ink-secondary\">loop-template/</code>。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1301,6 +1301,22 @@
       [
         "label: 'Batch Encode'",
         "label: '批量编码'"
+      ],
+      [
+        "category: 'Vector ANN'",
+        "category: '向量检索'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Flat-array HNSW (Malkov & Yashunin 2018, L2 / Cosine / IP)'",
+        "origin: '纯 Pa 净室实现 · 扁平数组 HNSW（Malkov & Yashunin 2018，L2 / 余弦 / 内积）'"
+      ],
+      [
+        "'Zero-dependency flat-array HNSW vector index with heuristic pruning, soft delete, zero-copy batch search, and SHA-256 verified binary persistence.'",
+        "'零依赖扁平数组 HNSW 向量索引，支持启发式剪枝、软删除、零拷贝批量检索与 SHA-256 校验二进制持久化。'"
+      ],
+      [
+        "label: 'Batch Search'",
+        "label: '批量检索'"
       ],
       [
         "label: 'Single-call'",

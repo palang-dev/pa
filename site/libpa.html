@@ -306,11 +306,11 @@
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3">
             <div class="flex items-center gap-2.5 font-mono text-xs sm:text-[13px] overflow-x-auto min-w-0">
               <span class="text-accent select-none shrink-0">$</span>
-              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa dtw-pa ahocorasick-pa fft-pa bloom-pa geohash-pa</code>
+              <code id="combined-install-cmd" class="text-ink-primary whitespace-nowrap">pip install levenshtein-pa utm-pa kdtree-pa bm25-pa dtw-pa ahocorasick-pa fft-pa bloom-pa geohash-pa hnsw-pa</code>
             </div>
             <div class="flex items-center gap-2.5 shrink-0">
               <span id="selected-count" class="font-mono text-[11px] text-accent border border-accent/30 bg-accent/10 px-2 py-0.5 rounded tabular-nums">
-                9 selected
+                10 selected
               </span>
               <button
                 id="btn-copy-combined"
@@ -333,7 +333,7 @@
 
         <!-- Scaffold CTA under Catalog -->
         <div class="mt-8 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-          <span>All 9 packages include prebuilt <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheels, <code class="text-ink-secondary">.pyi</code> stubs, pure <code class="text-ink-secondary">.pa</code> sources, and <code class="text-ink-secondary">loop-template/</code>.</span>
+          <span>All 10 packages include prebuilt <code class="text-ink-secondary">cp310</code> + <code class="text-ink-secondary">cp311-abi3</code> wheels, <code class="text-ink-secondary">.pyi</code> stubs, pure <code class="text-ink-secondary">.pa</code> sources, and <code class="text-ink-secondary">loop-template/</code>.</span>
           <a
             href="https://github.com/palang-dev/libpa/blob/main/skills/libpa-pkg/SKILL.md"
             target="_blank"
@@ -907,6 +907,27 @@
           '<span class="tok-id">nbrs</span> <span class="tok-op">=</span> <span class="tok-id">gh</span><span class="tok-op">.</span><span class="tok-id">neighbors</span><span class="tok-op">(</span><span class="tok-id">code</span><span class="tok-op">)</span>',
         pypiUrl: 'https://pypi.org/project/geohash-pa/',
         sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/geohash-pa',
+      },
+      {
+        name: 'hnsw-pa',
+        importName: 'hnsw_pa',
+        version: '0.1.0',
+        category: 'Vector ANN',
+        origin: 'Clean-room Pa · Flat-array HNSW (Malkov & Yashunin 2018, L2 / Cosine / IP)',
+        description:
+          'Zero-dependency flat-array HNSW vector index with heuristic pruning, soft delete, zero-copy batch search, and SHA-256 verified binary persistence.',
+        metrics: [
+          { label: 'Batch Search', value: '719.2×', accent: false },
+          { label: 'Pure Pa Binary', value: '804.1×', accent: true },
+          { label: 'Pure Pa RSS', value: '5.9 MB', accent: false },
+        ],
+        snippet:
+          '<span class="tok-kw">import</span> <span class="tok-id">hnsw_pa</span> <span class="tok-kw">as</span> <span class="tok-id">hp</span>\n' +
+          '<span class="tok-id">idx</span> <span class="tok-op">=</span> <span class="tok-id">hp</span><span class="tok-op">.</span><span class="tok-id">HNSWIndex</span><span class="tok-op">(</span><span class="tok-id">dim</span><span class="tok-op">=</span><span class="tok-id">384</span><span class="tok-op">,</span> <span class="tok-id">metric</span><span class="tok-op">=</span><span class="tok-id">"cosine"</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">add_batch</span><span class="tok-op">(</span><span class="tok-id">embeddings</span><span class="tok-op">)</span>\n' +
+          '<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">idx</span><span class="tok-op">.</span><span class="tok-id">search</span><span class="tok-op">(</span><span class="tok-id">query</span><span class="tok-op">,</span> <span class="tok-id">k</span><span class="tok-op">=</span><span class="tok-id">10</span><span class="tok-op">)</span>  <span class="tok-cm"># 100% Recall@10, 60 KB wheel</span>',
+        pypiUrl: 'https://pypi.org/project/hnsw-pa/',
+        sourceUrl: 'https://github.com/palang-dev/libpa/tree/main/packages/hnsw-pa',
       },
     ];
 
