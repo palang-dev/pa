@@ -3,6 +3,7 @@
 from pa_ast import (
     KW_AND,
     KW_AS,
+    KW_BANNED,
     KW_BREAK,
     KW_CLASS,
     KW_CONTINUE,
@@ -134,6 +135,8 @@ def kw_len_2_3(s) -> int:
         return KW_AND
     if s == "not":
         return KW_NOT
+    if s == "try" or s == "del":
+        return KW_BANNED
     return TK_IDENT
 
 
@@ -158,6 +161,8 @@ def kw_len_4_5(s) -> int:
         return KW_BREAK
     if s == "False":
         return KW_FALSE
+    if s == "with" or s == "yield" or s == "await" or s == "async":
+        return KW_BANNED
     return TK_IDENT
 
 
@@ -168,6 +173,8 @@ def kw_len_6_plus(s) -> int:
         return KW_IMPORT
     if s == "continue":
         return KW_CONTINUE
+    if s == "lambda" or s == "global" or s == "nonlocal" or s == "except" or s == "finally":
+        return KW_BANNED
     return TK_IDENT
 
 

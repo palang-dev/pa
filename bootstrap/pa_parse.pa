@@ -3,6 +3,7 @@
 from pa_ast import (
     KW_AND,
     KW_AS,
+    KW_BANNED,
     KW_BREAK,
     KW_CLASS,
     KW_CONTINUE,
@@ -27,6 +28,7 @@ from pa_ast import (
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
+    ND_BANNED,
     ND_BINOP,
     ND_BOOL,
     ND_BOOLOP,
@@ -36,6 +38,7 @@ from pa_ast import (
     ND_COMPARE,
     ND_CONTINUE,
     ND_DECORATOR,
+    ND_DICT_SET,
     ND_EXPR_STMT,
     ND_FIELD_DEF,
     ND_FLOAT,
@@ -84,6 +87,7 @@ from pa_ast import (
     TK_IDENT,
     TK_INDENT,
     TK_INT,
+    TK_LBRACE,
     TK_LBRACK,
     TK_LE,
     TK_LPAREN,
@@ -95,6 +99,7 @@ from pa_ast import (
     TK_PERCENT,
     TK_PIPE,
     TK_PLUS,
+    TK_RBRACE,
     TK_RBRACK,
     TK_RPAREN,
     TK_RSHIFT,
@@ -395,6 +400,18 @@ def parse_atom(ctx) -> int:
     return parse_atom_kw_or_group(mut(ctx))
 
 
+def parse_brace_lit(ctx, lb_ti) -> int:
+    depth = 1
+    while depth > 0 and peek(ctx) != TK_EOF:
+        k = peek(ctx)
+        if k == TK_LBRACE:
+            depth = depth + 1
+        elif k == TK_RBRACE:
+            depth = depth - 1
+        advance(mut(ctx))
+    return add_node(ctx=mut(ctx), tag=ND_DICT_SET, tok_idx=lb_ti, a=0, b=0)
+
+
 def parse_atom_kw_or_group(ctx) -> int:
     k = peek(ctx)
     if k == KW_TRUE or k == KW_FALSE:
@@ -405,6 +422,13 @@ def parse_atom_kw_or_group(ctx) -> int:
         return parse_paren_expr(ctx=mut(ctx), lp_ti=advance(mut(ctx)))
     if k == TK_LBRACK:
         return parse_list_lit(ctx=mut(ctx), lb_ti=advance(mut(ctx)))
+    if k == TK_LBRACE:
+        return parse_brace_lit(ctx=mut(ctx), lb_ti=advance(mut(ctx)))
+    if k == KW_BANNED:
+        ti = advance(mut(ctx))
+        while peek(ctx) != TK_NL and peek(ctx) != TK_RPAREN and peek(ctx) != TK_RBRACK and peek(ctx) != TK_COMMA and peek(ctx) != TK_EOF:
+            advance(mut(ctx))
+        return add_node(ctx=mut(ctx), tag=ND_BANNED, tok_idx=ti, a=0, b=0)
     record_error(ctx=mut(ctx), err_kind=k)
     ti = advance(mut(ctx))
     return add_node(ctx=mut(ctx), tag=ND_INVALID, tok_idx=ti, a=0, b=0)
@@ -570,7 +594,7 @@ def parse_func_def(ctx, def_ti, dec_count) -> int:
     return add_node_extra(ctx=mut(ctx), tag=ND_FUNC_DEF, tok_idx=name_ti, a=len(params), b=ret_ann, ex_start=ex, ex_len=len(all_kids))
 
 
-def parse_struct_def(ctx, cls_ti) -> int:
+def parse_struct_def(ctx, cls_ti, dec_count) -> int:
     name_ti = expect(mut(ctx), TK_IDENT)
     if match_tok(mut(ctx), TK_LPAREN):
         while peek(ctx) != TK_RPAREN and peek(ctx) != TK_EOF:
@@ -578,23 +602,27 @@ def parse_struct_def(ctx, cls_ti) -> int:
         expect(mut(ctx), TK_RPAREN)
     body = parse_suite(mut(ctx))
     ex = push_extra_list(mut(ctx), body)
-    return add_node_extra(ctx=mut(ctx), tag=ND_STRUCT_DEF, tok_idx=name_ti, a=len(body), b=0, ex_start=ex, ex_len=len(body))
+    return add_node_extra(ctx=mut(ctx), tag=ND_STRUCT_DEF, tok_idx=name_ti, a=len(body), b=dec_count, ex_start=ex, ex_len=len(body))
 
 
 def parse_decorated(ctx) -> int:
-    dec_count = 0
+    dec_nodes = [0] * 0
     while peek(ctx) == TK_AT:
         at_ti = advance(mut(ctx))
         dec_expr = parse_expr(mut(ctx))
-        add_node(ctx=mut(ctx), tag=ND_DECORATOR, tok_idx=at_ti, a=dec_expr, b=0)
-        dec_count = dec_count + 1
+        dec_nodes.append(add_node(ctx=mut(ctx), tag=ND_DECORATOR, tok_idx=at_ti, a=dec_expr, b=-1))
         skip_newlines(mut(ctx))
+    owner = -1
     if peek(ctx) == KW_DEF:
-        return parse_func_def(ctx=mut(ctx), def_ti=advance(mut(ctx)), dec_count=dec_count)
-    if peek(ctx) == KW_CLASS:
-        return parse_struct_def(ctx=mut(ctx), cls_ti=advance(mut(ctx)))
-    record_error(ctx=mut(ctx), err_kind=KW_DEF)
-    return parse_stmt(mut(ctx))
+        owner = parse_func_def(ctx=mut(ctx), def_ti=advance(mut(ctx)), dec_count=len(dec_nodes))
+    elif peek(ctx) == KW_CLASS:
+        owner = parse_struct_def(ctx=mut(ctx), cls_ti=advance(mut(ctx)), dec_count=len(dec_nodes))
+    else:
+        record_error(ctx=mut(ctx), err_kind=KW_DEF)
+        return parse_stmt(mut(ctx))
+    for d_id in dec_nodes:
+        ctx.nodes[d_id].b = int32(owner)
+    return owner
 
 
 def parse_simple_stmt(ctx) -> int:
@@ -645,6 +673,16 @@ def parse_assign_or_expr_stmt(ctx) -> int:
     return add_node(ctx=mut(ctx), tag=ND_EXPR_STMT, tok_idx=start_ti, a=lhs, b=0)
 
 
+def parse_banned_stmt(ctx, kw_ti) -> int:
+    while peek(ctx) != TK_NL and peek(ctx) != TK_COLON and peek(ctx) != TK_EOF:
+        advance(mut(ctx))
+    if peek(ctx) == TK_COLON:
+        parse_suite(mut(ctx))
+    else:
+        match_tok(mut(ctx), TK_NL)
+    return add_node(ctx=mut(ctx), tag=ND_BANNED, tok_idx=kw_ti, a=0, b=0)
+
+
 def parse_stmt(ctx) -> int:
     k = peek(ctx)
     if k == TK_AT:
@@ -652,7 +690,7 @@ def parse_stmt(ctx) -> int:
     if k == KW_DEF:
         return parse_func_def(ctx=mut(ctx), def_ti=advance(mut(ctx)), dec_count=0)
     if k == KW_CLASS:
-        return parse_struct_def(ctx=mut(ctx), cls_ti=advance(mut(ctx)))
+        return parse_struct_def(ctx=mut(ctx), cls_ti=advance(mut(ctx)), dec_count=0)
     if k == KW_IF:
         return parse_if(ctx=mut(ctx), kw_ti=advance(mut(ctx)))
     if k == KW_FOR:
@@ -663,6 +701,8 @@ def parse_stmt(ctx) -> int:
         return parse_import_stmt(ctx=mut(ctx), kw_ti=advance(mut(ctx)))
     if k == KW_FROM:
         return parse_from_import(ctx=mut(ctx), kw_ti=advance(mut(ctx)))
+    if k == KW_BANNED:
+        return parse_banned_stmt(ctx=mut(ctx), kw_ti=advance(mut(ctx)))
     return parse_simple_stmt(mut(ctx))
 
 

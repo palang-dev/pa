@@ -1,0 +1,866 @@
+"""Stage 1 Bootstrap pure-Pa Static Validator over the Flat AST (pa_ast / pa_parse).
+
+Implements core `pac check` rules directly on Flat AST pools:
+  - PA_E000: syntax errors
+  - PA_E001: forbidden imports (`import math` / third-party modules)
+  - PA_E003: banned Python subset constructs, nested def/class, non-@struct class
+  - PA_E005: redundant body/non-export param annotations, Any/Union/Optional
+  - PA_E031: dict/set/tuple calls and `{...}` literals
+  - PA_E050: missing `mut()` on transitively mutated function parameters (64-bit bitmask fixed point!)
+  - PA_W051 / PA_E051: >3 / >5 positional arguments on local function calls
+  - PA_W060 / PA_E060: >50 / >90 logical statements per function
+  - PA_W061 / PA_E061: >10 / >18 cyclomatic complexity (discounting flat guard clauses)
+  - PA_W062 / PA_E062: >3 / >5 nesting depth (flat elif chains keep the same depth)
+  - PA_E071: `.extend()` calls
+  - PA_E073: negative literal index `a[-k]`
+  - PA_E081: `@export` missing parameter or return annotations
+  - PA_E089: same variable passed twice when one occurrence is `mut()`
+"""
+
+from libpa.io import fs_exists
+from libpa.map import map_int_int, map_str_int
+from libpa.path import path_dirname, path_join
+from pa_ast import (
+    ND_ANN_ASSIGN,
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BANNED,
+    ND_BINOP,
+    ND_BOOLOP,
+    ND_BREAK,
+    ND_CALL,
+    ND_COMPARE,
+    ND_CONTINUE,
+    ND_DECORATOR,
+    ND_DICT_SET,
+    ND_EXPR_STMT,
+    ND_FLOAT,
+    ND_FOR,
+    ND_FUNC_DEF,
+    ND_IF,
+    ND_IFEXP,
+    ND_IMPORT,
+    ND_IMPORT_FROM,
+    ND_INT,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_MODULE,
+    ND_NAME,
+    ND_PARAM,
+    ND_PASS,
+    ND_RETURN,
+    ND_STR,
+    ND_STRUCT_DEF,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+    ND_UNARY,
+    ND_WHILE,
+    TK_MINUS,
+)
+
+# Diagnostic IDs
+DG_E000 = 0
+DG_E001 = 1
+DG_E003 = 3
+DG_E005 = 5
+DG_E031 = 31
+DG_E050 = 50
+DG_W051 = 51
+DG_E051 = 151
+DG_W060 = 60
+DG_E060 = 160
+DG_W061 = 61
+DG_E061 = 161
+DG_W062 = 62
+DG_E062 = 162
+DG_E071 = 71
+DG_E073 = 73
+DG_E081 = 81
+DG_E089 = 89
+
+# Decorator bit flags
+DEC_STRUCT = 1
+DEC_EXPORT = 2
+DEC_PARALLEL = 4
+
+# Readability thresholds (matching pa_lang/validator.py)
+WARN_FUNC_LINES = 50
+MAX_FUNC_LINES = 90
+WARN_COMPLEXITY = 10
+MAX_COMPLEXITY = 18
+WARN_NESTING = 3
+MAX_NESTING = 5
+WARN_POS_ARGS = 3
+MAX_POS_ARGS = 5
+
+
+@struct
+class Diag:
+    code_id: int32
+    is_error: int32
+    line: int32
+    col: int32
+    val_a: int32
+    name_start: int32
+    name_len: int32
+
+
+@struct
+class FuncMeta:
+    node_id: int32
+    name_start: int32
+    name_len: int32
+    dec_flags: int32
+    param_count: int32
+    mut_mask: int
+
+
+@struct
+class NestRes:
+    depth: int
+    line: int
+
+
+@struct
+class ValCtx:
+    diags: Vec[Diag]
+    funcs: Vec[FuncMeta]
+    fn_index: Map[str_view, int]
+    dec_map: Map[int, int]
+    strict: int
+
+
+def diag_code_str(code_id) -> str_view:
+    if code_id == DG_E000:
+        return "PA_E000"
+    if code_id == DG_E001:
+        return "PA_E001"
+    if code_id == DG_E003:
+        return "PA_E003"
+    if code_id == DG_E005:
+        return "PA_E005"
+    if code_id == DG_E031:
+        return "PA_E031"
+    if code_id == DG_E050:
+        return "PA_E050"
+    if code_id == DG_W051:
+        return "PA_W051"
+    if code_id == DG_E051:
+        return "PA_E051"
+    return diag_code_str_hi(code_id)
+
+
+def diag_code_str_hi(code_id) -> str_view:
+    if code_id == DG_W060:
+        return "PA_W060"
+    if code_id == DG_E060:
+        return "PA_E060"
+    if code_id == DG_W061:
+        return "PA_W061"
+    if code_id == DG_E061:
+        return "PA_E061"
+    if code_id == DG_W062:
+        return "PA_W062"
+    if code_id == DG_E062:
+        return "PA_E062"
+    if code_id == DG_E071:
+        return "PA_E071"
+    if code_id == DG_E073:
+        return "PA_E073"
+    if code_id == DG_E081:
+        return "PA_E081"
+    return "PA_E089"
+
+
+def tok_text(src, ctx, tok_idx) -> str_view:
+    if tok_idx < 0 or tok_idx >= len(ctx.toks):
+        return ""
+    t = ctx.toks[tok_idx]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def emit_diag(vctx, code_id, is_err, line, col, val_a, n_start, n_len) -> void:
+    eff_err = 1 if (is_err == 1 or vctx.strict == 1) else 0
+    vctx.diags.append(Diag(
+        code_id=int32(code_id),
+        is_error=int32(eff_err),
+        line=int32(line),
+        col=int32(col),
+        val_a=int32(val_a),
+        name_start=int32(n_start),
+        name_len=int32(n_len),
+    ))
+
+
+def emit_node_diag(vctx, ctx, nid, code_id, is_err, val_a) -> void:
+    nd = ctx.nodes[nid]
+    t = ctx.toks[int(nd.tok_idx)]
+    emit_diag(
+        vctx=mut(vctx),
+        code_id=code_id,
+        is_err=is_err,
+        line=int(nd.line),
+        col=int(nd.col) + 1,
+        val_a=val_a,
+        n_start=int(t.start),
+        n_len=int(t.length),
+    )
+
+
+def root_name_tok(ctx, nid) -> int:
+    """Walk Attribute/Subscript chain to find root ND_NAME tok_idx (or -1)."""
+    cur = nid
+    while cur >= 0 and cur < len(ctx.nodes):
+        nd = ctx.nodes[cur]
+        tg = int(nd.tag)
+        if tg == ND_NAME:
+            return int(nd.tok_idx)
+        if tg == ND_ATTR or tg == ND_SUBSCRIPT:
+            cur = int(nd.a)
+            continue
+        return -1
+    return -1
+
+
+def is_mut_call_node(src, ctx, nid) -> bool:
+    if nid < 0 or nid >= len(ctx.nodes):
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL or int(nd.extra_len) < 1:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) != ND_NAME:
+        return False
+    return tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "mut"
+
+
+def is_list_mutator(name) -> bool:
+    return (
+        name == "append" or name == "extend" or name == "insert" or name == "pop"
+        or name == "remove" or name == "clear" or name == "sort" or name == "reverse"
+        or name == "reserve" or name == "set" or name == "delete"
+    )
+
+
+def param_index_of(src, ctx, fn_nid, name) -> int:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    for i in range(pcount):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        if tok_text(src=src, ctx=ctx, tok_idx=int(pnd.tok_idx)) == name:
+            return i
+    return -1
+
+
+# ---- AST traversal helpers (iterative stack, zero recursion overhead) ----
+
+def push_extra_nodes(ctx, ex_start, ex_len, stack) -> void:
+    for i in range(ex_len):
+        stack.append(int(ctx.extra[ex_start + i]))
+
+
+def push_ab_nodes(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    if int(nd.a) >= 0:
+        stack.append(int(nd.a))
+    if int(nd.b) >= 0:
+        stack.append(int(nd.b))
+
+
+def push_expr_children(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_BINOP or tg == ND_BOOLOP or tg == ND_COMPARE or tg == ND_SUBSCRIPT:
+        push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
+        return
+    if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        return
+    if tg == ND_IFEXP:
+        push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
+        if int(nd.extra_len) >= 1:
+            stack.append(int(ctx.extra[int(nd.extra_start)]))
+        return
+    if tg == ND_CALL:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+        return
+    if tg == ND_LIST or tg == ND_TUPLE:
+        push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+
+
+def push_stmt_children(ctx, nid, stack) -> void:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+        push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
+        return
+    if tg == ND_ANN_ASSIGN:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        if int(nd.extra_len) >= 1 and int(ctx.extra[int(nd.extra_start)]) >= 0:
+            stack.append(int(ctx.extra[int(nd.extra_start)]))
+        return
+    if tg == ND_RETURN or tg == ND_EXPR_STMT:
+        if int(nd.a) >= 0:
+            stack.append(int(nd.a))
+        return
+    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_MODULE:
+        push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
+        push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+        return
+    push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+# ---- Module collection & transitive mut() fixed point --------------------
+
+def collect_decls(src, ctx, vctx) -> void:
+    # 1. Index decorators -> owner node flags
+    for nd in ctx.nodes:
+        if int(nd.tag) == ND_DECORATOR and int(nd.b) >= 0:
+            owner = int(nd.b)
+            dec_expr = ctx.nodes[int(nd.a)]
+            dname = tok_text(src=src, ctx=ctx, tok_idx=int(dec_expr.tok_idx))
+            prev = vctx.dec_map.get(owner, 0)
+            bit = DEC_STRUCT if dname == "struct" else (DEC_EXPORT if dname == "export" else (DEC_PARALLEL if dname == "parallel" else 0))
+            vctx.dec_map.set(owner, prev | bit)
+
+    # 2. Index top-level functions from root ND_MODULE
+    if len(ctx.nodes) == 0:
+        return
+    mod_nd = ctx.nodes[len(ctx.nodes) - 1]
+    if int(mod_nd.tag) != ND_MODULE:
+        return
+    ex = int(mod_nd.extra_start)
+    for i in range(int(mod_nd.extra_len)):
+        sid = int(ctx.extra[ex + i])
+        nd = ctx.nodes[sid]
+        if int(nd.tag) == ND_FUNC_DEF:
+            t = ctx.toks[int(nd.tok_idx)]
+            nm = src[int(t.start):int(t.start) + int(t.length)]
+            fidx = len(vctx.funcs)
+            vctx.fn_index.set(nm, fidx)
+            vctx.funcs.append(FuncMeta(
+                node_id=int32(sid),
+                name_start=t.start,
+                name_len=t.length,
+                dec_flags=int32(vctx.dec_map.get(sid, 0)),
+                param_count=nd.a,
+                mut_mask=0,
+            ))
+
+
+def mark_target_mut(src, ctx, fn_nid, tgt_nid, mask) -> int:
+    nd = ctx.nodes[tgt_nid]
+    tg = int(nd.tag)
+    if tg == ND_TUPLE or tg == ND_LIST:
+        m = mask
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            m = mark_target_mut(src=src, ctx=ctx, fn_nid=fn_nid, tgt_nid=int(ctx.extra[ex + i]), mask=m)
+        return m
+    if tg == ND_ATTR or tg == ND_SUBSCRIPT:
+        rt = root_name_tok(ctx, tgt_nid)
+        if rt >= 0:
+            pi = param_index_of(src=src, ctx=ctx, fn_nid=fn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=rt))
+            if pi >= 0 and pi < 62:
+                return mask | (1 << pi)
+    return mask
+
+
+def mark_param_root(src, ctx, fn_nid, expr_nid, mask) -> int:
+    rt = root_name_tok(ctx, expr_nid)
+    if rt < 0:
+        return mask
+    pi = param_index_of(src=src, ctx=ctx, fn_nid=fn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=rt))
+    if pi >= 0 and pi < 62:
+        return mask | (1 << pi)
+    return mask
+
+
+def direct_call_mut_mask(src, ctx, fn_nid, call_nid, mask) -> int:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_ATTR and is_list_mutator(tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))):
+        return mark_param_root(src=src, ctx=ctx, fn_nid=fn_nid, expr_nid=int(cal.a), mask=mask)
+    if int(cal.tag) != ND_NAME or int(nd.extra_len) < 1:
+        return mask
+    cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
+    if cname != "zeroize" and cname != "copy":
+        return mask
+    a0 = int(ctx.extra[int(nd.extra_start)])
+    inner = int(ctx.extra[int(ctx.nodes[a0].extra_start)]) if is_mut_call_node(src=src, ctx=ctx, nid=a0) else a0
+    return mark_param_root(src=src, ctx=ctx, fn_nid=fn_nid, expr_nid=inner, mask=mask)
+
+
+def direct_mut_mask(src, ctx, fn_nid) -> int:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    total = int(fn.extra_len)
+    stack = [0] * 0
+    for i in range(pcount, total):
+        stack.append(int(ctx.extra[ex + i]))
+    mask = 0
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            mask = mark_target_mut(src=src, ctx=ctx, fn_nid=fn_nid, tgt_nid=int(nd.a), mask=mask)
+        elif tg == ND_CALL:
+            mask = direct_call_mut_mask(src=src, ctx=ctx, fn_nid=fn_nid, call_nid=nid, mask=mask)
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return mask
+
+
+def propagate_mut_call(src, ctx, vctx, fn_nid, call_nid, mask) -> int:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) != ND_NAME:
+        return mask
+    cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
+    if not vctx.fn_index.has(cname):
+        return mask
+    cidx = vctx.fn_index[cname]
+    cmask = vctx.funcs[cidx].mut_mask
+    if cmask == 0:
+        return mask
+    cfn_nid = int(vctx.funcs[cidx].node_id)
+    ex = int(nd.extra_start)
+    out = mask
+    pos_i = 0
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        p_idx = pos_i
+        val_id = aid
+        if int(and_.tag) == ND_KW_ARG:
+            p_idx = param_index_of(src=src, ctx=ctx, fn_nid=cfn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=int(and_.tok_idx)))
+            val_id = int(and_.a)
+        else:
+            pos_i = pos_i + 1
+        if p_idx >= 0 and p_idx < 62 and ((cmask >> p_idx) & 1) == 1 and is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+            inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
+            rt = root_name_tok(ctx, inner)
+            if rt >= 0:
+                caller_pi = param_index_of(src=src, ctx=ctx, fn_nid=fn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=rt))
+                if caller_pi >= 0 and caller_pi < 62:
+                    out = out | (1 << caller_pi)
+    return out
+
+
+def compute_all_mut_masks(src, ctx, vctx) -> void:
+    nf = len(vctx.funcs)
+    for fi in range(nf):
+        vctx.funcs[fi].mut_mask = direct_mut_mask(src=src, ctx=ctx, fn_nid=int(vctx.funcs[fi].node_id))
+    changed = True
+    while changed:
+        changed = False
+        for fi in range(nf):
+            fn_nid = int(vctx.funcs[fi].node_id)
+            fn = ctx.nodes[fn_nid]
+            old_m = vctx.funcs[fi].mut_mask
+            new_m = old_m
+            stack = [0] * 0
+            ex = int(fn.extra_start)
+            for i in range(int(fn.a), int(fn.extra_len)):
+                stack.append(int(ctx.extra[ex + i]))
+            while len(stack) > 0:
+                nid = stack.pop()
+                if int(ctx.nodes[nid].tag) == ND_CALL:
+                    new_m = propagate_mut_call(src=src, ctx=ctx, vctx=vctx, fn_nid=fn_nid, call_nid=nid, mask=new_m)
+                push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+            if new_m != old_m:
+                vctx.funcs[fi].mut_mask = new_m
+                changed = True
+
+
+# ---- Readability metrics on Flat AST -------------------------------------
+
+def is_stmt_tag(tg) -> bool:
+    return (
+        tg == ND_ASSIGN or tg == ND_AUG_ASSIGN or tg == ND_ANN_ASSIGN or tg == ND_RETURN
+        or tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_BREAK
+        or tg == ND_CONTINUE or tg == ND_PASS or tg == ND_EXPR_STMT
+        or tg == ND_IMPORT or tg == ND_IMPORT_FROM or tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF
+    )
+
+
+def count_boolops_in_expr(ctx, expr_nid) -> int:
+    if expr_nid < 0:
+        return 0
+    stack = [0] * 0
+    stack.append(expr_nid)
+    cnt = 0
+    while len(stack) > 0:
+        nid = stack.pop()
+        if int(ctx.nodes[nid].tag) == ND_BOOLOP:
+            cnt = cnt + 1
+        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return cnt
+
+
+def is_guard_if_node(ctx, nid, allow_loop_ctrl) -> bool:
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_IF or int(nd.b) >= 0 or int(nd.extra_len) != 1:
+        return False
+    only_tg = int(ctx.nodes[int(ctx.extra[int(nd.extra_start)])].tag)
+    if only_tg == ND_RETURN:
+        return True
+    return allow_loop_ctrl and (only_tg == ND_BREAK or only_tg == ND_CONTINUE)
+
+
+def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
+    """Return NestRes(depth=logical_lines, line=complexity) for a function AST."""
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    total = int(fn.extra_len)
+    lines = 1
+    cx = 1
+    guard_discount = 0
+    stack = [0] * 0
+    for i in range(pcount, total):
+        sid = int(ctx.extra[ex + i])
+        if is_guard_if_node(ctx=ctx, nid=sid, allow_loop_ctrl=False):
+            guard_discount = guard_discount + count_boolops_in_expr(ctx, int(ctx.nodes[sid].a))
+        stack.append(sid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if is_stmt_tag(tg):
+            lines = lines + 1
+        if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_IFEXP or tg == ND_BOOLOP:
+            cx = cx + 1
+        if tg == ND_FOR or tg == ND_WHILE:
+            lex = int(nd.extra_start)
+            for j in range(int(nd.extra_len)):
+                csid = int(ctx.extra[lex + j])
+                if is_guard_if_node(ctx=ctx, nid=csid, allow_loop_ctrl=True):
+                    guard_discount = guard_discount + count_boolops_in_expr(ctx, int(ctx.nodes[csid].a))
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return NestRes(depth=lines, line=cx - guard_discount)
+
+
+def calc_nesting_list(ctx, ex_start, ex_len, depth) -> NestRes:
+    best_d = depth
+    best_ln = 0
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE:
+            cand = calc_nesting_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth + 1)
+            if cand.depth > best_d:
+                best_d = cand.depth
+                best_ln = int(nd.line) if cand.line == 0 else cand.line
+            if tg == ND_IF and int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if int(eb.tag) == ND_IF:
+                    c2 = calc_nesting_single_if(ctx=ctx, if_nid=int(nd.b), depth=depth)
+                else:
+                    c2 = calc_nesting_list(ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth + 1)
+                if c2.depth > best_d:
+                    best_d = c2.depth
+                    best_ln = int(nd.line) if c2.line == 0 else c2.line
+            if depth + 1 > best_d:
+                best_d = depth + 1
+                best_ln = int(nd.line)
+    return NestRes(depth=best_d, line=best_ln)
+
+
+def calc_nesting_single_if(ctx, if_nid, depth) -> NestRes:
+    nd = ctx.nodes[if_nid]
+    best_d = depth + 1
+    best_ln = int(nd.line)
+    cand = calc_nesting_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth + 1)
+    if cand.depth > best_d:
+        best_d = cand.depth
+        best_ln = int(nd.line) if cand.line == 0 else cand.line
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            c2 = calc_nesting_single_if(ctx=ctx, if_nid=int(nd.b), depth=depth)
+        else:
+            c2 = calc_nesting_list(ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth + 1)
+        if c2.depth > best_d:
+            best_d = c2.depth
+            best_ln = int(nd.line) if c2.line == 0 else c2.line
+    return NestRes(depth=best_d, line=best_ln)
+
+
+# ---- Per-call, per-node, per-import, per-function checks -----------------
+
+def check_call_alias(src, ctx, vctx, call_nid) -> void:
+    nd = ctx.nodes[call_nid]
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if nargs < 2:
+        return
+    mut_toks = [0] * 0
+    all_toks = [0] * 0
+    for i in range(nargs):
+        aid = int(ctx.extra[ex + i])
+        val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        if is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+            inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
+            if int(ctx.nodes[inner].tag) == ND_NAME:
+                rt = int(ctx.nodes[inner].tok_idx)
+                mut_toks.append(rt)
+                all_toks.append(rt)
+        elif int(ctx.nodes[val_id].tag) == ND_NAME:
+            all_toks.append(int(ctx.nodes[val_id].tok_idx))
+    for mt in mut_toks:
+        mname = tok_text(src=src, ctx=ctx, tok_idx=mt)
+        hits = 0
+        for at in all_toks:
+            if tok_text(src=src, ctx=ctx, tok_idx=at) == mname:
+                hits = hits + 1
+        if hits > 1:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E089, is_err=1, val_a=0)
+            return
+
+
+def check_local_call_rules(src, ctx, vctx, call_nid, cname) -> void:
+    nd = ctx.nodes[call_nid]
+    cidx = vctx.fn_index[cname]
+    cfn_nid = int(vctx.funcs[cidx].node_id)
+    cmask = vctx.funcs[cidx].mut_mask
+    ex = int(nd.extra_start)
+    pos_args = 0
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        p_idx = pos_args
+        val_id = aid
+        if int(and_.tag) == ND_KW_ARG:
+            p_idx = param_index_of(src=src, ctx=ctx, fn_nid=cfn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=int(and_.tok_idx)))
+            val_id = int(and_.a)
+        else:
+            pos_args = pos_args + 1
+        if p_idx >= 0 and p_idx < 62 and ((cmask >> p_idx) & 1) == 1 and not is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E050, is_err=1, val_a=p_idx)
+    if pos_args > MAX_POS_ARGS:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E051, is_err=1, val_a=pos_args)
+    elif pos_args > WARN_POS_ARGS:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_W051, is_err=0, val_a=pos_args)
+
+
+def check_call_node(src, ctx, vctx, call_nid) -> void:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_ATTR:
+        if tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "extend":
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E071, is_err=1, val_a=0)
+        return
+    if int(cal.tag) != ND_NAME:
+        return
+    cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
+    if cname == "dict" or cname == "set" or cname == "tuple":
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E031, is_err=1, val_a=0)
+        return
+    if cname != "mut":
+        check_call_alias(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid)
+    if vctx.fn_index.has(cname):
+        check_local_call_rules(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid, cname=cname)
+
+
+def is_neg_literal_expr(ctx, eid) -> bool:
+    if eid < 0:
+        return False
+    nd = ctx.nodes[eid]
+    if int(nd.tag) != ND_UNARY:
+        return False
+    if int(ctx.toks[int(nd.tok_idx)].kind) != TK_MINUS:
+        return False
+    op_tg = int(ctx.nodes[int(nd.a)].tag)
+    return op_tg == ND_INT or op_tg == ND_FLOAT
+
+
+def check_subscript_neg_idx(ctx, vctx, sub_nid) -> void:
+    idx_id = int(ctx.nodes[sub_nid].b)
+    if idx_id < 0:
+        return
+    if is_neg_literal_expr(ctx, idx_id):
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sub_nid, code_id=DG_E073, is_err=1, val_a=0)
+        return
+    ind = ctx.nodes[idx_id]
+    if int(ind.tag) == ND_TUPLE:
+        ex = int(ind.extra_start)
+        for i in range(int(ind.extra_len)):
+            if is_neg_literal_expr(ctx, int(ctx.extra[ex + i])):
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sub_nid, code_id=DG_E073, is_err=1, val_a=0)
+
+
+def check_ann_expr(src, ctx, vctx, ann_nid) -> void:
+    if ann_nid < 0:
+        return
+    stack = [0] * 0
+    stack.append(ann_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_NAME:
+            nm = tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx))
+            if nm == "Any" or nm == "Union" or nm == "Optional":
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E005, is_err=1, val_a=0)
+        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def is_allowed_import_root(root, file_dir) -> bool:
+    if root == "pa" or root == "pa_lang" or root == "libpa" or len(root) == 0:
+        return True
+    pa_file = root + ".pa"
+    p_pa = path_join(file_dir, pa_file)
+    if fs_exists(p_pa):
+        return True
+    paw_file = root + ".paw"
+    p_paw = path_join(file_dir, paw_file)
+    if fs_exists(p_paw):
+        return True
+    pkg_dir = path_join(file_dir, root)
+    p_pkg = path_join(pkg_dir, "__init__.pa")
+    return fs_exists(p_pkg)
+
+
+def check_import_node(src, ctx, vctx, nid, file_dir) -> void:
+    nd = ctx.nodes[nid]
+    if int(nd.tag) == ND_IMPORT_FROM:
+        mod_ti = int(nd.a)
+        if mod_ti < 0:
+            return
+        root = tok_text(src=src, ctx=ctx, tok_idx=mod_ti)
+        if not is_allowed_import_root(root=root, file_dir=file_dir):
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E001, is_err=1, val_a=0)
+        return
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        root = tok_text(src=src, ctx=ctx, tok_idx=int(ctx.extra[ex + i]))
+        if not is_allowed_import_root(root=root, file_dir=file_dir):
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E001, is_err=1, val_a=0)
+
+
+def check_func_sig(src, ctx, vctx, fn_nid, is_exp) -> void:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    missing_exp_ann = is_exp and int(fn.b) < 0
+    for i in range(pcount):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        pann = int(pnd.a)
+        if is_exp:
+            if pann < 0:
+                missing_exp_ann = True
+            else:
+                check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=pann)
+        elif pann >= 0:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=int(ctx.extra[ex + i]), code_id=DG_E005, is_err=1, val_a=0)
+    if missing_exp_ann:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E081, is_err=1, val_a=0)
+    check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(fn.b))
+
+
+def check_func_body_nodes(src, ctx, vctx, fn_nid) -> void:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    stack = [0] * 0
+    for i in range(pcount, int(fn.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        tg = int(ctx.nodes[nid].tag)
+        if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF or tg == ND_BANNED:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E003, is_err=1, val_a=0)
+            continue
+        if tg == ND_ANN_ASSIGN:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E005, is_err=1, val_a=0)
+        elif tg == ND_DICT_SET:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E031, is_err=1, val_a=0)
+        elif tg == ND_CALL:
+            check_call_node(src=src, ctx=ctx, vctx=mut(vctx), call_nid=nid)
+        elif tg == ND_SUBSCRIPT:
+            check_subscript_neg_idx(ctx=ctx, vctx=mut(vctx), sub_nid=nid)
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def check_one_func(src, ctx, vctx, fm) -> void:
+    fn_nid = int(fm.node_id)
+    fn = ctx.nodes[fn_nid]
+    check_func_sig(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid, is_exp=(int(fm.dec_flags) & DEC_EXPORT) != 0)
+    lc = calc_func_lines_and_cx(ctx=ctx, fn_nid=fn_nid)
+    if lc.depth > MAX_FUNC_LINES:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E060, is_err=1, val_a=lc.depth)
+    elif lc.depth > WARN_FUNC_LINES:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W060, is_err=0, val_a=lc.depth)
+    if lc.line > MAX_COMPLEXITY:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E061, is_err=1, val_a=lc.line)
+    elif lc.line > WARN_COMPLEXITY:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W061, is_err=0, val_a=lc.line)
+
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    nr = calc_nesting_list(ctx=ctx, ex_start=ex + pcount, ex_len=int(fn.extra_len) - pcount, depth=0)
+    if nr.depth > MAX_NESTING:
+        emit_diag(vctx=mut(vctx), code_id=DG_E062, is_err=1, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
+    elif nr.depth > WARN_NESTING:
+        emit_diag(vctx=mut(vctx), code_id=DG_W062, is_err=0, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
+    check_func_body_nodes(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid)
+
+
+def check_struct_node(src, ctx, vctx, sid) -> void:
+    if (vctx.dec_map.get(sid, 0) & DEC_STRUCT) == 0:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sid, code_id=DG_E003, is_err=1, val_a=0)
+        return
+    st = ctx.nodes[sid]
+    ex = int(st.extra_start)
+    for i in range(int(st.extra_len)):
+        cid = int(ctx.extra[ex + i])
+        cnd = ctx.nodes[cid]
+        tg = int(cnd.tag)
+        if tg == ND_ANN_ASSIGN:
+            check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(cnd.b))
+        elif tg == ND_EXPR_STMT and int(ctx.nodes[int(cnd.a)].tag) == ND_STR:
+            pass
+        else:
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=cid, code_id=DG_E003, is_err=1, val_a=0)
+
+
+def validate_ast(src, path, ctx, strict) -> ValCtx:
+    """Validate a parsed Flat AST and return an owned RAII ValCtx with all diagnostics."""
+    vctx = ValCtx(diags=[], funcs=[], fn_index=map_str_int(), dec_map=map_int_int(), strict=1 if strict else 0)
+    for err in ctx.errors:
+        emit_diag(vctx=mut(vctx), code_id=DG_E000, is_err=1, line=int(err.line), col=int(err.col) + 1, val_a=int(err.err_kind), n_start=0, n_len=0)
+    if len(ctx.errors) > 0:
+        return vctx
+
+    collect_decls(src=src, ctx=ctx, vctx=mut(vctx))
+    compute_all_mut_masks(src=src, ctx=ctx, vctx=mut(vctx))
+
+    file_dir = path_dirname(path)
+    if len(ctx.nodes) > 0:
+        mod_nd = ctx.nodes[len(ctx.nodes) - 1]
+        if int(mod_nd.tag) == ND_MODULE:
+            ex = int(mod_nd.extra_start)
+            for i in range(int(mod_nd.extra_len)):
+                sid = int(ctx.extra[ex + i])
+                tg = int(ctx.nodes[sid].tag)
+                if tg == ND_IMPORT or tg == ND_IMPORT_FROM:
+                    check_import_node(src=src, ctx=ctx, vctx=mut(vctx), nid=sid, file_dir=file_dir)
+                elif tg == ND_STRUCT_DEF:
+                    check_struct_node(src=src, ctx=ctx, vctx=mut(vctx), sid=sid)
+                elif tg == ND_BANNED:
+                    emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sid, code_id=DG_E003, is_err=1, val_a=0)
+                elif tg == ND_DICT_SET:
+                    emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sid, code_id=DG_E031, is_err=1, val_a=0)
+
+    for fi in range(len(vctx.funcs)):
+        fm = vctx.funcs[fi]
+        check_one_func(src=src, ctx=ctx, vctx=mut(vctx), fm=fm)
+    return vctx

@@ -1,0 +1,204 @@
+"""Stage 1 Bootstrap standalone zero-Python native `pac_check` static analyzer CLI.
+
+Build:
+    pac build bootstrap/pac_check.pa --mode prod -o bootstrap/pac_check
+
+Usage:
+    ./bootstrap/pac_check [--strict] [--compact] [--max-tickets N] <file1.pa> [file2.pa ...]
+    ./bootstrap/pac_check --bench <iters> <file1.pa> [file2.pa ...]
+"""
+
+from libpa.cli import cli_arg, cli_argc
+from libpa.io import fs_read_text, write_stderr
+from libpa.json import (
+    jw_begin_arr,
+    jw_begin_obj,
+    jw_end_arr,
+    jw_end_obj,
+    jw_float_field,
+    jw_int_field,
+    jw_new,
+    jw_str_field,
+    jw_view,
+)
+from libpa.string import str_parse_i64
+from libpa.time import now_ns
+from pa_parse import parse_source
+from pa_validate import (
+    DG_E000,
+    DG_E001,
+    DG_E003,
+    DG_E005,
+    DG_E031,
+    DG_E050,
+    DG_E051,
+    DG_E060,
+    DG_E061,
+    DG_E062,
+    DG_E071,
+    DG_E073,
+    DG_E081,
+    DG_E089,
+    DG_W051,
+    DG_W060,
+    DG_W061,
+    DG_W062,
+    diag_code_str,
+    validate_ast,
+)
+
+
+def diag_summary(code_id) -> str_view:
+    if code_id == DG_E000:
+        return "syntax error"
+    if code_id == DG_E001:
+        return "forbidden import in .pa module"
+    if code_id == DG_E003:
+        return "construct outside clean Pa subset"
+    if code_id == DG_E005:
+        return "redundant or forbidden type annotation"
+    if code_id == DG_E031:
+        return "dict/set/tuple is not allowed in Pa"
+    if code_id == DG_E050:
+        return "mutated parameter passed without mut()"
+    if code_id == DG_W051 or code_id == DG_E051:
+        return "too many positional arguments (use keywords)"
+    return diag_summary_hi(code_id)
+
+
+def diag_summary_hi(code_id) -> str_view:
+    if code_id == DG_W060 or code_id == DG_E060:
+        return "function exceeds logical line limit"
+    if code_id == DG_W061 or code_id == DG_E061:
+        return "function exceeds cyclomatic complexity limit"
+    if code_id == DG_W062 or code_id == DG_E062:
+        return "function exceeds nesting depth limit"
+    if code_id == DG_E071:
+        return "implicit heap reallocation (.extend)"
+    if code_id == DG_E073:
+        return "negative literal index is out of range in Pa"
+    if code_id == DG_E081:
+        return "@export function requires full annotations"
+    return "aliased variable passed with mut() (PA_E089)"
+
+
+def emit_ticket(jw, path, src, d, show_file) -> void:
+    cid = int(d.code_id)
+    sev = "error" if int(d.is_error) == 1 else "warning"
+    jw_begin_obj(mut(jw))
+    jw_str_field(mut(jw), "code", diag_code_str(cid))
+    jw_str_field(mut(jw), "severity", sev)
+    if show_file:
+        jw_str_field(mut(jw), "file", path)
+    jw_int_field(mut(jw), "line", int(d.line))
+    jw_int_field(mut(jw), "col", int(d.col))
+    if int(d.name_len) > 0:
+        ns = int(d.name_start)
+        nl = int(d.name_len)
+        jw_str_field(mut(jw), "symbol", src[ns:ns + nl])
+    if int(d.val_a) > 0:
+        jw_int_field(mut(jw), "metric", int(d.val_a))
+    jw_str_field(mut(jw), "summary", diag_summary(cid))
+    jw_end_obj(mut(jw))
+
+
+def run_bench(iters, file_idxs) -> int:
+    total_bytes = 0
+    total_diags = 0
+    total_errs = 0
+    t0 = now_ns()
+    for _ in range(iters):
+        for fi in file_idxs:
+            path = cli_arg(fi)
+            src = fs_read_text(path)
+            pctx = parse_source(src)
+            vctx = validate_ast(src=src, path=path, ctx=pctx, strict=False)
+            total_bytes = total_bytes + len(src)
+            total_diags = total_diags + len(vctx.diags)
+            for d in vctx.diags:
+                if int(d.is_error) == 1:
+                    total_errs = total_errs + 1
+    dt_ns = now_ns() - t0
+    elapsed_ms = float(dt_ns) / 1000000.0
+    mb_s = (float(total_bytes) / 1048576.0) / (float(dt_ns) / 1000000000.0) if dt_ns > 0 else 0.0
+
+    jw = jw_new(512)
+    jw_begin_obj(mut(jw))
+    jw_int_field(mut(jw), "files", len(file_idxs))
+    jw_int_field(mut(jw), "iterations", iters)
+    jw_int_field(mut(jw), "total_bytes", total_bytes)
+    jw_int_field(mut(jw), "total_diags", total_diags)
+    jw_int_field(mut(jw), "total_errors", total_errs)
+    jw_float_field(mut(jw), "elapsed_ms", elapsed_ms)
+    jw_float_field(mut(jw), "mb_per_sec", mb_s)
+    jw_end_obj(mut(jw))
+    print(jw_view(jw))
+    return 0
+
+
+def parse_cli_files(argc, file_idxs) -> int:
+    """Populate file_idxs and return packed option flags (bit0=strict, bit1=compact, bit2=bench)."""
+    opts = 0
+    i = 1
+    while i < argc:
+        a = cli_arg(i)
+        if a == "--strict":
+            opts = opts | 1
+        elif a == "--compact":
+            opts = opts | 2
+        elif a == "--bench":
+            opts = opts | 4
+            i = i + 1
+        elif a == "--max-tickets":
+            i = i + 1
+        else:
+            file_idxs.append(i)
+        i = i + 1
+    return opts
+
+
+def get_flag_int(argc, flag, default_val) -> int:
+    i = 1
+    while i + 1 < argc:
+        if cli_arg(i) == flag:
+            return str_parse_i64(cli_arg(i + 1))
+        i = i + 1
+    return default_val
+
+
+def main() -> int:
+    argc = cli_argc()
+    if argc < 2:
+        write_stderr("usage: pac_check [--strict] [--compact] [--max-tickets N] [--bench N] <file.pa ...>\n")
+        return 2
+    file_idxs = [0] * 0
+    opts = parse_cli_files(argc=argc, file_idxs=mut(file_idxs))
+    if len(file_idxs) == 0:
+        write_stderr("pac_check: no input files\n")
+        return 2
+    if (opts & 4) != 0:
+        iters = get_flag_int(argc=argc, flag="--bench", default_val=1)
+        return run_bench(iters=iters, file_idxs=file_idxs)
+
+    strict = (opts & 1) != 0
+    max_tickets = get_flag_int(argc=argc, flag="--max-tickets", default_val=0)
+    show_file = len(file_idxs) > 1
+
+    jw = jw_new(4096)
+    jw_begin_arr(mut(jw))
+    emitted = 0
+    has_err = False
+    for fi in file_idxs:
+        path = cli_arg(fi)
+        src = fs_read_text(path)
+        pctx = parse_source(src)
+        vctx = validate_ast(src=src, path=path, ctx=pctx, strict=strict)
+        for d in vctx.diags:
+            if int(d.is_error) == 1:
+                has_err = True
+            if max_tickets <= 0 or emitted < max_tickets:
+                emit_ticket(jw=mut(jw), path=path, src=src, d=d, show_file=show_file)
+                emitted = emitted + 1
+    jw_end_arr(mut(jw))
+    print(jw_view(jw))
+    return 1 if has_err else 0
