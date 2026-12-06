@@ -64,6 +64,6 @@ Unlock once you have all 4 answers:
 
 ## Rules & Prize
 
-- **Prize:** First person to post the real `WINNER:PA2026-...` claim code + a short writeup wins a **$20 coffee** (local coffee gift card / GitHub Sponsors / USDC).
-- **How to submit & claim:** Post your code + writeup in the [official submissions & writeups thread (Issue #1)](https://github.com/palang-dev/pa/issues/1) (or the launch thread — earliest valid timestamp wins), and include your GitHub handle / wallet or email **`hi@palang.dev`** after posting to claim.
+- **Prize:** First person to post the real `WINNER:PA2026-...` claim code + a short writeup wins a **$20 coffee** (local coffee gift card or GitHub Sponsors).
+- **How to submit & claim:** Post your code + writeup in the [official submissions & writeups thread (Issue #1)](https://github.com/palang-dev/pa/issues/1) (or the launch thread — earliest valid timestamp wins), and include your GitHub handle or email **`hi@palang.dev`** after posting to claim.
 - Only the authentic MAC-verified claim code is valid; decoy codes generated from wrong paths will not pass verification.
