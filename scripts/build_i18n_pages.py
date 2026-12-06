@@ -2,8 +2,9 @@
 """Generate localized static showcase pages (site/zh/*.html, site/ja/*.html) from EN single-source HTML.
 
 Zero external runtime dependencies. Protects all <pre>...</pre> code blocks and data-copy="..."
-attributes from modification so CLI commands, benchmark repro commands, and code snippets remain
-byte-for-byte identical across EN / ZH / JA.
+attributes from general replacements so CLI commands, benchmark repro commands, and code snippets
+remain byte-for-byte identical across EN / ZH / JA. Opt-in <pre data-i18n-localizable> blocks (such
+as the Hero pseudocode visual) may receive scoped replacements via catalog["localized_pre"].
 
 Usage:
     python3 scripts/build_i18n_pages.py          # build site/zh/*.html and site/ja/*.html
@@ -40,6 +41,11 @@ LOCALES = {
             "      line-height: 1.3;\n"
             "    }"
         ),
+        "index_extra_css": (
+            "\n    .hero-code-stage pre {\n"
+            '      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;\n'
+            "    }"
+        ),
     },
     "ja": {
         "html_lang": "ja",
@@ -68,6 +74,11 @@ LOCALES = {
             "    :lang(ja) p {\n"
             "      word-break: auto-phrase;\n"
             "      overflow-wrap: anywhere;\n"
+            "    }"
+        ),
+        "index_extra_css": (
+            "\n    .hero-code-stage pre {\n"
+            '      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", monospace;\n'
             "    }"
         ),
     },
@@ -193,6 +204,8 @@ def _rewrite_meta(html: str, locale: str, page: str) -> str:
         )
     if cfg.get("extra_css"):
         html = html.replace("\n  </style>", f"{cfg['extra_css']}\n  </style>", 1)
+    if page == "index.html" and cfg.get("index_extra_css"):
+        html = html.replace("\n  </style>", f"{cfg['index_extra_css']}\n  </style>", 1)
     return html
 
 
@@ -240,6 +253,37 @@ def _apply_replacements(
     return html
 
 
+def _apply_localized_pre(
+    saved: list[tuple[str, str]],
+    replacements: list[list[str]],
+    *,
+    locale: str,
+    page: str,
+) -> list[tuple[str, str]]:
+    """Apply explicit localized_pre replacements only to <pre data-i18n-localizable> blocks."""
+    if not replacements:
+        return saved
+    matched: set[int] = set()
+    updated: list[tuple[str, str]] = []
+    for token, original in saved:
+        if original.startswith("<pre") and "data-i18n-localizable" in original:
+            block = original
+            for idx, (src, dst) in enumerate(replacements):
+                if src in block:
+                    block = block.replace(src, dst)
+                    matched.add(idx)
+            updated.append((token, block))
+        else:
+            updated.append((token, original))
+    missing = [replacements[i][0][:100] for i in range(len(replacements)) if i not in matched]
+    if missing:
+        joined = "\n  - ".join(missing)
+        raise RuntimeError(
+            f"{locale}/{page}: {len(missing)} localized_pre key(s) did not match:\n  - {joined}"
+        )
+    return updated
+
+
 def render_localized_page(locale: str, page: str, catalog: dict) -> str:
     src_html = (SITE / page).read_text(encoding="utf-8")
     html = _rewrite_meta(src_html, locale, page)
@@ -254,6 +298,8 @@ def render_localized_page(locale: str, page: str, catalog: dict) -> str:
     html = _apply_replacements(
         html, catalog["common"], locale=locale, page=page, require_all=False
     )
+    pre_rules = catalog.get("localized_pre", {}).get(page, [])
+    saved = _apply_localized_pre(saved, pre_rules, locale=locale, page=page)
     html = _restore_blocks(html, saved)
     return html
 

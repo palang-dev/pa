@@ -222,10 +222,32 @@ def test_i18n_pages_are_up_to_date_and_preserve_code_and_taglines():
             assert f"<loc>{expected_url}</loc>" in sitemap, (locale, page)
             assert 'hreflang="en"' in loc_txt and 'hreflang="zh-Hans"' in loc_txt and 'hreflang="ja"' in loc_txt
             assert "Pa Programming Language" in loc_txt and "palang" in loc_txt
-            # Every <pre> block and data-copy payload must remain byte-for-byte identical
-            assert re.findall(r"<pre\b[^>]*>.*?</pre>", loc_txt, re.S) == re.findall(r"<pre\b[^>]*>.*?</pre>", en_txt, re.S), (locale, page)
+            # Every non-localizable <pre> block and data-copy payload must remain byte-for-byte identical
+            loc_pres = re.findall(r"<pre\b[^>]*>.*?</pre>", loc_txt, re.S)
+            en_pres = re.findall(r"<pre\b[^>]*>.*?</pre>", en_txt, re.S)
+            assert len(loc_pres) == len(en_pres), (locale, page)
+            assert [p for p in loc_pres if "data-i18n-localizable" not in p] == [
+                p for p in en_pres if "data-i18n-localizable" not in p
+            ], (locale, page)
             assert re.findall(r'data-copy="[^"]*"', loc_txt) == re.findall(r'data-copy="[^"]*"', en_txt), (locale, page)
         assert taglines[locale] in (SITE / locale / "index.html").read_text(encoding="utf-8")
+
+    # Hero pseudocode localization: retain Python/Pa keywords + valid Unicode identifiers
+    for locale, expected_conds, expected_fallback in (
+        ("zh", ["AI原生", "极致性能", "人类可读", "默认安全", "乐于尝鲜"], '"视情况而定..."'),
+        ("ja", ["AIネイティブ", "高速実行", "人間が監査可能", "デフォルト安全", "冒険心あり"], '"ケースバイケース..."'),
+    ):
+        loc_index = (SITE / locale / "index.html").read_text(encoding="utf-8")
+        hero_pre = re.search(r"<pre\b[^>]*data-i18n-localizable[^>]*>.*?</pre>", loc_index, re.S)
+        assert hero_pre is not None, locale
+        block = hero_pre.group(0)
+        assert '<span class="tok-kw">if</span>' in block and '<span class="tok-kw">and</span>' in block
+        assert '<span class="tok-kw">return</span> <span class="hero-pa-str">"Pa"</span>' in block
+        assert expected_fallback in block
+        conds = re.findall(r'<span class="hero-cond">([^<]+)</span>', block)
+        assert conds == expected_conds, (locale, conds)
+        assert all(c.isidentifier() for c in conds), (locale, conds)
+        assert "ai_friendly" not in block and "it depends..." not in block
 
     # Chinese & Japanese typography and anti-translationese invariants
     zh_index = (SITE / "zh" / "index.html").read_text(encoding="utf-8")
