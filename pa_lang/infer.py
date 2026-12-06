@@ -145,6 +145,40 @@ def widen(old: Type, new: Type) -> Type:
     return old
 
 
+def _is_flat_seq(t: Type) -> bool:
+    if not isinstance(t, (FixedList, Vec, StackVec, Span)) or isinstance(t, (StrOwned, BytesOwned)):
+        return False
+    el = resolve(t.elem)
+    return not isinstance(el, (FixedList, Vec, StackVec, Span))
+
+
+def widen_callsite(old: Type, new: Type) -> Type:
+    """Widen a non-export parameter across multiple call sites.
+
+    When callers pass heterogeneous contiguous sequences with the same flat element type
+    (e.g. FixedList of different lengths, Vec, StackVec, and/or Span), unify to a zero-copy
+    Span(elem) so local_call can lower every call site safely into {ptr, len}.
+    """
+    if old == UNKNOWN:
+        return new
+    if new == UNKNOWN or old == new or isinstance(old, DynList):
+        return old
+    if _is_flat_seq(old) and _is_flat_seq(new):
+        oe, ne = resolve(old.elem), resolve(new.elem)
+        if type(old) is type(new) and isinstance(old, (Span, Vec)):
+            if oe == UNKNOWN:
+                return new
+            if ne == UNKNOWN:
+                return old
+        if oe == ne and oe != UNKNOWN:
+            return Span(oe)
+        if oe == UNKNOWN and ne != UNKNOWN:
+            return Span(ne)
+        if ne == UNKNOWN and oe != UNKNOWN:
+            return Span(oe)
+    return widen(old, new)
+
+
 def paw_arg_compatible(pt: Type, at: Type) -> bool:
     if at == UNKNOWN:
         return True
@@ -727,9 +761,9 @@ class FuncInferer:
         names = list(self.mod.funcs[n].node.args.args)
         sites = self.mod.callsites.setdefault(n, {})
         for a, t in zip(names, arg_ts):
-            sites[a.arg] = widen(sites.get(a.arg, UNKNOWN), resolve(t))
+            sites[a.arg] = widen_callsite(sites.get(a.arg, UNKNOWN), resolve(t))
         for k, t in kw_ts.items():
-            sites[k] = widen(sites.get(k, UNKNOWN), resolve(t))
+            sites[k] = widen_callsite(sites.get(k, UNKNOWN), resolve(t))
         return self.mod.funcs[n].ret
 
     def builtin_call(self, n: str, e: ast.Call, arg_ts: list) -> Type:

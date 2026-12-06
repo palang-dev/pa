@@ -1040,8 +1040,8 @@
         "\n              解除\n            "
       ],
       [
-        "4 selected",
-        "4件選択"
+        "9 selected",
+        "9件選択"
       ],
       [
         "<span>Copy Command</span>",
@@ -1052,8 +1052,8 @@
         "<span>対応 Wheel：<span class=\"text-ink-secondary\">Linux (manylinux_2_28) · macOS · Windows</span></span>"
       ],
       [
-        "<span>All 4 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
-        "<span>全4パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
+        "<span>All 9 packages include prebuilt <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheels, <code class=\"text-ink-secondary\">.pyi</code> stubs, pure <code class=\"text-ink-secondary\">.pa</code> sources, and <code class=\"text-ink-secondary\">loop-template/</code>.</span>",
+        "<span>全9パッケージにビルド済み <code class=\"text-ink-secondary\">cp310</code> + <code class=\"text-ink-secondary\">cp311-abi3</code> wheel、<code class=\"text-ink-secondary\">.pyi</code> 型スタブ、純 <code class=\"text-ink-secondary\">.pa</code> ソース、<code class=\"text-ink-secondary\">loop-template/</code> を同梱。</span>"
       ],
       [
         "<span>Scaffold a package with libpa-pkg skill</span>",
@@ -1214,6 +1214,74 @@
       [
         "'Okapi BM25 lexical scoring over flat CSR token corpora with pre-allocated top-K buffers and native FNV-1a tokenization.'",
         "'事前確保 Top-K バッファとネイティブ FNV-1a トークン化を備えたフラット CSR 語彙コーパス向け Okapi BM25 スコアリング。'"
+      ],
+      [
+        "category: 'Time Series'",
+        "category: '時系列解析'"
+      ],
+      [
+        "origin: 'Clean-room Pa · 1D DTW with Sakoe–Chiba band, LB_Keogh & early abandoning'",
+        "origin: '純 Pa クリーンルーム実装 · Sakoe–Chiba バンド / LB_Keogh / 早期打ち切り 1D DTW'"
+      ],
+      [
+        "'Fast 1D Dynamic Time Warping with Sakoe–Chiba band constraints, LB_Keogh lower-bound pruning, and zero-copy CSR batch search.'",
+        "'Sakoe–Chiba バンド制約・LB_Keogh 下界枝刈り・ゼロコピー CSR バッチ検索を備えた高速 1次元動的時間伸縮（DTW）。'"
+      ],
+      [
+        "category: 'Pattern Matching'",
+        "category: '複数パターン検索'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Flat-array byte-level Aho–Corasick DFA (1975)'",
+        "origin: '純 Pa クリーンルーム実装 · フラット配列バイト単位 Aho–Corasick DFA（1975）'"
+      ],
+      [
+        "'Branchless flat-array Aho–Corasick multi-pattern DFA matcher for linear-time counting, first-hit, all-matches, and CSR batch document scanning.'",
+        "'分岐なしフラット配列 Aho–Corasick 複数パターン DFA。線形時間カウント・初回一致・全一致・CSR バッチ文書走査に対応。'"
+      ],
+      [
+        "category: 'Signal & DSP'",
+        "category: '信号処理・DSP'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Iterative Radix-2 Cooley–Tukey FFT / IFFT & Hann STFT'",
+        "origin: '純 Pa クリーンルーム実装 · 反復基数2 Cooley–Tukey FFT / IFFT & Hann STFT'"
+      ],
+      [
+        "'In-place iterative Radix-2 FFT/IFFT with bit-reversal swaps, Hann windowing, peak frequency bin detection, and zero-copy multi-frame batch spectrum.'",
+        "'ビット反転スワップによるインプレース反復基数2 FFT/IFFT、Hann 窓、ピーク周波数ビン検出、ゼロコピー多フレームバッチ解析。'"
+      ],
+      [
+        "category: 'Streaming Sketches'",
+        "category: 'ストリーム確率構造'"
+      ],
+      [
+        "origin: 'Clean-room Pa · Bloom Filter, HyperLogLog & Count-Min Sketch'",
+        "origin: '純 Pa クリーンルーム実装 · Bloom Filter / HyperLogLog / Count-Min Sketch'"
+      ],
+      [
+        "'Probabilistic streaming sketch suite over flat zero-copy buffers: double-hashed Bloom Filter, HyperLogLog cardinality, and Count-Min frequency estimation.'",
+        "'フラット・ゼロコピーバッファ上の確率的スケッチ群：ダブルハッシュ Bloom Filter、HyperLogLog カーディナリティ推定、Count-Min 頻度推定。'"
+      ],
+      [
+        "origin: 'Clean-room Pa · WGS84 Base32 Geohash encode, decode & 8-neighbors'",
+        "origin: '純 Pa クリーンルーム実装 · WGS84 Base32 Geohash エンコード・デコード・8近傍'"
+      ],
+      [
+        "'WGS84 Base32 Geohash encoding/decoding with bounding-box half-extents, antimeridian-safe 8-neighbor lookup, and zero-copy batch arrays.'",
+        "'バウンディングボックス誤差幅・日付変更線対応 8近傍検索・ゼロコピーバッチ配列を備えた WGS84 Base32 Geohash。'"
+      ],
+      [
+        "label: 'Batch STFT'",
+        "label: 'バッチ STFT'"
+      ],
+      [
+        "label: 'Pure Pa Binary'",
+        "label: '純 Pa バイナリ'"
+      ],
+      [
+        "label: 'Batch Encode'",
+        "label: 'バッチ符号化'"
       ],
       [
         "label: 'Single-call'",
