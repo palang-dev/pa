@@ -11,7 +11,7 @@ def _run_pa(tmp_path: Path, src: str) -> str:
     p = tmp_path / "prog.pa"
     p.write_text(src, encoding="utf-8")
     out = compile_pa(str(p), out=str(tmp_path / "prog"), mode="dev")
-    res = subprocess.run([str(out)], capture_output=True, text=True, check=True)
+    res = subprocess.run([str(out)], capture_output=True, text=True, encoding="utf-8", check=True)
     return res.stdout.strip()
 
 

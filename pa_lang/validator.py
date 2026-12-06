@@ -40,13 +40,14 @@ def walk_code(node) -> Iterator[ast.AST]:
                     stack.append(c)
 
 
-def _is_guard_return(stmt: ast.AST) -> bool:
-    """True for flat early-return guard clauses (`if <cond>: return <expr>`)."""
+def _is_guard_stmt(stmt: ast.AST, allow_loop_ctrl: bool = False) -> bool:
+    """True for flat guard clauses (`if <cond>: return ...`, or in loops `continue`/`break`)."""
+    ok_types = (ast.Return, ast.Continue, ast.Break) if allow_loop_ctrl else (ast.Return,)
     return (
         isinstance(stmt, ast.If)
         and not stmt.orelse
         and len(stmt.body) == 1
-        and isinstance(stmt.body[0], ast.Return)
+        and isinstance(stmt.body[0], ok_types)
     )
 
 
@@ -54,10 +55,17 @@ def complexity(fn: ast.FunctionDef) -> int:
     c = 1
     guard_boolops: set[int] = set()
     for stmt in fn.body:
-        if _is_guard_return(stmt):
+        if _is_guard_stmt(stmt, allow_loop_ctrl=False):
             for sub in ast.walk(stmt.test):
                 if isinstance(sub, ast.BoolOp):
                     guard_boolops.add(id(sub))
+    for n in walk_code(fn):
+        if isinstance(n, (ast.For, ast.While)):
+            for stmt in n.body:
+                if _is_guard_stmt(stmt, allow_loop_ctrl=True):
+                    for sub in ast.walk(stmt.test):
+                        if isinstance(sub, ast.BoolOp):
+                            guard_boolops.add(id(sub))
     for n in walk_code(fn):
         if isinstance(n, (ast.If, ast.For, ast.While, ast.IfExp, ast.comprehension)):
             c += 1
@@ -67,16 +75,8 @@ def complexity(fn: ast.FunctionDef) -> int:
 
 
 def func_logical_lines(fn: ast.FunctionDef, source_lines: list[str]) -> int:
-    """Count non-blank, non-comment lines inside a function definition."""
-    if not source_lines:
-        return fn.end_lineno - fn.lineno + 1
-    lo = max(1, fn.lineno)
-    hi = min(len(source_lines), fn.end_lineno)
-    return sum(
-        1
-        for ln in source_lines[lo - 1 : hi]
-        if ln.strip() and not ln.lstrip().startswith("#")
-    )
+    """Count logical statements inside a function (1 for def + each AST stmt; wrapped calls count as 1)."""
+    return 1 + sum(1 for n in walk_code(fn) if isinstance(n, ast.stmt) and n is not fn)
 
 
 def max_nesting(stmts, depth: int = 0) -> tuple:
@@ -775,10 +775,9 @@ class Validator:
                     if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in direct:
                         params = [a.arg for a in self.funcs[c.func.id].args.args]
                         for p, arg in list(zip(params, c.args)) + [(k.arg, k.value) for k in c.keywords]:
-                            if p in direct[c.func.id] and self.is_mut_call(arg) and arg.args \
-                                    and isinstance(arg.args[0], ast.Name):
-                                base = arg.args[0].id
-                                if base in {a.arg for a in f.args.args} and base not in direct[n]:
+                            if p in direct[c.func.id] and self.is_mut_call(arg) and arg.args:
+                                base = self.root_name(arg.args[0])
+                                if base and base in {a.arg for a in f.args.args} and base not in direct[n]:
                                     direct[n].add(base)
                                     changed = True
         return direct

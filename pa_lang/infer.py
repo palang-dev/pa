@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import difflib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from .diagnostics import DiagnosticSink, struct_surgery
@@ -10,13 +12,63 @@ from .paw import PawModule, find_paw, load_paw
 from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import (
     BOOL, BYTES_OWNED, BYTES_VIEW, COPY_WARN_LIMIT, F32, F64, I32, I64, STACK_LIMIT, STR_OWNED, STR_VIEW, UNKNOWN, VOID,
-    BUILTINS_OK, INTRINSICS, MATH_UNARY, MATH_BINARY, MATH_TERNARY, MATH_PRED,
+    BUILTINS_OK, FORBIDDEN_CALLS, INTRINSICS, MATH_UNARY, MATH_BINARY, MATH_TERNARY, MATH_PRED,
     BytesOwned, DynList, FixedList, HandleT, MapT, Ptr, Span, StackVec, StructT, Type, Vec,
-    is_aggregate, is_bytes, is_csr, is_numeric, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
+    is_aggregate, is_bytes, is_csr, is_numeric, has_view_field, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
     U8, U32, U64, display, simple_display, Scalar,
 )
 
 ROOT = "<root>"
+
+_STDLIB_SYMBOL_CACHE: Optional[dict[str, str]] = None
+_STDLIB_ALIASES = {
+    "clock_ns": ("libpa.time", "now_ns"),
+    "mono_ns": ("libpa.time", "now_ns"),
+    "monotonic_ns": ("libpa.time", "now_ns"),
+    "time_ns": ("libpa.time", "unix_ns"),
+    "time_ms": ("libpa.time", "unix_ms"),
+    "sleep": ("libpa.time", "sleep_ms"),
+    "sha256": ("libpa.hash", "sha256_hex"),
+    "blake3": ("libpa.hash", "blake3_hex"),
+}
+
+
+def _stdlib_symbol_index() -> dict[str, str]:
+    """Lazily index public `def` names across bundled `libpa/*.pa` for undefined-call hints."""
+    global _STDLIB_SYMBOL_CACHE
+    if _STDLIB_SYMBOL_CACHE is not None:
+        return _STDLIB_SYMBOL_CACHE
+    idx: dict[str, str] = {}
+    stdlib_dir = Path(__file__).resolve().parent / "stdlib" / "libpa"
+    if stdlib_dir.is_dir():
+        for p in sorted(stdlib_dir.glob("*.pa")):
+            if p.name.startswith("_"):
+                continue
+            mod_name = f"libpa.{p.stem}"
+            try:
+                tree = ast.parse(p.read_text(encoding="utf-8"))
+            except SyntaxError:
+                continue
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+                    idx.setdefault(node.name, mod_name)
+    _STDLIB_SYMBOL_CACHE = idx
+    return idx
+
+
+def _suggest_callable(name: str, local_funcs: dict) -> Optional[tuple[str, str]]:
+    if name in _STDLIB_ALIASES:
+        return _STDLIB_ALIASES[name]
+    std = _stdlib_symbol_index()
+    if name in std:
+        return (std[name], name)
+    close_local = difflib.get_close_matches(name, list(local_funcs), n=1, cutoff=0.72)
+    if close_local:
+        return ("", close_local[0])
+    close_std = difflib.get_close_matches(name, list(std), n=1, cutoff=0.72)
+    if close_std:
+        return (std[close_std[0]], close_std[0])
+    return None
 
 
 @dataclass
@@ -208,6 +260,7 @@ class FuncInferer:
         self.dyn: dict = {}               # name -> DynList
         self.returns: list = []           # (node, Type)
         self.span_locals: dict = {}       # var -> base name (local)
+        self.view_struct_borrows: dict = {}  # var -> set[base name] for view @structs
         self.allocs: dict = {}            # var -> line
         self.mut_forwarded: dict = {}     # list var -> callee it was only mut()-forwarded to
 
@@ -264,6 +317,30 @@ class FuncInferer:
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "mut" and expr.args:
             return expr.args[0]
         return expr
+
+    def _struct_borrow_roots(self, expr) -> set[str]:
+        """Collect all local borrow roots referenced by a view @struct expression."""
+        expr = self._unwrap_mut(expr)
+        if isinstance(expr, ast.Name):
+            return set(self.view_struct_borrows.get(expr.id, ()))
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id in self.mod.structs:
+            st = self.mod.structs[expr.func.id]
+            names = [fn for fn, _ in st.fields]
+            bound = list(zip(names, expr.args)) + [(k.arg, k.value) for k in expr.keywords]
+            roots: set[str] = set()
+            for fn, val in bound:
+                ft = st.field_type(fn)
+                if ft is None:
+                    continue
+                rft = resolve(ft)
+                if isinstance(rft, Span) or rft in (STR_VIEW, BYTES_VIEW):
+                    r = self._expr_borrow_root(val)
+                    if r is not None:
+                        roots.add(r)
+                elif has_view_field(rft):
+                    roots |= self._struct_borrow_roots(val)
+            return roots
+        return set()
 
     def _expr_borrow_root(self, expr) -> Optional[str]:
         expr = self._unwrap_mut(expr)
@@ -426,9 +503,14 @@ class FuncInferer:
             self.allocs[name] = s.lineno
         t = self.expr(val)
         broot = self._expr_borrow_root(val)
-        if broot is not None and (isinstance(resolve(t), (Span, HandleT)) or resolve(t) in (STR_VIEW, BYTES_VIEW)):
+        rt_resolved = resolve(t)
+        if broot is not None and (isinstance(rt_resolved, (Span, HandleT)) or rt_resolved in (STR_VIEW, BYTES_VIEW)):
             if not (isinstance(val, ast.Name) and val.id not in self.span_locals):
                 self.span_locals[name] = broot
+        if has_view_field(rt_resolved):
+            sroots = self._struct_borrow_roots(val)
+            if sroots:
+                self.view_struct_borrows[name] = sroots
         if isinstance(val, ast.Name):
             t = self.value_copy(name, val, t, s)
         if isinstance(t, Ptr) and isinstance(val, ast.Name):
@@ -791,6 +873,8 @@ class FuncInferer:
             return VOID
         if n == "ct_eq":
             return BOOL
+        if n in ("dot", "l2_sq"):
+            return F64
         if n in ("int", "int64", "i64"):
             return I64
         if n in ("int32", "i32"):
@@ -818,6 +902,28 @@ class FuncInferer:
             for t in arg_ts[1:]:
                 out = promote(out, t)
             return out
+        if n not in FORBIDDEN_CALLS and n not in ("range", "parallel", "py_call", "dict", "set", "tuple", "Map"):
+            hint = _suggest_callable(n, self.mod.funcs)
+            if hint is not None:
+                mod_name, sym = hint
+                if mod_name:
+                    msg = f"undefined function '{n}()' — did you mean `from {mod_name} import {sym}`?"
+                    patches = [{"line": 1, "replacement": f"from {mod_name} import {sym}"}]
+                    strat = f"Import `{sym}` from `{mod_name}` (or run `pac sig {mod_name}` to inspect signatures)."
+                else:
+                    msg = f"undefined function '{n}()' — did you mean '{sym}()'?"
+                    patches = [{"line": e.lineno, "original": n, "replacement": sym}]
+                    strat = f"Replace `{n}` with `{sym}`."
+            else:
+                msg = f"undefined function '{n}()' (not defined in this module, builtins, or imported)"
+                patches = []
+                strat = "Define the function or import it from a .pa / libpa.* module (use `pac sig libpa.<mod>`)."
+            self.sink.report(
+                "PA_E001", e, msg,
+                inferred_context={"callee": n},
+                strategy=strat,
+                patches=patches,
+            )
         return UNKNOWN
 
     def method_call(self, e: ast.Call) -> Type:
@@ -1035,6 +1141,22 @@ class FuncInferer:
             if r.value is None:
                 continue
             rrt = resolve(rt)
+            if has_view_field(rrt):
+                for base in sorted(self._struct_borrow_roots(r.value)):
+                    if base in local_names:
+                        loc_t = resolve(self.info.locals[base].type)
+                        if is_aggregate(loc_t) or isinstance(loc_t, HandleT):
+                            self.sink.report(
+                                "PA_E040", r,
+                                f"returning view @struct '{rrt.fmt()}' borrowing local '{base}' leaves a dangling pointer",
+                                inferred_context={"base": base, "struct": rrt.fmt(), "storage": self.info.locals[base].storage},
+                                causal_chain=[f"'{base}' is a local owner",
+                                              f"returned '{rrt.fmt()}' stores a span/view over '{base}'",
+                                              "function return destroys/frees the local"],
+                                patches=[{"line": r.lineno, "replacement": "pass caller-owned buffers into the function or return a scalar @struct / Vec"}],
+                            )
+                            return
+                continue
             if not (isinstance(rrt, (Span, HandleT)) or rrt in (STR_VIEW, BYTES_VIEW, UNKNOWN)):
                 continue
             broot = self._expr_borrow_root(r.value)
