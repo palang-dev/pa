@@ -1280,5 +1280,37 @@
         "standalone_pipeline.pa — Python 不要・libpython ゼロ依存"
       ]
     ]
+  },
+  "localized_pre": {
+    "index.html": [
+      [
+        "aria-label=\"Pa language selection pseudocode\"",
+        "aria-label=\"Pa 言語選定の疑似コード\""
+      ],
+      [
+        "<span class=\"hero-cond\">ai_friendly</span>",
+        "<span class=\"hero-cond\">AIネイティブ</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">high_speed</span>",
+        "<span class=\"hero-cond\">高速実行</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">human_auditable</span>",
+        "<span class=\"hero-cond\">人間が監査可能</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">secure_by_default</span>",
+        "<span class=\"hero-cond\">デフォルト安全</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">feeling_adventurous</span>",
+        "<span class=\"hero-cond\">冒険心あり</span>"
+      ],
+      [
+        "<span class=\"text-ink-secondary\">\"it depends...\"</span>",
+        "<span class=\"text-ink-secondary\">\"ケースバイケース...\"</span>"
+      ]
+    ]
   }
 }

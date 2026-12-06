@@ -1299,5 +1299,37 @@
         "standalone_pipeline.pa — 零 Python、零 libpython 依赖"
       ]
     ]
+  },
+  "localized_pre": {
+    "index.html": [
+      [
+        "aria-label=\"Pa language selection pseudocode\"",
+        "aria-label=\"Pa 语言选型伪代码\""
+      ],
+      [
+        "<span class=\"hero-cond\">ai_friendly</span>",
+        "<span class=\"hero-cond\">AI原生</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">high_speed</span>",
+        "<span class=\"hero-cond\">极致性能</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">human_auditable</span>",
+        "<span class=\"hero-cond\">人类可读</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">secure_by_default</span>",
+        "<span class=\"hero-cond\">默认安全</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">feeling_adventurous</span>",
+        "<span class=\"hero-cond\">乐于尝鲜</span>"
+      ],
+      [
+        "<span class=\"text-ink-secondary\">\"it depends...\"</span>",
+        "<span class=\"text-ink-secondary\">\"视情况而定...\"</span>"
+      ]
+    ]
   }
 }
