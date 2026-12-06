@@ -251,3 +251,19 @@ def test_trilingual_readmes_exist_and_cross_link():
         assert "README.md" in txt and "README.zh-CN.md" in txt and "README.ja.md" in txt, fname
     assert "更少的代码意味着更少的账单。" in (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
     assert "コードが少ないほど、APIコストも下がる。" in (ROOT / "README.ja.md").read_text(encoding="utf-8")
+
+
+def test_language_choice_persists_across_page_navigation():
+    for page in ("index.html", "quickstart.html", "libpa.html"):
+        en_txt = _read(page)
+        assert "localStorage.getItem('pa_lang')" in en_txt, page
+        assert "back_forward" in en_txt, page
+        assert 'data-set-lang="zh"' in en_txt and 'data-set-lang="ja"' in en_txt, page
+        for locale in ("zh", "ja"):
+            loc_txt = (SITE / locale / page).read_text(encoding="utf-8")
+            assert f"localStorage.setItem('pa_lang','{locale}')" in loc_txt, (locale, page)
+            assert 'data-set-lang="en"' in loc_txt, (locale, page)
+    for doc_page in ("architecture.html", *ARCH_PAGES, "diagnostics.html"):
+        txt = _read(doc_page)
+        assert "syncLangLinks" in txt and "localStorage.getItem('pa_lang')" in txt, doc_page
+        assert "pageshow" in txt, doc_page

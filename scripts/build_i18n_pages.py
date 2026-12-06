@@ -98,26 +98,26 @@ def _rewrite_lang_switcher(html: str, locale: str, page: str) -> str:
     en_block = (
         f'<span class="text-accent font-semibold" aria-current="page">EN</span>\n'
         f'          <span class="text-ink-muted select-none">&middot;</span>\n'
-        f'          <a href="zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
+        f'          <a href="zh/{page}" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
         f'          <span class="text-ink-muted select-none">&middot;</span>\n'
-        f'          <a href="ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+        f'          <a href="ja/{page}" data-set-lang="ja" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
     )
     en_mobile = (
         f'<span class="text-accent font-semibold" aria-current="page">EN</span>\n'
         f'        <span class="text-ink-muted select-none">&middot;</span>\n'
-        f'        <a href="zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
+        f'        <a href="zh/{page}" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
         f'        <span class="text-ink-muted select-none">&middot;</span>\n'
-        f'        <a href="ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+        f'        <a href="ja/{page}" data-set-lang="ja" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
     )
 
     def _make_block(indent: str) -> str:
         sep = f'\n{indent}<span class="text-ink-muted select-none">&middot;</span>\n{indent}'
-        en_item = f'<a href="../{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>'
+        en_item = f'<a href="../{page}" data-set-lang="en" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>'
         if locale == "zh":
             zh_item = '<span class="text-accent font-semibold" aria-current="page">中文</span>'
-            ja_item = f'<a href="../ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+            ja_item = f'<a href="../ja/{page}" data-set-lang="ja" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
         else:
-            zh_item = f'<a href="../zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>'
+            zh_item = f'<a href="../zh/{page}" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>'
             ja_item = '<span class="text-accent font-semibold" aria-current="page">日本語</span>'
         return sep.join((en_item, zh_item, ja_item))
 
@@ -163,6 +163,23 @@ def _rewrite_meta(html: str, locale: str, page: str) -> str:
         f'<meta property="og:url" content="{loc_url}" />',
         1,
     )
+    en_guard = (
+        "<script>(function(){try{var p=localStorage.getItem('pa_lang');"
+        "var n=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];"
+        "if((p==='zh'||p==='ja')&&(!n||n.type!=='back_forward')){"
+        f"var f=location.pathname.split('/').pop()||'{page}';"
+        "if(!/\\.html$/i.test(f))f+='.html';"
+        "location.replace(p+'/'+f+location.search+location.hash);}}catch(e){}})();</script>"
+    )
+    loc_guard = (
+        f"<script>(function(){{try{{localStorage.setItem('pa_lang','{locale}');"
+        "if(/^https?:/.test(location.protocol)&&/^\\/(zh|ja)$/.test(location.pathname)){"
+        "location.replace(location.pathname+'/'+location.search+location.hash);}}catch(e){}})();</script>"
+    )
+    if en_guard not in html:
+        raise RuntimeError(f"{page}: EN head language-guard script not found")
+    html = html.replace(en_guard, loc_guard, 1)
+
     html = html.replace(
         "font-family: 'Inter', system-ui, -apple-system, sans-serif;",
         f"font-family: {cfg['font_family']};",

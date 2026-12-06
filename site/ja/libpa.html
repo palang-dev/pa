@@ -16,6 +16,7 @@
   <link rel="alternate" hreflang="zh-Hans" href="https://palang.dev/zh/libpa.html" />
   <link rel="alternate" hreflang="ja" href="https://palang.dev/ja/libpa.html" />
   <link rel="alternate" hreflang="x-default" href="https://palang.dev/libpa.html" />
+  <script>(function(){try{localStorage.setItem('pa_lang','ja');if(/^https?:/.test(location.protocol)&&/^\/(zh|ja)$/.test(location.pathname)){location.replace(location.pathname+'/'+location.search+location.hash);}}catch(e){}})();</script>
   <meta property="og:type" content="article" />
   <meta property="og:locale" content="ja_JP" />
   <meta property="og:site_name" content="Pa Programming Language (palang)" />
@@ -182,9 +183,9 @@
           <span>GitHub</span>
         </a>
         <div class="inline-flex items-center gap-1.5 pl-4 border-l hairline font-mono text-[11px]" role="navigation" aria-label="Language">
-          <a href="../libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+          <a href="../libpa.html" data-set-lang="en" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
           <span class="text-ink-muted select-none">&middot;</span>
-          <a href="../zh/libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+          <a href="../zh/libpa.html" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
           <span class="text-ink-muted select-none">&middot;</span>
           <span class="text-accent font-semibold" aria-current="page">日本語</span>
         </div>
@@ -226,9 +227,9 @@
         <span>GitHub</span>
       </a>
       <div class="pt-2 mt-2 border-t hairline flex items-center gap-2 font-mono text-xs" role="navigation" aria-label="Language">
-        <a href="../libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+        <a href="../libpa.html" data-set-lang="en" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
         <span class="text-ink-muted select-none">&middot;</span>
-        <a href="../zh/libpa.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+        <a href="../zh/libpa.html" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
         <span class="text-ink-muted select-none">&middot;</span>
         <span class="text-accent font-semibold" aria-current="page">日本語</span>
       </div>
@@ -958,6 +959,11 @@
 
     renderPackages();
     updateCommandBar();
+
+    // Persist explicit language selection
+    document.querySelectorAll('[data-set-lang]').forEach((a) => {
+      a.addEventListener('click', () => { try { localStorage.setItem('pa_lang', a.dataset.setLang); } catch {} });
+    });
   </script>
 </body>
 </html>

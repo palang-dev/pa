@@ -16,6 +16,7 @@
   <link rel="alternate" hreflang="zh-Hans" href="https://palang.dev/zh/" />
   <link rel="alternate" hreflang="ja" href="https://palang.dev/ja/" />
   <link rel="alternate" hreflang="x-default" href="https://palang.dev/" />
+  <script>(function(){try{localStorage.setItem('pa_lang','ja');if(/^https?:/.test(location.protocol)&&/^\/(zh|ja)$/.test(location.pathname)){location.replace(location.pathname+'/'+location.search+location.hash);}}catch(e){}})();</script>
   <link rel="alternate" type="text/plain" href="../llms.txt" title="Pa Programming Language (palang) AI Agent Index (llms.txt)" />
   <link rel="alternate" type="text/plain" href="../llms-full.txt" title="Pa Programming Language (palang) Complete Architecture Spec" />
   <meta property="og:type" content="website" />
@@ -267,9 +268,9 @@
           <span>GitHub</span>
         </a>
         <div class="inline-flex items-center gap-1.5 pl-4 border-l hairline font-mono text-[11px]" role="navigation" aria-label="Language">
-          <a href="../index.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+          <a href="../index.html" data-set-lang="en" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
           <span class="text-ink-muted select-none">&middot;</span>
-          <a href="../zh/index.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+          <a href="../zh/index.html" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
           <span class="text-ink-muted select-none">&middot;</span>
           <span class="text-accent font-semibold" aria-current="page">日本語</span>
         </div>
@@ -311,9 +312,9 @@
         <span>GitHub</span>
       </a>
       <div class="pt-2 mt-2 border-t hairline flex items-center gap-2 font-mono text-xs" role="navigation" aria-label="Language">
-        <a href="../index.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+        <a href="../index.html" data-set-lang="en" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
         <span class="text-ink-muted select-none">&middot;</span>
-        <a href="../zh/index.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+        <a href="../zh/index.html" data-set-lang="zh" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
         <span class="text-ink-muted select-none">&middot;</span>
         <span class="text-accent font-semibold" aria-current="page">日本語</span>
       </div>
@@ -1297,6 +1298,11 @@
       mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
     }
+
+    // 3. Persist explicit language selection
+    document.querySelectorAll('[data-set-lang]').forEach((a) => {
+      a.addEventListener('click', () => { try { localStorage.setItem('pa_lang', a.dataset.setLang); } catch {} });
+    });
   </script>
 </body>
 </html>
