@@ -5,12 +5,21 @@ versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI m
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-07
+
 ### Added
+- **Non-escaping View `@struct` with `span[T]` / `str_view` / `bytes_view` fields**: `@struct` definitions may now bundle contiguous view fields alongside scalars (constructed directly from `FixedList`, `Vec`, `StackVec`, or `Span` with zero heap allocation), supporting `v.field[i]` reads/mutations, `len(v.field)`, transitive `mut(v.field)` borrow checking, and compile-time `PA_E040` rejection when returning a view `@struct` borrowing a local container.
+- **SIMD-vectorizable vector reduction builtins (`dot(a, b)` & `l2_sq(a, b)`)**: computes float32/float64 dot product and squared Euclidean distance with runtime equal-length guards and explicit LLVM `reassoc nsz contract` fast-math flags (**5.6×** faster than scalar LLVM `-O2` loops on 384-D `f32` vectors) while preserving strict IEEE-754 determinism on normal arithmetic.
 - **Bundled `libpa` Tier-1 Native Stdlib Extensions (19 modules total)**:
   - **Streaming File I/O, Directory Listing, Atomic Rename & Path/Glob (`libpa.io`, `libpa.path`)**: RAII streaming `File` (`file_open_read`/`write`/`append`, `file_read_line`, `file_read_bytes`, `file_write`, `file_flush`, `file_close`), sorted RAII `DirList` (`fs_list_dir`, `dir_list_name`/`is_dir`), `fs_is_dir`/`fs_is_file`, sandboxed atomic `fs_rename`, scoped `FsDir` extensions (`fs_dir_list`/`rename`/`open_read`/`open_write`), and pure-Pa `libpa.path` (`path_join`, `path_basename`, `path_dirname`, `path_ext`, `path_stem`, `path_is_abs`, ReDoS-safe linear-time `glob_match`).
   - **Growable String Builder & Structured Serialization (`libpa.string`, `libpa.json`, `libpa.csv`)**: RAII `StrBuf` (`sb_new`/`push`/`push_int`/`push_float`/`push_bool`/`view`/`to_str`/`clear` with compile-time `PA_E041` view invalidation), RFC 8259 `JsonWriter` (`jw_*` with automatic comma/nesting/escaping and non-finite float → `null`), and RFC 4180 `CsvWriter` (`cw_*` with automatic quoting and `""` escaping).
   - **Web/API Codecs & Lightweight Compression (`libpa.bytes`, `libpa.http`, `libpa.compress`)**: RFC 4648 `base64_encode`/`decode` & `base64url_encode`/`decode`, RFC 3986 `url_encode`/`decode`, and `libpa.compress` (`gzip_compress`/`decompress`, `zlib_compress`/`decompress` via runtime `dlopen` `libz` with zip-bomb `max_bytes` guard).
   - **Pure-UTC ISO-8601 / RFC 3339 Timestamps (`libpa.time`)**: zero-tzdata `unix_to_iso8601`/`_ms`/`_ns`, `iso8601_to_unix_ns` (supporting `Z` and `±HH:MM` offsets + leap-year validation), and `@struct DateTime` (`unix_to_datetime` / `datetime_to_unix_ns`).
+
+### Fixed & Improved
+- **Automatic zero-copy `FixedList` / `Vec` / `StackVec` → `Span` callsite lowering**: mixed sequence callsites (including `mut(...)`) widen cleanly to `Span(elem)` in `infer.py` and lower via `span_view_of()` in `codegen.py`, eliminating invalid `fptrunc` IR errors and guarding `coerce()` against non-float casts.
+- **Crisper diagnostics & readability gates**: undefined function calls now report `PA_E001` with fuzzy `libpa.*` stdlib import hints (instead of `PA_E100`); `PA_W060` counts AST logical statements cleanly without penalizing multi-line call wrapping; `PA_W061` discounts flat loop-body `if <cond>: continue / break` guards.
+- **Updated `core_cheatsheet.md`**: added 19-module `libpa.*` index, `pac sig libpa.<mod>` guidance, view `@struct`, and `dot`/`l2_sq`.
 
 ## [0.1.5] - 2026-12-06
 
