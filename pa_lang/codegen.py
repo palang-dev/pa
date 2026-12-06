@@ -17,7 +17,7 @@ from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
 from .types import (
     BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
     STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
-    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, has_owned_field, has_view_field, Scalar,
+    StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, has_view_field, Scalar,
 )
 
 UNSIGNED = (U8, U32, U64)
@@ -115,7 +115,6 @@ class ModuleGen:
         self.p_sep = d("pa_print_sep", VOIDT, [])
         self.p_nl = d("pa_print_nl", VOIDT, [])
         self.memcpy = d("llvm.memcpy.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
-        self.memset = d("llvm.memset.p0.i64", VOIDT, [PTR, I8, I64T, I1])
         self.memmove = d("llvm.memmove.p0.p0.i64", VOIDT, [PTR, PTR, I64T, I1])
         self.llvm_fabs = d("llvm.fabs.f64", F64T, [F64T])
         self.call_paw = d("pa_call_paw", VOIDT, [PTR, PTR, PTR, I32T, I32T, I32T, I32T, PTR])
@@ -507,45 +506,6 @@ class FnGen:
     def memcpy(self, dst, src, nbytes):
         self.b.call(self.mg.memcpy, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
 
-    def memset_zero(self, dst, nbytes, b=None):
-        (b or self.b).call(self.mg.memset, [dst, ci(0, I8), ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
-
-    def _iter_owned_fields(self, slot, t: StructT, b, prefix: str = ""):
-        """Yield (label, field_ptr, field_type) for every leaf Vec / HandleT inside an owned @struct."""
-        st_lt = self.lt(t)
-        for idx, (fname, ft) in enumerate(t.fields):
-            rft = resolve(ft)
-            if not (isinstance(rft, (Vec, HandleT)) or has_owned_field(rft)):
-                continue
-            fptr = b.gep(slot, [ci(0), ci(idx)], inbounds=True, source_etype=st_lt)
-            lbl = f"{prefix}.{fname}" if prefix else fname
-            if isinstance(rft, StructT):
-                yield from self._iter_owned_fields(fptr, rft, b, lbl)
-            else:
-                yield (lbl, fptr, rft)
-
-    def free_owned_struct(self, slot, t: StructT) -> None:
-        for _, fptr, ft in self._iter_owned_fields(slot, t, self.b):
-            if isinstance(ft, HandleT):
-                self.free_handle(fptr, ft)
-            elif is_csr(ft):
-                self.free_csr(fptr)
-            elif isinstance(ft, Vec):
-                self.free_vec(fptr)
-
-    def construct_owned_struct_into(self, ptr, st: StructT, call_node: ast.Call) -> None:
-        """Construct an owned RAII @struct in-place into `ptr` (frees any prior owned fields first)."""
-        self.free_owned_struct(ptr, st)
-        self.memset_zero(ptr, st.size)
-        names = [n for n, _ in st.fields]
-        bound = list(zip(names, call_node.args)) + [(k.arg, k.value) for k in call_node.keywords if k.arg]
-        st_lt = self.lt(st)
-        for fname, val in bound:
-            idx = names.index(fname)
-            ft = st.fields[idx][1]
-            fptr = self.b.gep(ptr, [ci(0), ci(idx)], inbounds=True, source_etype=st_lt)
-            self.store_to(fptr, ft, val, fresh_ok=True)
-
     def memmove(self, dst, src, nbytes):
         self.b.call(self.mg.memmove, [dst, src, ci(nbytes, I64T) if isinstance(nbytes, int) else nbytes, ir.Constant(I1, 0)])
 
@@ -633,28 +593,13 @@ class FnGen:
             for name, (slot, t) in self.slots.items()
             if name not in fi.params and (
                 isinstance(t, Vec)
-                or has_owned_field(t)
                 or ((loc := fi.locals.get(name)) and isinstance(t, HandleT) and not loc.escapes and name not in self.returned)
             )
         ]
         if raii_locals:
             self.raii_mark = self.entry_b.call(self.mg.raii_mark, [])
             for name, slot, t in raii_locals:
-                if isinstance(t, StructT) and has_owned_field(t):
-                    for lbl, fptr, ft in self._iter_owned_fields(slot, t, self.entry_b, name):
-                        if isinstance(ft, HandleT):
-                            nd = self.alloca(RAII_NODE, lbl + ".raii_h")
-                            dtor = self.mg.get_dtor(ft.dtor)
-                            self.entry_b.call(self.mg.raii_push_dtor, [nd, fptr, dtor])
-                        elif is_csr(ft):
-                            n1 = self.alloca(RAII_NODE, lbl + ".raii_d")
-                            n2 = self.alloca(RAII_NODE, lbl + ".raii_o")
-                            self.entry_b.call(self.mg.raii_push, [n1, self.csr_data(fptr, self.entry_b)])
-                            self.entry_b.call(self.mg.raii_push, [n2, self.csr_offs(fptr, self.entry_b)])
-                        else:
-                            nd = self.alloca(RAII_NODE, lbl + ".raii")
-                            self.entry_b.call(self.mg.raii_push, [nd, fptr])
-                elif isinstance(t, HandleT):
+                if isinstance(t, HandleT):
                     nd = self.alloca(RAII_NODE, name + ".raii_h")
                     dtor = self.mg.get_dtor(t.dtor)
                     self.entry_b.call(self.mg.raii_push_dtor, [nd, slot, dtor])
@@ -679,8 +624,6 @@ class FnGen:
         self.slots[name] = (slot, t)
         if isinstance(t, HandleT):
             self.entry_b.store(ir.Constant(PTR, None), slot)
-        elif isinstance(t, StructT) and has_owned_field(t):
-            self.memset_zero(slot, t.size, b=self.entry_b)
         elif is_csr(t):
             self.store_vec_header(self.entry_b, self.csr_data(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
             self.store_vec_header(self.entry_b, self.csr_offs(slot, self.entry_b), ir.Constant(PTR, None), 0, 0)
@@ -780,17 +723,14 @@ class FnGen:
             if isinstance(bt, MapT):
                 return self.map_set_item(tgt.value, bt, tgt.slice, s.value, s)
         ptr, t = self.lvalue(tgt)
-        if isinstance(s.value, ast.List) and not s.value.elts and isinstance(resolve(t), Vec):
-            self.reset_vec(ptr, resolve(t))
-        else:
-            self.store_to(ptr, t, s.value, fresh_ok=True)
+        self.store_to(ptr, t, s.value)
 
     def assign_parallel(self, lhs_elts, rhs_elts, s) -> None:
         """Evaluate all RHS expressions first, then assign left-to-right (Python swap semantics)."""
         evaled = []
         for rv in rhs_elts:
             rt = resolve(self.ty(rv))
-            if isinstance(rt, (Vec, StackVec, HandleT)) or has_owned_field(rt):
+            if isinstance(rt, (Vec, StackVec, HandleT)):
                 self.err("parallel tuple assignment is only supported for scalars, views, and value @structs", s)
             if is_agg(rt):
                 tmp = self.alloca(self.lt(rt, rv), "par_tmp")
@@ -843,14 +783,6 @@ class FnGen:
     def store_to(self, ptr, t: Type, val, fresh_ok: bool = False) -> None:
         """Store expression `val` into memory at `ptr` of declared type t (value semantics)."""
         t = resolve(t)
-        if isinstance(t, StructT) and has_owned_field(t):
-            if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == t.name:
-                self.construct_owned_struct_into(ptr, t, val)
-                return
-            self.err(f"owned RAII @struct '{t.name}' cannot be copied; construct inline or borrow via mut()", val)
-        if isinstance(t, Vec) and isinstance(val, ast.List) and not val.elts:
-            self.reset_vec(ptr, t)
-            return
         if isinstance(t, HandleT):
             nv = self.value(val)
             self.free_handle(ptr, t)
@@ -1016,9 +948,7 @@ class FnGen:
     def emit_return_value(self, v) -> None:
         for name, (slot, t) in self.slots.items():
             if name not in self.fi.params:
-                if isinstance(t, StructT) and has_owned_field(t):
-                    self.free_owned_struct(slot, t)
-                elif isinstance(t, Vec):
+                if isinstance(t, Vec):
                     if is_csr(t):
                         self.free_csr(slot)
                     else:
