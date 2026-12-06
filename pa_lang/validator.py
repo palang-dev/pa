@@ -25,6 +25,44 @@ BAD_ANN_NAMES = {"Any", "Union", "Optional"}
 LOOPS = (ast.For, ast.While)
 SKIP_FIELDS = {"annotation", "returns", "decorator_list"}
 
+# Native Pa scanner bitmask constants (matching pa_lang/_native_scanner.pa)
+_FLAG_NESTED_DEF_CLASS = 1
+_FLAG_NEG_INDEX = 2
+_FLAG_BODY_ANN = 4
+_FLAG_PARALLEL_LOOP = 8
+_FLAG_FOR_ITER_NAME = 16
+_FLAG_HAS_LOOP = 32
+_FLAG_EXACT_SIZE_OK = 64
+_ALL_GUARD_FLAGS = 0x3F
+_NATIVE_REC_STRIDE = 8
+
+try:
+    from . import _native_scanner as _native_scanner_mod
+except Exception:
+    _native_scanner_mod = None
+
+
+def _native_scan_functions(source: str) -> dict[int, tuple[int, int, int, int, int]]:
+    """Run native Pa `_native_scanner.scan_module` once and index records by fn_line."""
+    if _native_scanner_mod is None or not source or os.environ.get("PA_NATIVE_SCANNER") == "0":
+        return {}
+    try:
+        buf = _native_scanner_mod.scan_module(source)
+        mv = memoryview(buf)
+        n = len(mv)
+        out: dict[int, tuple[int, int, int, int, int]] = {}
+        for idx in range(0, n - _NATIVE_REC_STRIDE + 1, _NATIVE_REC_STRIDE):
+            out[int(mv[idx])] = (
+                int(mv[idx + 3]),
+                int(mv[idx + 4]),
+                int(mv[idx + 5]),
+                int(mv[idx + 6]),
+                int(mv[idx + 7]),
+            )
+        return out
+    except Exception:
+        return {}
+
 
 def walk_code(node) -> Iterator[ast.AST]:
     """ast.walk that skips annotation/decorator subtrees."""
@@ -130,8 +168,10 @@ class Validator:
                 n.value._in_parallel_assign = True
         self.mutated = self.compute_mutated()
         self.boundary_funcs = self.compute_pycalling()
+        self._native_fn_info: dict[int, tuple[int, int, int, int, int]] = {}
 
     def run(self) -> None:
+        self._native_fn_info = _native_scan_functions(self.sink.source)
         self.check_imports()
         for n in walk_code(self.tree):
             self.check_syntax_node(n)
@@ -401,15 +441,23 @@ class Validator:
 
     # ---- per-function ------------------------------------------------
     def check_function(self, fn: ast.FunctionDef) -> None:
-        self.check_negative_index(fn)
-        self.check_mutation_while_iterating(fn)
+        info = self._native_fn_info.get(fn.lineno)
+        flags = info[4] if info is not None else _ALL_GUARD_FLAGS
+        if flags & _FLAG_NEG_INDEX:
+            self.check_negative_index(fn)
+        if flags & _FLAG_FOR_ITER_NAME:
+            self.check_mutation_while_iterating(fn)
         self.check_definite_assignment(fn)
-        self.check_parallel_loops(fn)
+        if flags & _FLAG_PARALLEL_LOOP:
+            self.check_parallel_loops(fn)
         self.check_signature(fn)
-        self.check_body_annotations(fn)
-        self.check_size(fn)
-        self.check_boundary_calls_in_loops(fn)
-        self.check_closures(fn)
+        if flags & _FLAG_BODY_ANN:
+            self.check_body_annotations(fn)
+        self.check_size(fn, info)
+        if flags & _FLAG_HAS_LOOP:
+            self.check_boundary_calls_in_loops(fn)
+        if flags & _FLAG_NESTED_DEF_CLASS:
+            self.check_closures(fn)
 
     @staticmethod
     def _is_parallel_call(it) -> bool:
@@ -680,8 +728,14 @@ class Validator:
                                  patches=[{"line": n.lineno, "replacement":
                                            f"{ast.unparse(n.target)} = {ast.unparse(n.value)}" if n.value else "# removed"}])
 
-    def check_size(self, fn) -> None:
-        lines = func_logical_lines(fn, self.sink.lines)
+    def check_size(self, fn, native_info: Optional[tuple[int, int, int, int, int]] = None) -> None:
+        if native_info is not None and (native_info[4] & _FLAG_EXACT_SIZE_OK):
+            lines, cx, depth, _deep_line, _flags = native_info
+            node = max_nesting(fn.body)[1] if depth > WARN_NESTING else None
+        else:
+            lines = func_logical_lines(fn, self.sink.lines)
+            cx = complexity(fn)
+            depth, node = max_nesting(fn.body)
         if lines > MAX_FUNC_LINES:
             self.sink.report("PA_E060", fn,
                              f"function '{fn.name}' is {lines} logical lines (hard cap {MAX_FUNC_LINES})",
@@ -690,7 +744,6 @@ class Validator:
             self.sink.report("PA_W060", fn,
                              f"function '{fn.name}' is {lines} logical lines (recommended <= {WARN_FUNC_LINES}; hard cap {MAX_FUNC_LINES})",
                              inferred_context={"lines": lines})
-        cx = complexity(fn)
         if cx > MAX_COMPLEXITY:
             self.sink.report("PA_E061", fn,
                              f"function '{fn.name}' has cyclomatic complexity {cx} (hard cap {MAX_COMPLEXITY})",
@@ -699,7 +752,6 @@ class Validator:
             self.sink.report("PA_W061", fn,
                              f"function '{fn.name}' has cyclomatic complexity {cx} (recommended <= {WARN_COMPLEXITY}; hard cap {MAX_COMPLEXITY})",
                              inferred_context={"complexity": cx})
-        depth, node = max_nesting(fn.body)
         if depth > MAX_NESTING:
             self.sink.report("PA_E062", node or fn,
                              f"function '{fn.name}' nests {depth} levels (hard cap {MAX_NESTING})",

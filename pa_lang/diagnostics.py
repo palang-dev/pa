@@ -277,6 +277,7 @@ class Diagnostic:
 class DiagnosticSink:
     def __init__(self, source: str = "", filename: str = "<mem>"):
         self.filename = filename
+        self.source = source
         self.lines = source.splitlines()
         self.items: list[Diagnostic] = []
 

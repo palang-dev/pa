@@ -1,0 +1,908 @@
+"""Native Pa lexer, readability metrics engine, and sound Validator pre-scanner.
+
+Compiled to a direct-import CPython extension (`_native_scanner.so`) via:
+    pac build pa_lang/_native_scanner.pa --shared --mode prod -o pa_lang/_native_scanner.so
+"""
+
+from libpa.bytes import as_bytes, bytes_from_view
+from libpa.json import (
+    jw_begin_arr,
+    jw_begin_obj,
+    jw_end_arr,
+    jw_end_obj,
+    jw_int_field,
+    jw_new,
+    jw_str_field,
+    jw_view,
+)
+
+# Token kinds
+TK_EOF = 0
+TK_NL = 1
+TK_INDENT = 2
+TK_DEDENT = 3
+TK_IDENT = 4
+TK_NUM = 5
+TK_STR = 6
+TK_OP = 7
+TK_LPAREN = 8
+TK_RPAREN = 9
+TK_LBRACK = 10
+TK_RBRACK = 11
+TK_LBRACE = 12
+TK_RBRACE = 13
+TK_COLON = 14
+TK_SEMI = 15
+TK_COMMA = 16
+TK_DOT = 17
+TK_MINUS = 18
+TK_AT = 19
+TK_STAR = 20
+TK_EQ = 21
+TK_FSTR = 22
+
+KW_DEF = 30
+KW_CLASS = 31
+KW_IF = 32
+KW_ELIF = 33
+KW_ELSE = 34
+KW_FOR = 35
+KW_WHILE = 36
+KW_RETURN = 37
+KW_BREAK = 38
+KW_CONTINUE = 39
+KW_AND = 40
+KW_OR = 41
+KW_IN = 42
+KW_BANNED = 43
+KW_IMPORT = 44
+
+# Function scan result flags (bitmask)
+FLAG_NESTED_DEF_CLASS = 1
+FLAG_NEG_INDEX = 2
+FLAG_BODY_ANN = 4
+FLAG_PARALLEL_LOOP = 8
+FLAG_FOR_ITER_NAME = 16
+FLAG_HAS_LOOP = 32
+FLAG_EXACT_SIZE_OK = 64
+
+# Block stack kinds
+BLK_FN = 0
+BLK_IF = 1
+BLK_LOOP = 2
+BLK_ELSE = 3
+
+# Readability thresholds (matching pa_lang/validator.py)
+WARN_FUNC_LINES = 50
+MAX_FUNC_LINES = 90
+WARN_COMPLEXITY = 10
+MAX_COMPLEXITY = 18
+WARN_NESTING = 3
+MAX_NESTING = 5
+
+# Record stride in scan_module() flat Vec[int] output:
+# [fn_line, name_start, name_len, logical_lines, complexity, max_nesting, deepest_line, flags]
+REC_STRIDE = 8
+
+
+@struct
+class Token:
+    kind: int32
+    start: int32
+    length: int32
+    line: int32
+    col: int32
+
+
+@struct
+class ScanPos:
+    pos: int
+    line: int
+
+
+@struct
+class OpTok:
+    kind: int
+    adv: int
+
+
+@struct
+class FnRec:
+    fn_line: int
+    name_start: int
+    name_len: int
+    logical_lines: int
+    cx: int
+    max_depth: int
+    deepest_line: int
+    flags: int
+    next_i: int
+
+
+@struct
+class BlockFrame:
+    kind: int
+    depth: int
+    owner_line: int
+    stmts: int
+    guard_bools: int
+    guard_term: int
+
+
+@struct
+class BodyState:
+    frames: Vec[BlockFrame]
+    lines: int
+    cx: int
+    max_d: int
+    deep_line: int
+    last_closed_kind: int
+    last_closed_depth: int
+    last_closed_owner: int
+    exact_ok: int
+    flags: int
+
+
+@struct
+class LexState:
+    indent_stack: Vec[int]
+    pos: int
+    line: int
+    line_start: int
+    bdepth: int
+    at_bol: int
+
+
+def is_ident_start(c) -> bool:
+    if c >= 97 and c <= 122:
+        return True
+    if c >= 65 and c <= 90:
+        return True
+    return c == 95 or c >= 128
+
+
+def is_ident_cont(c) -> bool:
+    if is_ident_start(c):
+        return True
+    return c >= 48 and c <= 57
+
+
+def is_digit(c) -> bool:
+    return c >= 48 and c <= 57
+
+
+def is_str_prefix_char(c) -> bool:
+    return c == 114 or c == 82 or c == 98 or c == 66 or c == 117 or c == 85 or c == 102 or c == 70
+
+
+def is_f_prefix(c) -> bool:
+    return c == 102 or c == 70
+
+
+def classify_kw_short(s) -> int:
+    if s == "if":
+        return KW_IF
+    if s == "in":
+        return KW_IN
+    if s == "or":
+        return KW_OR
+    if s == "def":
+        return KW_DEF
+    if s == "for":
+        return KW_FOR
+    if s == "and":
+        return KW_AND
+    if s == "try" or s == "del":
+        return KW_BANNED
+    return TK_IDENT
+
+
+def classify_kw_mid(s) -> int:
+    if s == "elif":
+        return KW_ELIF
+    if s == "else":
+        return KW_ELSE
+    if s == "from":
+        return KW_IMPORT
+    if s == "with":
+        return KW_BANNED
+    if s == "while":
+        return KW_WHILE
+    if s == "class":
+        return KW_CLASS
+    if s == "break":
+        return KW_BREAK
+    if s == "yield" or s == "await" or s == "async" or s == "match" or s == "case":
+        return KW_BANNED
+    return TK_IDENT
+
+
+def classify_kw_long(s) -> int:
+    if s == "return":
+        return KW_RETURN
+    if s == "import":
+        return KW_IMPORT
+    if s == "continue":
+        return KW_CONTINUE
+    if s == "global" or s == "except" or s == "finally" or s == "nonlocal" or s == "lambda":
+        return KW_BANNED
+    return TK_IDENT
+
+
+def classify_keyword(src, start, length) -> int:
+    if length < 2 or length > 8:
+        return TK_IDENT
+    s = src[start:start + length]
+    if length <= 3:
+        return classify_kw_short(s)
+    if length <= 5:
+        return classify_kw_mid(s)
+    return classify_kw_long(s)
+
+
+def scan_string(src, pos, line, quote, triple) -> ScanPos:
+    n = len(src)
+    cur = pos
+    cur_line = line
+    while cur < n:
+        c = int(src[cur])
+        if c == 92:
+            if cur + 1 < n and int(src[cur + 1]) == 10:
+                cur_line = cur_line + 1
+            cur = cur + 2
+            continue
+        if c == 10:
+            cur_line = cur_line + 1
+            cur = cur + 1
+            if not triple:
+                break
+            continue
+        if c == quote:
+            if not triple:
+                return ScanPos(pos=cur + 1, line=cur_line)
+            if cur + 2 < n and int(src[cur + 1]) == quote and int(src[cur + 2]) == quote:
+                return ScanPos(pos=cur + 3, line=cur_line)
+        cur = cur + 1
+    return ScanPos(pos=cur, line=cur_line)
+
+
+def scan_number(src, pos) -> int:
+    n = len(src)
+    cur = pos
+    while cur < n:
+        c = int(src[cur])
+        if is_ident_cont(c) or c == 46:
+            if (c == 101 or c == 69) and cur + 1 < n:
+                nxt = int(src[cur + 1])
+                if nxt == 43 or nxt == 45:
+                    cur = cur + 2
+                    continue
+            cur = cur + 1
+        else:
+            break
+    return cur
+
+
+def scan_single_punct(c) -> int:
+    if c == 40:
+        return TK_LPAREN
+    if c == 41:
+        return TK_RPAREN
+    if c == 91:
+        return TK_LBRACK
+    if c == 93:
+        return TK_RBRACK
+    if c == 123:
+        return TK_LBRACE
+    if c == 125:
+        return TK_RBRACE
+    if c == 58:
+        return TK_COLON
+    if c == 59:
+        return TK_SEMI
+    if c == 44:
+        return TK_COMMA
+    return TK_OP
+
+
+def scan_single_punct2(c) -> int:
+    if c == 46:
+        return TK_DOT
+    if c == 45:
+        return TK_MINUS
+    if c == 64:
+        return TK_AT
+    if c == 42:
+        return TK_STAR
+    if c == 61:
+        return TK_EQ
+    return scan_single_punct(c)
+
+
+def scan_operator(src, pos) -> OpTok:
+    n = len(src)
+    c = int(src[pos])
+    nxt = int(src[pos + 1]) if pos + 1 < n else 0
+    nxt2 = int(src[pos + 2]) if pos + 2 < n else 0
+    if (c == 42 and nxt == 42) or (c == 47 and nxt == 47) or (c == 60 and nxt == 60) or (c == 62 and nxt == 62):
+        adv = 3 if nxt2 == 61 else 2
+        return OpTok(kind=TK_OP, adv=adv)
+    if (c == 45 and nxt == 62) or (c == 58 and nxt == 61):
+        return OpTok(kind=TK_OP, adv=2)
+    if nxt == 61 and (c == 61 or c == 33 or c == 60 or c == 62 or c == 43 or c == 45 or c == 42 or c == 47 or c == 37 or c == 38 or c == 124 or c == 94):
+        return OpTok(kind=TK_OP, adv=2)
+    return OpTok(kind=scan_single_punct2(c), adv=1)
+
+
+def push_tok(toks, kind, start, length, line, col) -> void:
+    toks.append(Token(kind=int32(kind), start=int32(start), length=int32(length), line=int32(line), col=int32(col)))
+
+
+def sync_indent(indent, line, indent_stack, toks) -> void:
+    top = indent_stack[len(indent_stack) - 1]
+    if indent > top:
+        indent_stack.append(indent)
+        push_tok(toks=mut(toks), kind=TK_INDENT, start=0, length=0, line=line, col=indent)
+        return
+    while len(indent_stack) > 1 and indent < indent_stack[len(indent_stack) - 1]:
+        indent_stack.pop()
+        push_tok(toks=mut(toks), kind=TK_DEDENT, start=0, length=0, line=line, col=indent)
+
+
+def check_str_prefix(src, pos) -> int:
+    """Return length of string prefix (1 or 2) if src[pos:] starts a prefixed string, else 0."""
+    n = len(src)
+    c0 = int(src[pos])
+    if not is_str_prefix_char(c0):
+        return 0
+    if pos + 1 < n:
+        c1 = int(src[pos + 1])
+        if c1 == 34 or c1 == 39:
+            return 1
+        if is_str_prefix_char(c1) and pos + 2 < n:
+            c2 = int(src[pos + 2])
+            if c2 == 34 or c2 == 39:
+                return 2
+    return 0
+
+
+def lex_string_tok(src, pos, line, col, pfx_len, toks) -> ScanPos:
+    n = len(src)
+    qpos = pos + pfx_len
+    q = int(src[qpos])
+    triple = qpos + 2 < n and int(src[qpos + 1]) == q and int(src[qpos + 2]) == q
+    has_f = (pfx_len >= 1 and is_f_prefix(int(src[pos]))) or (pfx_len == 2 and is_f_prefix(int(src[pos + 1])))
+    start_scan = qpos + (3 if triple else 1)
+    sp = scan_string(src=src, pos=start_scan, line=line, quote=q, triple=triple)
+    tk = TK_FSTR if has_f else TK_STR
+    push_tok(toks=mut(toks), kind=tk, start=pos, length=sp.pos - pos, line=line, col=col)
+    return sp
+
+
+def skip_bol_indent(src, pos, line, indent_stack, toks) -> ScanPos:
+    """Consume blank/comment lines at BOL; sync INDENT/DEDENT for next code line."""
+    n = len(src)
+    cur = pos
+    cur_line = line
+    while cur < n:
+        col = 0
+        while cur < n:
+            c = int(src[cur])
+            if c == 32:
+                col = col + 1
+                cur = cur + 1
+            elif c == 9:
+                col = (col // 8 + 1) * 8
+                cur = cur + 1
+            else:
+                break
+        if cur >= n:
+            return ScanPos(pos=cur, line=cur_line)
+        c = int(src[cur])
+        if c == 35:
+            while cur < n and int(src[cur]) != 10:
+                cur = cur + 1
+            if cur < n:
+                cur = cur + 1
+                cur_line = cur_line + 1
+            continue
+        if c == 13:
+            cur = cur + 1
+            if cur < n and int(src[cur]) == 10:
+                cur = cur + 1
+            cur_line = cur_line + 1
+            continue
+        if c == 10:
+            cur = cur + 1
+            cur_line = cur_line + 1
+            continue
+        sync_indent(indent=col, line=cur_line, indent_stack=mut(indent_stack), toks=mut(toks))
+        return ScanPos(pos=cur, line=cur_line)
+    return ScanPos(pos=cur, line=cur_line)
+
+
+def lex_one_token(src, pos, line, line_start, toks) -> ScanPos:
+    n = len(src)
+    c = int(src[pos])
+    col = pos - line_start
+    if c == 34 or c == 39:
+        return lex_string_tok(src=src, pos=pos, line=line, col=col, pfx_len=0, toks=mut(toks))
+    pfx = check_str_prefix(src, pos)
+    if pfx > 0:
+        return lex_string_tok(src=src, pos=pos, line=line, col=col, pfx_len=pfx, toks=mut(toks))
+    if is_ident_start(c):
+        end = pos + 1
+        while end < n and is_ident_cont(int(src[end])):
+            end = end + 1
+        kw = classify_keyword(src, pos, end - pos)
+        push_tok(toks=mut(toks), kind=kw, start=pos, length=end - pos, line=line, col=col)
+        return ScanPos(pos=end, line=line)
+    if is_digit(c) or (c == 46 and pos + 1 < n and is_digit(int(src[pos + 1]))):
+        end = scan_number(src, pos)
+        push_tok(toks=mut(toks), kind=TK_NUM, start=pos, length=end - pos, line=line, col=col)
+        return ScanPos(pos=end, line=line)
+    ot = scan_operator(src, pos)
+    push_tok(toks=mut(toks), kind=ot.kind, start=pos, length=ot.adv, line=line, col=col)
+    return ScanPos(pos=pos + ot.adv, line=line)
+
+
+def bracket_delta(tk) -> int:
+    if tk == TK_LPAREN or tk == TK_LBRACK or tk == TK_LBRACE:
+        return 1
+    if tk == TK_RPAREN or tk == TK_RBRACK or tk == TK_RBRACE:
+        return -1
+    return 0
+
+
+def handle_newline(st, toks) -> void:
+    if st.bdepth == 0 and len(toks) > 0:
+        last_k = int(toks[len(toks) - 1].kind)
+        if last_k != TK_NL and last_k != TK_INDENT and last_k != TK_DEDENT:
+            push_tok(toks=mut(toks), kind=TK_NL, start=st.pos, length=1, line=st.line, col=st.pos - st.line_start)
+    st.pos = st.pos + 1
+    st.line = st.line + 1
+    st.line_start = st.pos
+    if st.bdepth == 0:
+        st.at_bol = 1
+
+
+def handle_backslash(src, st) -> void:
+    n = len(src)
+    st.pos = st.pos + 1
+    if st.pos < n and int(src[st.pos]) == 13:
+        st.pos = st.pos + 1
+    if st.pos < n and int(src[st.pos]) == 10:
+        st.pos = st.pos + 1
+        st.line = st.line + 1
+        st.line_start = st.pos
+
+
+def emit_eof_tokens(n, st, toks) -> void:
+    if len(toks) > 0:
+        lk = int(toks[len(toks) - 1].kind)
+        if lk != TK_NL and lk != TK_DEDENT:
+            push_tok(toks=mut(toks), kind=TK_NL, start=n, length=0, line=st.line, col=0)
+    while len(st.indent_stack) > 1:
+        st.indent_stack.pop()
+        push_tok(toks=mut(toks), kind=TK_DEDENT, start=n, length=0, line=st.line, col=0)
+    push_tok(toks=mut(toks), kind=TK_EOF, start=n, length=0, line=st.line, col=0)
+
+
+def lex_source(src, toks) -> void:
+    n = len(src)
+    st = LexState(indent_stack=[], pos=0, line=1, line_start=0, bdepth=0, at_bol=1)
+    st.indent_stack.append(0)
+    while st.pos < n:
+        if st.at_bol == 1 and st.bdepth == 0:
+            sp = skip_bol_indent(src=src, pos=st.pos, line=st.line, indent_stack=mut(st.indent_stack), toks=mut(toks))
+            st.pos = sp.pos
+            st.line = sp.line
+            st.line_start = st.pos
+            st.at_bol = 0
+            if st.pos >= n:
+                break
+        c = int(src[st.pos])
+        if c == 32 or c == 9 or c == 13:
+            st.pos = st.pos + 1
+            continue
+        if c == 35:
+            while st.pos < n and int(src[st.pos]) != 10:
+                st.pos = st.pos + 1
+            continue
+        if c == 92:
+            handle_backslash(src=src, st=mut(st))
+            continue
+        if c == 10:
+            handle_newline(st=mut(st), toks=mut(toks))
+            continue
+        sp2 = lex_one_token(src=src, pos=st.pos, line=st.line, line_start=st.line_start, toks=mut(toks))
+        st.bdepth = max(0, st.bdepth + bracket_delta(int(toks[len(toks) - 1].kind)))
+        st.pos = sp2.pos
+        st.line = sp2.line
+    emit_eof_tokens(n=n, st=mut(st), toks=mut(toks))
+
+
+def is_block_header_kw(k) -> bool:
+    return k == KW_IF or k == KW_ELIF or k == KW_ELSE or k == KW_FOR or k == KW_WHILE
+
+
+def tok_stmt_flag(src, tok, bdepth, brack_depth, is_hdr) -> int:
+    k = int(tok.kind)
+    if k == TK_MINUS and brack_depth > 0:
+        return FLAG_NEG_INDEX
+    if k == TK_COLON and bdepth == 0 and not is_hdr:
+        return FLAG_BODY_ANN
+    if k == KW_FOR or k == KW_WHILE:
+        return FLAG_HAS_LOOP
+    if k == KW_DEF or k == KW_CLASS:
+        return FLAG_NESTED_DEF_CLASS
+    if k == TK_IDENT and int(tok.length) == 8:
+        if src[int(tok.start):int(tok.start) + 8] == "parallel":
+            return FLAG_PARALLEL_LOOP
+    return 0
+
+
+def scan_stmt_flags(src, toks, st_start, st_end, is_hdr) -> int:
+    """Scan tokens in a single logical statement [st_start, st_end) for sound skip-flags."""
+    flags = 0
+    bdepth = 0
+    brack_depth = 0
+    i = st_start
+    while i < st_end:
+        t = toks[i]
+        k = int(t.kind)
+        if k == TK_LBRACK:
+            brack_depth = brack_depth + 1
+        elif k == TK_RBRACK and brack_depth > 0:
+            brack_depth = brack_depth - 1
+        bdepth = max(0, bdepth + bracket_delta(k))
+        flags = flags | tok_stmt_flag(src=src, tok=t, bdepth=bdepth, brack_depth=brack_depth, is_hdr=is_hdr)
+        i = i + 1
+    return flags
+
+
+def is_range_or_parallel_call(src, toks, idx, st_end) -> bool:
+    if idx + 1 >= st_end:
+        return False
+    if int(toks[idx].kind) != TK_IDENT or int(toks[idx + 1].kind) != TK_LPAREN:
+        return False
+    t = toks[idx]
+    ln = int(t.length)
+    if ln == 5 and src[int(t.start):int(t.start) + 5] == "range":
+        return True
+    if ln == 8 and src[int(t.start):int(t.start) + 8] == "parallel":
+        return True
+    return False
+
+
+def check_for_iter_name(src, toks, st_start, st_end) -> bool:
+    """True unless `for ... in range(...)` or `for ... in parallel(...)` (sound conservative check for PA_E087)."""
+    if int(toks[st_start].kind) != KW_FOR:
+        return False
+    bdepth = 0
+    i = st_start + 1
+    while i < st_end:
+        k = int(toks[i].kind)
+        bdepth = max(0, bdepth + bracket_delta(k))
+        if k == KW_IN and bdepth == 0:
+            return not is_range_or_parallel_call(src=src, toks=toks, idx=i + 1, st_end=st_end)
+        i = i + 1
+    return False
+
+
+def check_stmt_exact_ok(toks, st_start, st_end, is_hdr) -> bool:
+    """Return False if statement uses edge-case syntax where Python AST fallback should run."""
+    bdepth = 0
+    colon_pos = -1
+    i = st_start
+    while i < st_end:
+        k = int(toks[i].kind)
+        if k == KW_BANNED or k == TK_SEMI or k == TK_FSTR or k == KW_DEF or k == KW_CLASS:
+            return False
+        if k == TK_LPAREN or k == TK_LBRACK or k == TK_LBRACE:
+            bdepth = bdepth + 1
+        elif k == TK_RPAREN or k == TK_RBRACK or k == TK_RBRACE:
+            if bdepth > 0:
+                bdepth = bdepth - 1
+        elif k == KW_FOR and bdepth > 0:
+            return False
+        elif k == TK_COLON and bdepth == 0 and is_hdr and colon_pos < 0:
+            colon_pos = i
+        i = i + 1
+    if is_hdr and (colon_pos < 0 or colon_pos + 1 < st_end):
+        return False
+    return True
+
+
+def count_stmt_bool_ops(toks, st_start, st_end) -> int:
+    """Count `and`/`or` tokens inside statement [st_start, st_end)."""
+    ops = 0
+    i = st_start
+    while i < st_end:
+        k = int(toks[i].kind)
+        if k == KW_AND or k == KW_OR:
+            ops = ops + 1
+        i = i + 1
+    return ops
+
+
+def count_stmt_ternary_ops(toks, st_start, st_end) -> int:
+    """Count inline ternary `if` expressions inside statement [st_start, st_end)."""
+    ops = 0
+    i = st_start + 1
+    while i < st_end:
+        if int(toks[i].kind) == KW_IF:
+            ops = ops + 1
+        i = i + 1
+    return ops
+
+
+def skip_func_header(toks, start_i) -> int:
+    """Advance from KW_DEF past header `:` and `TK_NL` to first body token (or -1 if single-line)."""
+    nt = len(toks)
+    i = start_i + 1
+    bdepth = 0
+    while i < nt:
+        k = int(toks[i].kind)
+        if k == TK_LPAREN or k == TK_LBRACK or k == TK_LBRACE:
+            bdepth = bdepth + 1
+        elif k == TK_RPAREN or k == TK_RBRACK or k == TK_RBRACE:
+            if bdepth > 0:
+                bdepth = bdepth - 1
+        elif k == TK_COLON and bdepth == 0:
+            if i + 2 < nt and int(toks[i + 1].kind) == TK_NL and int(toks[i + 2].kind) == TK_INDENT:
+                return i + 3
+            return -1
+        elif k == TK_NL and bdepth == 0:
+            return -1
+        i = i + 1
+    return -1
+
+
+def skip_to_top_level(toks, start_i) -> int:
+    """Fast-forward past an entire top-level function body until indent returns to 0."""
+    nt = len(toks)
+    i = start_i
+    depth = 0
+    seen_indent = 0
+    while i < nt:
+        k = int(toks[i].kind)
+        if k == TK_INDENT:
+            depth = depth + 1
+            seen_indent = 1
+        elif k == TK_DEDENT:
+            depth = depth - 1
+            if seen_indent == 1 and depth <= 0:
+                return i + 1
+        elif k == TK_EOF:
+            return i
+        elif seen_indent == 0 and k == TK_NL:
+            if i + 1 < nt and int(toks[i + 1].kind) != TK_INDENT:
+                return i + 1
+        i = i + 1
+    return nt
+
+
+def analyze_one_func(src, toks, def_i, has_par_dec) -> FnRec:
+    fn_line = int(toks[def_i].line)
+    name_start = int(toks[def_i + 1].start) if def_i + 1 < len(toks) else 0
+    name_len = int(toks[def_i + 1].length) if def_i + 1 < len(toks) else 0
+    flags = FLAG_EXACT_SIZE_OK | (FLAG_PARALLEL_LOOP if has_par_dec else 0)
+    body_i = skip_func_header(toks, def_i)
+    if body_i < 0:
+        end_i = skip_to_top_level(toks, def_i)
+        all_guards = FLAG_NESTED_DEF_CLASS | FLAG_NEG_INDEX | FLAG_BODY_ANN | FLAG_PARALLEL_LOOP | FLAG_FOR_ITER_NAME | FLAG_HAS_LOOP
+        return FnRec(fn_line=fn_line, name_start=name_start, name_len=name_len, logical_lines=1, cx=1, max_depth=0, deepest_line=fn_line, flags=all_guards, next_i=end_i)
+    return _walk_func_body(src=src, toks=toks, body_i=body_i, fn_line=fn_line, name_start=name_start, name_len=name_len, init_flags=flags)
+
+
+def _pop_block_on_dedent(toks, i, st) -> void:
+    nt = len(toks)
+    f = st.frames.pop()
+    nxt_k = int(toks[i + 1].kind) if i + 1 < nt else TK_EOF
+    if f.kind == BLK_IF and f.guard_bools > 0 and f.stmts == 1 and f.guard_term == 1 and nxt_k != KW_ELIF and nxt_k != KW_ELSE:
+        st.cx = st.cx - f.guard_bools
+    st.last_closed_kind = f.kind
+    st.last_closed_depth = f.depth
+    st.last_closed_owner = f.owner_line
+
+
+def _push_header_block(k0, st_line, bool_ops, tern_ops, st) -> void:
+    top = len(st.frames) - 1
+    pf = st.frames[top]
+    if k0 == KW_IF and pf.kind == BLK_ELSE:
+        st.exact_ok = 0
+    st.cx = st.cx + bool_ops + tern_ops + (0 if k0 == KW_ELSE else 1)
+    new_depth = pf.depth + 1
+    owner_ln = st_line
+    if (k0 == KW_ELIF or k0 == KW_ELSE) and (st.last_closed_kind == BLK_IF or st.last_closed_kind == BLK_LOOP):
+        new_depth = st.last_closed_depth
+        owner_ln = st.last_closed_owner
+    if new_depth > st.max_d:
+        st.max_d = new_depth
+        st.deep_line = owner_ln
+    g_bools = bool_ops if (k0 == KW_IF and (pf.kind == BLK_FN or pf.kind == BLK_LOOP)) else 0
+    new_bk = BLK_IF if (k0 == KW_IF or k0 == KW_ELIF) else (BLK_LOOP if (k0 == KW_FOR or k0 == KW_WHILE) else BLK_ELSE)
+    st.frames.append(BlockFrame(kind=new_bk, depth=new_depth, owner_line=owner_ln, stmts=0, guard_bools=g_bools, guard_term=0))
+    st.last_closed_kind = -1
+
+
+def _handle_simple_stmt(k0, ops, st) -> void:
+    top = len(st.frames) - 1
+    st.cx = st.cx + ops
+    if st.frames[top].kind == BLK_IF and st.frames[top].stmts == 1:
+        gp_kind = st.frames[top - 1].kind if top >= 1 else BLK_FN
+        if k0 == KW_RETURN:
+            st.frames[top].guard_term = 1
+        elif gp_kind == BLK_LOOP and (k0 == KW_BREAK or k0 == KW_CONTINUE):
+            st.frames[top].guard_term = 1
+    st.last_closed_kind = -1
+
+
+def _walk_func_body(src, toks, body_i, fn_line, name_start, name_len, init_flags) -> FnRec:
+    nt = len(toks)
+    i = body_i
+    st = BodyState(frames=[], lines=1, cx=1, max_d=0, deep_line=fn_line, last_closed_kind=-1, last_closed_depth=0, last_closed_owner=fn_line, exact_ok=1, flags=init_flags)
+    st.frames.append(BlockFrame(kind=BLK_FN, depth=0, owner_line=fn_line, stmts=0, guard_bools=0, guard_term=0))
+
+    while i < nt:
+        k = int(toks[i].kind)
+        if k == TK_EOF:
+            break
+        if k == TK_NL or k == TK_INDENT:
+            i = i + 1
+            continue
+        if k == TK_DEDENT:
+            if len(st.frames) <= 1:
+                i = i + 1
+                break
+            _pop_block_on_dedent(toks=toks, i=i, st=mut(st))
+            i = i + 1
+            continue
+
+        st_start = i
+        while i < nt and int(toks[i].kind) != TK_NL and int(toks[i].kind) != TK_EOF:
+            i = i + 1
+        st_end = i
+        k0 = int(toks[st_start].kind)
+        is_hdr = is_block_header_kw(k0)
+        st.flags = st.flags | scan_stmt_flags(src=src, toks=toks, st_start=st_start, st_end=st_end, is_hdr=is_hdr)
+        if check_for_iter_name(src=src, toks=toks, st_start=st_start, st_end=st_end):
+            st.flags = st.flags | FLAG_FOR_ITER_NAME
+        if st.exact_ok == 1 and not check_stmt_exact_ok(toks=toks, st_start=st_start, st_end=st_end, is_hdr=is_hdr):
+            st.exact_ok = 0
+
+        top = len(st.frames) - 1
+        if k0 != KW_ELSE:
+            st.lines = st.lines + 1
+            st.frames[top].stmts = st.frames[top].stmts + 1
+        b_ops = count_stmt_bool_ops(toks=toks, st_start=st_start, st_end=st_end)
+        t_ops = count_stmt_ternary_ops(toks=toks, st_start=st_start, st_end=st_end)
+        if is_hdr:
+            _push_header_block(k0=k0, st_line=int(toks[st_start].line), bool_ops=b_ops, tern_ops=t_ops, st=mut(st))
+        else:
+            _handle_simple_stmt(k0=k0, ops=b_ops + t_ops, st=mut(st))
+
+    all_guards = FLAG_NESTED_DEF_CLASS | FLAG_NEG_INDEX | FLAG_BODY_ANN | FLAG_PARALLEL_LOOP | FLAG_FOR_ITER_NAME | FLAG_HAS_LOOP
+    final_flags = st.flags if st.exact_ok == 1 else ((st.flags | all_guards) & (~FLAG_EXACT_SIZE_OK))
+    return FnRec(fn_line=fn_line, name_start=name_start, name_len=name_len, logical_lines=st.lines, cx=st.cx, max_depth=st.max_d, deepest_line=st.deep_line, flags=final_flags, next_i=i)
+
+
+def is_parallel_decorator(src, toks, at_i) -> bool:
+    if at_i + 1 >= len(toks):
+        return False
+    t = toks[at_i + 1]
+    if int(t.kind) != TK_IDENT or int(t.length) != 8:
+        return False
+    return src[int(t.start):int(t.start) + 8] == "parallel"
+
+
+def append_fn_rec(out, rec) -> void:
+    out.append(rec.fn_line)
+    out.append(rec.name_start)
+    out.append(rec.name_len)
+    out.append(rec.logical_lines)
+    out.append(rec.cx)
+    out.append(rec.max_depth)
+    out.append(rec.deepest_line)
+    out.append(rec.flags)
+
+
+@export
+def scan_module(src: str_view) -> Vec[int]:
+    """Single-pass native scan returning flat 8-int records per top-level function."""
+    toks = [Token(kind=int32(0), start=int32(0), length=int32(0), line=int32(0), col=int32(0))] * 0
+    lex_source(src=src, toks=mut(toks))
+    out = [0] * 0
+    nt = len(toks)
+    i = 0
+    indent_depth = 0
+    pending_par = False
+    while i < nt:
+        k = int(toks[i].kind)
+        if k == TK_EOF:
+            break
+        if k == TK_INDENT:
+            indent_depth = indent_depth + 1
+            i = i + 1
+            continue
+        if k == TK_DEDENT:
+            if indent_depth > 0:
+                indent_depth = indent_depth - 1
+            i = i + 1
+            continue
+        if indent_depth == 0 and k == TK_AT:
+            if is_parallel_decorator(src=src, toks=toks, at_i=i):
+                pending_par = True
+            while i < nt and int(toks[i].kind) != TK_NL and int(toks[i].kind) != TK_EOF:
+                i = i + 1
+            if i < nt and int(toks[i].kind) == TK_NL:
+                i = i + 1
+            continue
+        if indent_depth == 0 and k == KW_DEF:
+            rec = analyze_one_func(src=src, toks=toks, def_i=i, has_par_dec=pending_par)
+            pending_par = False
+            append_fn_rec(out=mut(out), rec=rec)
+            i = rec.next_i
+            continue
+        if indent_depth == 0 and k != TK_NL:
+            pending_par = False
+        i = i + 1
+    return out
+
+
+@export
+def lex_tokens(src: str_view) -> Vec[int]:
+    """Export flat token stream [kind, start, length, line] * N for benchmarking/tooling."""
+    toks = [Token(kind=int32(0), start=int32(0), length=int32(0), line=int32(0), col=int32(0))] * 0
+    lex_source(src=src, toks=mut(toks))
+    out = [0] * 0
+    for t in toks:
+        out.append(int(t.kind))
+        out.append(int(t.start))
+        out.append(int(t.length))
+        out.append(int(t.line))
+    return out
+
+
+def emit_readability_ticket(jw, code, fn_name, line, metric_key, metric_val) -> void:
+    jw_begin_obj(mut(jw))
+    jw_str_field(mut(jw), "code", code)
+    jw_str_field(mut(jw), "function", fn_name)
+    jw_int_field(mut(jw), "line", line)
+    jw_int_field(mut(jw), metric_key, metric_val)
+    jw_end_obj(mut(jw))
+
+
+@export
+def scan_readability_json(src: str_view) -> Bytes:
+    """Emit PA_W060/E060/W061/E061/W062/E062 readability diagnostics as JSON via libpa.json."""
+    recs = scan_module(src)
+    jw = jw_new(512)
+    jw_begin_arr(mut(jw))
+    n = len(recs)
+    idx = 0
+    while idx + REC_STRIDE <= n:
+        fn_line = recs[idx]
+        ns = recs[idx + 1]
+        nl = recs[idx + 2]
+        lines = recs[idx + 3]
+        cx = recs[idx + 4]
+        depth = recs[idx + 5]
+        deep_line = recs[idx + 6]
+        fn_name = src[ns:ns + nl]
+        if lines > MAX_FUNC_LINES:
+            emit_readability_ticket(jw=mut(jw), code="PA_E060", fn_name=fn_name, line=fn_line, metric_key="lines", metric_val=lines)
+        elif lines > WARN_FUNC_LINES:
+            emit_readability_ticket(jw=mut(jw), code="PA_W060", fn_name=fn_name, line=fn_line, metric_key="lines", metric_val=lines)
+        if cx > MAX_COMPLEXITY:
+            emit_readability_ticket(jw=mut(jw), code="PA_E061", fn_name=fn_name, line=fn_line, metric_key="complexity", metric_val=cx)
+        elif cx > WARN_COMPLEXITY:
+            emit_readability_ticket(jw=mut(jw), code="PA_W061", fn_name=fn_name, line=fn_line, metric_key="complexity", metric_val=cx)
+        if depth > MAX_NESTING:
+            emit_readability_ticket(jw=mut(jw), code="PA_E062", fn_name=fn_name, line=deep_line, metric_key="depth", metric_val=depth)
+        elif depth > WARN_NESTING:
+            emit_readability_ticket(jw=mut(jw), code="PA_W062", fn_name=fn_name, line=deep_line, metric_key="depth", metric_val=depth)
+        idx = idx + REC_STRIDE
+    jw_end_arr(mut(jw))
+    return bytes_from_view(as_bytes(jw_view(jw)))
