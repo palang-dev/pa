@@ -118,7 +118,7 @@ class BundledToolchain:
         if self.use_bundled_sysroot() and self.sysroot_dir is not None:
             lib_dir = self.sysroot_dir / "lib"
             if lib_dir.is_dir():
-                flags += [f"-L{lib_dir}"]
+                flags += ["-B", str(lib_dir), f"-L{lib_dir}"]
         return flags
 
     def ir_flags(self) -> list[str]:

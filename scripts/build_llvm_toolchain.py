@@ -412,12 +412,10 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
     sr_inc.mkdir(parents=True, exist_ok=True)
     sr_lib.mkdir(parents=True, exist_ok=True)
 
-    src_inc = mingw_dir / "x86_64-w64-mingw32" / "include"
-    if not src_inc.is_dir():
-        src_inc = mingw_dir / "include"
-    src_lib = mingw_dir / "x86_64-w64-mingw32" / "lib"
-    if not src_lib.is_dir():
-        src_lib = mingw_dir / "lib"
+    inc_candidates = (mingw_dir / "x86_64-w64-mingw32" / "include", mingw_dir / "include")
+    src_inc = next((d for d in inc_candidates if (d / "windows.h").is_file()), None)
+    if src_inc is None:
+        src_inc = next((d for d in inc_candidates if d.is_dir()), mingw_dir / "include")
 
     prune_inc_prefixes = (
         "d2d", "d3d", "ddraw", "dinput", "dmusic", "dplay", "dsound", "dx", "gdiplus", "gl", "mf",
@@ -436,11 +434,15 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
         "crt2.o", "dllcrt2.o", "crtbegin.o", "crtend.o",
         "libmingw32.a", "libmingwex.a", "libucrt.a", "libucrtbase.a", "libmsvcrt.a", "libmoldname.a",
         "libkernel32.a", "libadvapi32.a", "libshell32.a", "libuser32.a", "libm.a",
-        "libwinpthread.a", "libgcc.a", "libgcc_eh.a",
+        "libwinpthread.a", "libpthread.a", "libgcc.a", "libgcc_eh.a",
     )
-    search_libs = [src_lib]
+    search_libs: list[Path] = []
+    for cand in (mingw_dir / "lib", mingw_dir / "x86_64-w64-mingw32" / "lib"):
+        if cand.is_dir() and cand not in search_libs:
+            search_libs.append(cand)
     for p in mingw_dir.rglob("libclang_rt.builtins*.a"):
-        search_libs.append(p.parent)
+        if p.parent not in search_libs:
+            search_libs.append(p.parent)
         shutil.copy2(p, sr_lib / p.name)
     for p in mingw_dir.rglob("libgcc.a"):
         if p.parent not in search_libs:
@@ -452,7 +454,13 @@ def bundle_windows_mingw_sysroot(out_root: Path, mingw_dir: Path) -> bool:
             p = d / name
             if p.is_file() and not (sr_lib / name).exists():
                 shutil.copy2(p, sr_lib / name)
-    return any(sr_lib.iterdir())
+    required = ("crt2.o", "libmingw32.a", "libmingwex.a", "libkernel32.a", "libmsvcrt.a")
+    missing = [name for name in required if not (sr_lib / name).is_file()]
+    if missing:
+        raise SystemExit(
+            f"ERROR: Windows MinGW sysroot missing required libs {missing} (searched {[str(d) for d in search_libs]})"
+        )
+    return True
 
 
 def _macos_sdk_path() -> Optional[str]:
