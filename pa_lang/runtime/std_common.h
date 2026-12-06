@@ -41,9 +41,11 @@
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define PA_TLS __thread
 #endif
@@ -132,7 +134,8 @@ static int pa_os_random_bytes(uint8_t *dst, size_t len) {
 #endif
 }
 
-/* Forward declaration for sandbox network check (implemented in std_io.c). */
+/* Forward declarations for sandbox policy checks (implemented in std_io.c). */
 static int pa_policy_check_net(const char *host, int port);
+static int pa_policy_check_exec(const char *program);
 
 #endif /* PA_STD_COMMON_H */

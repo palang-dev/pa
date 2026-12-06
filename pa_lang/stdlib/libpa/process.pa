@@ -1,0 +1,87 @@
+"""Cross-platform subprocess execution with RAII ProcCmd/ProcResult handles and capability sandbox."""
+
+
+def proc_cmd(program) -> ProcCmd:
+    return __pa_proc_cmd_new(program)
+
+
+def proc_arg(cmd, arg) -> void:
+    __pa_proc_cmd_arg(mut(cmd), arg)
+
+
+def proc_cwd(cmd, dir_path) -> void:
+    __pa_proc_cmd_cwd(mut(cmd), dir_path)
+
+
+def proc_env(cmd, key, val) -> void:
+    __pa_proc_cmd_env(mut(cmd), key, val)
+
+
+def proc_stdin(cmd, data) -> void:
+    __pa_proc_cmd_stdin(mut(cmd), data)
+
+
+def proc_timeout_ms(cmd, ms) -> void:
+    __pa_proc_cmd_timeout_ms(mut(cmd), ms)
+
+
+def proc_max_output(cmd, max_bytes) -> void:
+    __pa_proc_cmd_max_output(mut(cmd), max_bytes)
+
+
+def proc_run(cmd) -> ProcResult:
+    return __pa_proc_run(cmd)
+
+
+def proc_run_0(program) -> ProcResult:
+    cmd = __pa_proc_cmd_new(program)
+    return __pa_proc_run(cmd)
+
+
+def proc_run_1(program, a1) -> ProcResult:
+    cmd = __pa_proc_cmd_new(program)
+    __pa_proc_cmd_arg(mut(cmd), a1)
+    return __pa_proc_run(cmd)
+
+
+def proc_run_2(program, a1, a2) -> ProcResult:
+    cmd = __pa_proc_cmd_new(program)
+    __pa_proc_cmd_arg(mut(cmd), a1)
+    __pa_proc_cmd_arg(mut(cmd), a2)
+    return __pa_proc_run(cmd)
+
+
+def proc_ok(res) -> bool:
+    return __pa_proc_ok(res)
+
+
+def proc_exit_code(res) -> int:
+    return __pa_proc_exit_code(res)
+
+
+def proc_timed_out(res) -> bool:
+    return __pa_proc_timed_out(res)
+
+
+def proc_stdout(res) -> str_view:
+    return __pa_proc_stdout(res)
+
+
+def proc_stderr(res) -> str_view:
+    return __pa_proc_stderr(res)
+
+
+def proc_stdout_bytes(res) -> bytes_view:
+    return __pa_proc_stdout_bytes(res)
+
+
+def proc_stderr_bytes(res) -> bytes_view:
+    return __pa_proc_stderr_bytes(res)
+
+
+def proc_error(res) -> str_view:
+    return __pa_proc_error(res)
+
+
+def proc_which(program) -> String:
+    return __pa_proc_which(program)

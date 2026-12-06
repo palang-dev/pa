@@ -12,6 +12,7 @@ typedef struct {
     int allow_write_all;
     int allow_env_all;
     int allow_net_all;
+    int allow_exec_all;
     char *read_roots[PA_MAX_RULES];
     int n_read;
     char *write_roots[PA_MAX_RULES];
@@ -20,6 +21,8 @@ typedef struct {
     int n_env;
     char *net_hosts[PA_MAX_RULES];
     int n_net;
+    char *exec_progs[PA_MAX_RULES];
+    int n_exec;
 } PaIoPolicy;
 
 static PaIoPolicy g_pol = {0};
@@ -132,11 +135,13 @@ static void pa_policy_init(void) {
     const char *aw = getenv("PA_ALLOW_WRITE");
     const char *ae = getenv("PA_ALLOW_ENV");
     const char *an = getenv("PA_ALLOW_NET");
-    if (ar || aw || ae || an) g_pol.sandbox = 1;
+    const char *ax = getenv("PA_ALLOW_EXEC");
+    if (ar || aw || ae || an || ax) g_pol.sandbox = 1;
     pa_policy_add_list(ar, g_pol.read_roots, &g_pol.n_read, &g_pol.allow_read_all, 1);
     pa_policy_add_list(aw, g_pol.write_roots, &g_pol.n_write, &g_pol.allow_write_all, 1);
     pa_policy_add_list(ae, g_pol.env_keys, &g_pol.n_env, &g_pol.allow_env_all, 0);
     pa_policy_add_list(an, g_pol.net_hosts, &g_pol.n_net, &g_pol.allow_net_all, 0);
+    pa_policy_add_list(ax, g_pol.exec_progs, &g_pol.n_exec, &g_pol.allow_exec_all, 0);
 }
 
 static int pa_policy_deny(const char *kind, const char *target) {
@@ -188,6 +193,33 @@ static int pa_policy_check_net(const char *host, int port) {
         }
     }
     return pa_policy_deny("net", hostport);
+}
+
+static int pa_policy_check_exec(const char *program) {
+    pa_policy_init();
+    if (!g_pol.sandbox || g_pol.allow_exec_all) return 0;
+    if (!program || !*program) return pa_policy_deny("exec", "");
+    const char *base = program;
+    for (const char *q = program; *q; q++) {
+        if (*q == '/' || *q == '\\') base = q + 1;
+    }
+    for (int i = 0; i < g_pol.n_exec; i++) {
+        if (strcmp(g_pol.exec_progs[i], program) == 0 || strcmp(g_pol.exec_progs[i], base) == 0) {
+            return 0;
+        }
+    }
+    return pa_policy_deny("exec", program);
+}
+
+int64_t pa_io_allow_exec(const char *p, int64_t n) {
+    pa_policy_init();
+    if (g_pol.locked) { pa_io_set_err(-EPERM, "PermissionError: I/O policy is locked"); return -EPERM; }
+    if (pa_has_nul(p, n)) return -EINVAL;
+    char *s = pa_cstr_dup(p, n);
+    if (strcmp(s, "*") == 0) { g_pol.allow_exec_all = 1; free(s); return 0; }
+    if (g_pol.n_exec >= PA_MAX_RULES) { free(s); return -ENOSPC; }
+    g_pol.exec_progs[g_pol.n_exec++] = s;
+    return 0;
 }
 
 void pa_io_enable_sandbox(void) {
