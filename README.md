@@ -33,24 +33,24 @@
 
 ---
 
-## Quick Decision Guide
+## Is Pa for You?
 
-Pa is designed for **AI-authored native kernels and standalone tools that humans can white-box audit in seconds**.
+Think of Pa as **native speed written by AI, audited by you over a cup of coffee**.
 
-### When to Choose Pa
+### Grab Pa if...
 
-1. **You enjoy coding with AI** — Built around an **AI-Native Workflow** with AST auto-fixes (`pac check --fix`), structured JSON repair tickets (`pac check --ai-diagnostic --compact`), and bundled coding-agent skills (`pac skill --install`) so agents write and self-heal native code deterministically.
-2. **You want second-level white-box code auditing** — **100% standard Python syntax** (`ast.parse`-compatible) with **zero type annotations inside function bodies**, explicit call-site `mut(...)`, compiler-enforced readability/complexity guardrails, and LSP hover memory-audit cards.
-3. **You want lean memory and native execution speed** — **Flat contiguous memory layouts** (stack arrays, RAII `Vec`, flat CSR `Vec[Vec[T]]`, zero-copy `span[T]` over `PyBUF_READ`) compiled via **AOT LLVM `-O2` with loop fusion**—no GC pauses, no JIT warmup, ~50 KB zero-dependency `.so`/`.pyd` extensions, and ~1.7 MB standalone Peak RSS.
-4. **You want safe defaults and sensitive-data protection** — Whole-program **static type inference**, **deterministic RAII automatic memory management** (raw pointers disabled by default via `PA_E006`), compile-time borrow & `@parallel` data-race checks (`PA_E041`/`PA_E042`), plus built-in **sensitive-data anti-leak and cache-isolation hygiene**: non-elidable `zeroize(mut(buf))` wiping, constant-time `ct_eq(a, b)`, production fault payload redaction by default, private `0700`-isolated fast-lane `.so` caching (rejecting symlinked or shared-writable paths), and `.paw` static security audits (`PA_E091`).
-5. **You are open to trying something new** — Leave behind multi-GB native SDKs, verbose lifetime/FFI ceremony, and slow cold builds; install a single **~25 MB** wheel and experience smooth, sub-second native development built for the AI era.
+1. **You already code with AI** — Built-in skills (`pac skill`), auto-fixes (`pac check --fix`), and structured JSON diagnostics let your agent write and self-heal native code instead of burning tokens guessing compiler prose.
+2. **You want to review code in seconds** — Plain Python syntax with zero type noise inside function bodies. Read the logic at a glance; hover in VS Code only when you care about memory layout.
+3. **You care about speed and lean RAM** — Flat contiguous memory, zero-copy Python interop, and AOT LLVM `-O2` loop fusion—without GC pauses, JIT warmup, or heavy artifacts (~50 KB `.so`, ~1.7 MB binary RSS).
+4. **You want safe defaults without the ceremony** — Static type inference, automatic RAII cleanup, race-free `@parallel` loops, plus built-in secret hygiene (`zeroize`, `ct_eq`, redacted prod fault dumps, isolated `0700` cache).
+5. **You're feeling adventurous** — Skip multi-GB SDKs and lifetime wrestling; one ~25 MB `pip install` gives you sub-second native builds tailored for the AI era.
 
-### When NOT to Choose Pa
+### Skip Pa if...
 
-1. **You want a purely human, hand-written from-scratch coding experience** — Pa is purpose-built for **AI-generated code with human white-box auditing**, prioritizing strict compiler guardrails, constrained syntax, and machine-readable repair loops over free-form manual authoring ergonomics.
-2. **You are building standard Web / networked backend services** — I/O-bound business logic, HTTP routing, and service orchestration belong in frameworks like FastAPI, Node.js, or Go; keep those frameworks at the edge and use Pa for the **core compute kernels** underneath (via `--shared` extensions or `.paw` bridges).
+1. **You enjoy hand-crafting every line from scratch** — Pa is tuned for *AI writes, human audits*, so its strict guardrails and tight syntax will feel bossy if you prefer free-form manual coding.
+2. **You're building a typical Web / API backend** — Keep FastAPI, Node.js, or Go in charge of HTTP, auth, and I/O; only call Pa when a hot compute loop starts hurting.
 
-> Looking for reproducible speed, Peak RSS, and zero-copy boundary benchmarks? See [benchmarks](https://github.com/palang-dev/pa/tree/main/benchmarks) and [palang.dev](https://palang.dev/).
+> Want the full numbers? Reproducible speed, Peak RSS, and zero-copy benchmarks live in [benchmarks](https://github.com/palang-dev/pa/tree/main/benchmarks) and on [palang.dev](https://palang.dev/).
 
 ### Where Pa Fits in the Python Stack
 
