@@ -20,21 +20,30 @@ def _read(name: str) -> str:
 
 
 def test_internal_links_and_anchors_resolve():
-    pages = {p.name: p.read_text(encoding="utf-8") for p in SITE.glob("*.html")}
-    ids = {n: set(re.findall(r'\bid="([^"]+)"', t)) for n, t in pages.items()}
+    html_files = sorted(SITE.rglob("*.html"))
+    pages = {p.relative_to(SITE).as_posix(): p.read_text(encoding="utf-8") for p in html_files}
+    ids = {rel: set(re.findall(r'\bid="([^"]+)"', t)) for rel, t in pages.items()}
     bad = []
-    for name, text in pages.items():
+    for p in html_files:
+        rel = p.relative_to(SITE).as_posix()
+        text = pages[rel]
         for m in re.finditer(r'href="([^"#:]*)(?:#([^"]*))?"', text):
-            target, anchor = m.group(1) or name, m.group(2)
-            if "${" in target:  # JS template literal, not a real link
+            raw_target, anchor = m.group(1), m.group(2)
+            if "${" in raw_target:  # JS template literal, not a real link
                 continue
-            if target.endswith(".html"):
-                if target not in pages:
-                    bad.append((name, target))
-                elif anchor and anchor not in ids[target]:
-                    bad.append((name, f"{target}#{anchor}"))
-            elif target and not (SITE / target).exists():
-                bad.append((name, target))
+            resolved = (p.parent / raw_target).resolve() if raw_target else p.resolve()
+            try:
+                target_rel = resolved.relative_to(SITE.resolve()).as_posix()
+            except ValueError:
+                bad.append((rel, raw_target))
+                continue
+            if target_rel.endswith(".html"):
+                if target_rel not in pages:
+                    bad.append((rel, raw_target))
+                elif anchor and anchor not in ids[target_rel]:
+                    bad.append((rel, f"{raw_target}#{anchor}"))
+            elif raw_target and not resolved.exists():
+                bad.append((rel, raw_target))
     assert not bad, bad
 
 
@@ -152,13 +161,15 @@ def test_brand_disambiguation_canonical_and_social_meta():
 
 
 def test_no_split_extensionless_urls():
-    split_re = re.compile(r"https://palang\.dev/(?:quickstart|libpa|architecture(?:-[a-z]+)?|diagnostics)(?:[^.\w-]|$)")
+    split_re = re.compile(r"https://palang\.dev/(?:(?:zh|ja)/)?(?:quickstart|libpa|architecture(?:-[a-z]+)?|diagnostics)(?:[^.\w-]|$)")
     targets = [
-        *SITE.glob("*.html"),
+        *SITE.rglob("*.html"),
         SITE / "sitemap.xml",
         SITE / "llms.txt",
         SITE / "llms-full.txt",
         ROOT / "README.md",
+        ROOT / "README.zh-CN.md",
+        ROOT / "README.ja.md",
         ROOT / "QUICKSTART.md",
         ROOT / "pyproject.toml",
     ]
@@ -185,3 +196,41 @@ def test_llms_txt_has_syntax_invariants_and_all_diagnostic_codes():
     assert "## Diagnostic Codes Quick Reference" in llms
     for code in sorted(CATALOG):
         assert f"`{code}`" in llms and f"https://palang.dev/diagnostics.html#{code}" in llms, code
+
+
+def test_i18n_pages_are_up_to_date_and_preserve_code_and_taglines():
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_i18n_pages.py"), "--check"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    taglines = {
+        "en": "Less code means lower bills.",
+        "zh": "更少的代码意味着更少的账单。",
+        "ja": "コードが少ないほど、APIコストも下がる。",
+    }
+    assert taglines["en"] in _read("index.html")
+    sitemap = _read("sitemap.xml")
+
+    for locale, html_lang, og_loc in (("zh", "zh-CN", "zh_CN"), ("ja", "ja", "ja_JP")):
+        for page in ("index.html", "quickstart.html", "libpa.html"):
+            en_txt = _read(page)
+            loc_txt = (SITE / locale / page).read_text(encoding="utf-8")
+            assert f'<html lang="{html_lang}"' in loc_txt, (locale, page)
+            assert f'<meta property="og:locale" content="{og_loc}"' in loc_txt, (locale, page)
+            expected_url = f"https://palang.dev/{locale}/" + ("" if page == "index.html" else page)
+            assert f'<link rel="canonical" href="{expected_url}"' in loc_txt, (locale, page)
+            assert f"<loc>{expected_url}</loc>" in sitemap, (locale, page)
+            assert 'hreflang="en"' in loc_txt and 'hreflang="zh-Hans"' in loc_txt and 'hreflang="ja"' in loc_txt
+            assert "Pa Programming Language" in loc_txt and "palang" in loc_txt
+            # Every <pre> block and data-copy payload must remain byte-for-byte identical
+            assert re.findall(r"<pre\b[^>]*>.*?</pre>", loc_txt, re.S) == re.findall(r"<pre\b[^>]*>.*?</pre>", en_txt, re.S), (locale, page)
+            assert re.findall(r'data-copy="[^"]*"', loc_txt) == re.findall(r'data-copy="[^"]*"', en_txt), (locale, page)
+        assert taglines[locale] in (SITE / locale / "index.html").read_text(encoding="utf-8")
+
+
+def test_trilingual_readmes_exist_and_cross_link():
+    for fname in ("README.md", "README.zh-CN.md", "README.ja.md"):
+        txt = (ROOT / fname).read_text(encoding="utf-8")
+        assert "README.md" in txt and "README.zh-CN.md" in txt and "README.ja.md" in txt, fname
+    assert "更少的代码意味着更少的账单。" in (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+    assert "コードが少ないほど、APIコストも下がる。" in (ROOT / "README.ja.md").read_text(encoding="utf-8")

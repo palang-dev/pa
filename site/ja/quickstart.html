@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>クイックスタート — Pa Programming Language (palang)</title>
+  <link rel="icon" type="image/png" href="../pa-icon-128.png" />
+  <link rel="apple-touch-icon" href="../pa-icon-128.png" />
+  <meta name="theme-color" content="#09090B" />
+  <meta
+    name="description"
+    content="Pa Programming Language (palang) クイックスタート：60秒 AI ワークフロー、スタンドアロン LLVM ネイティブビルド、ctypes 不要の Python .so 拡張、人間向けホワイトボックス監査チートシート。"
+  />
+  <link rel="canonical" href="https://palang.dev/ja/quickstart.html" />
+  <link rel="alternate" hreflang="en" href="https://palang.dev/quickstart.html" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://palang.dev/zh/quickstart.html" />
+  <link rel="alternate" hreflang="ja" href="https://palang.dev/ja/quickstart.html" />
+  <link rel="alternate" hreflang="x-default" href="https://palang.dev/quickstart.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:locale" content="ja_JP" />
+  <meta property="og:site_name" content="Pa Programming Language (palang)" />
+  <meta property="og:title" content="クイックスタート — Pa Programming Language (palang)" />
+  <meta property="og:description" content="Pa Programming Language (palang) のコンパイラ pac を導入し、同梱 AI Skills を使って60秒で LLVM ネイティブバイナリや直接 import 可能な Python .so を出荷。" />
+  <meta property="og:url" content="https://palang.dev/ja/quickstart.html" />
+  <meta property="og:image" content="https://palang.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Pa Programming Language (palang) Quickstart — 60-second AI workflow and LLVM native builds" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="クイックスタート — Pa Programming Language (palang)" />
+  <meta name="twitter:description" content="Pa Programming Language (palang) のコンパイラ pac を導入し、同梱 AI Skills を使って60秒で LLVM ネイティブバイナリや直接 import 可能な Python .so を出荷。" />
+  <meta name="twitter:image" content="https://palang.dev/og-image.png" />
+  <meta name="twitter:image:alt" content="Pa Programming Language (palang) Quickstart — 60-second AI workflow and LLVM native builds" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "Quickstart — Pa Programming Language (palang)",
+          "description": "Quickstart for the Pa Programming Language (palang): 60-second AI workflow, standalone LLVM native builds, zero-ctypes Python .so extensions, and human review cheatsheet.",
+          "url": "https://palang.dev/quickstart.html",
+          "image": "https://palang.dev/og-image.png",
+          "author": { "@type": "Organization", "name": "Pa Authors", "url": "https://palang.dev/" }
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            { "@type": "ListItem", "position": 1, "name": "Pa Programming Language (palang)", "item": "https://palang.dev/" },
+            { "@type": "ListItem", "position": 2, "name": "Quickstart", "item": "https://palang.dev/quickstart.html" }
+          ]
+        }
+      ]
+    }
+  </script>
+
+  <!-- Fonts: Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Precompiled Tailwind CSS -->
+  <link rel="stylesheet" href="../styles.css" />
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+
+    body {
+      background-color: #09090B;
+      color: #FAFAFA;
+      font-family: 'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    /* Subtle 1px engineering grid with radial fade-out mask */
+    .hero-grid {
+      background-size: 48px 48px;
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+      -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 0%, #000 35%, transparent 100%);
+      mask-image: radial-gradient(ellipse 75% 65% at 50% 0%, #000 35%, transparent 100%);
+    }
+
+    .hairline {
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    /* Strict monochrome + single lavender accent syntax classes */
+    .tok-kw { color: #C4B5FD; }
+    .tok-id { color: #FAFAFA; }
+    .tok-op { color: #A1A1AA; }
+    .tok-cm { color: #52525B; }
+
+    pre::-webkit-scrollbar {
+      height: 6px;
+    }
+    pre::-webkit-scrollbar-track {
+      background: #111113;
+    }
+    pre::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body class="bg-canvas text-ink-primary selection:bg-accent selection:text-canvas">
+
+  <!-- 1. MINIMAL NAVBAR -->
+  <header class="sticky top-0 z-50 bg-canvas border-b hairline">
+    <div class="max-w-6xl mx-auto h-14 px-6 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <a
+          href="index.html"
+          class="font-mono font-semibold text-sm tracking-tight text-ink-primary flex items-center gap-2"
+        >
+          <img
+            src="../pa-icon-128.png"
+            alt="Pa Programming Language (palang) logo"
+            width="28"
+            height="28"
+            decoding="async"
+            class="w-7 h-7 rounded border hairline object-cover"
+          />
+        </a>
+        <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
+          v0.1.2 · MIT
+        </span>
+      </div>
+
+      <nav class="hidden sm:flex items-center gap-6 text-xs font-medium text-ink-secondary">
+        <a href="quickstart.html" class="text-ink-primary">
+          クイックスタート
+        </a>
+        <a href="libpa.html" class="hover:text-ink-primary transition-colors">
+          libpa
+        </a>
+        <a href="../architecture.html" class="hover:text-ink-primary transition-colors">
+          アーキテクチャ
+        </a>
+        <a href="../diagnostics.html" class="hover:text-ink-primary transition-colors">
+          診断リファレンス
+        </a>
+        <a href="index.html#benchmarks" class="hover:text-ink-primary transition-colors">
+          ベンチマーク
+        </a>
+        <a
+          href="https://github.com/palang-dev/pa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 hover:text-ink-primary transition-colors"
+        >
+          <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+          <span>GitHub</span>
+        </a>
+        <div class="inline-flex items-center gap-1.5 pl-4 border-l hairline font-mono text-[11px]" role="navigation" aria-label="Language">
+          <a href="../quickstart.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+          <span class="text-ink-muted select-none">&middot;</span>
+          <a href="../zh/quickstart.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+          <span class="text-ink-muted select-none">&middot;</span>
+          <span class="text-accent font-semibold" aria-current="page">日本語</span>
+        </div>
+      </nav>
+
+      <button
+        id="mobile-menu-btn"
+        type="button"
+        aria-label="ナビゲーションを切り替え"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+        class="sm:hidden inline-flex items-center justify-center w-9 h-9 rounded-md border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors"
+      >
+        <svg id="menu-icon-open" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+        </svg>
+        <svg id="menu-icon-close" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <nav id="mobile-menu" aria-label="モバイルナビゲーション" class="hidden sm:hidden border-t hairline bg-canvas px-6 py-3 space-y-1 text-sm font-medium text-ink-secondary">
+      <a href="quickstart.html" class="block py-2 text-ink-primary">クイックスタート</a>
+      <a href="libpa.html" class="block py-2 hover:text-ink-primary transition-colors">libpa</a>
+      <a href="../architecture.html" class="block py-2 hover:text-ink-primary transition-colors">アーキテクチャ</a>
+        <a href="../diagnostics.html" class="block py-2 hover:text-ink-primary transition-colors">診断リファレンス</a>
+      <a href="index.html#benchmarks" class="block py-2 hover:text-ink-primary transition-colors">ベンチマーク</a>
+      <a
+        href="https://github.com/palang-dev/pa"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="flex items-center gap-1.5 py-2 hover:text-ink-primary transition-colors"
+      >
+        <i data-lucide="star" class="w-3.5 h-3.5 text-ink-muted"></i>
+        <span>GitHub</span>
+      </a>
+      <div class="pt-2 mt-2 border-t hairline flex items-center gap-2 font-mono text-xs" role="navigation" aria-label="Language">
+        <a href="../quickstart.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>
+        <span class="text-ink-muted select-none">&middot;</span>
+        <a href="../zh/quickstart.html" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>
+        <span class="text-ink-muted select-none">&middot;</span>
+        <span class="text-accent font-semibold" aria-current="page">日本語</span>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+
+    <!-- 2. HERO / SECTION 01: 60-SECOND AI WORKFLOW -->
+    <section id="ai-workflow" class="relative overflow-hidden border-b hairline">
+      <div class="hero-grid pointer-events-none absolute inset-0" aria-hidden="true"></div>
+
+      <div class="relative max-w-6xl mx-auto px-6 pt-14 pb-16 lg:pt-20 lg:pb-20">
+        <!-- Header + Anchor Strip -->
+        <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-10 border-b hairline">
+          <div class="max-w-2xl">
+            <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-5">
+              <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
+              <span>Pa Programming Language (palang) · 60秒セットアップ · pac v0.1.2 · CPython 3.10–3.14</span>
+            </div>
+            <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.12] text-ink-primary">
+              クイックスタート
+            </h1>
+            <p class="mt-3 text-sm sm:text-[15px] leading-relaxed text-ink-secondary">
+              <strong class="text-ink-primary font-medium">Pa Programming Language (palang)</strong> を始めましょう — AI が書き、人間が軽快に監査できます。<code class="font-mono text-xs text-ink-primary">pac</code> をインストールして同梱 Agent Skills を読み込めば、分厚い文法マニュアルを暗記せずともネイティブ LLVM 成果物を出荷できます。
+            </p>
+          </div>
+
+          <nav aria-label="Quickstart sections" class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <a href="#ai-workflow" class="px-2.5 py-1.5 rounded border border-accent/40 bg-accent/10 text-accent transition-colors">
+              01 · 60秒 AI ワークフロー
+            </a>
+            <a href="#deep-dive" class="px-2.5 py-1.5 rounded border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors">
+              02 · 手動ワークフロー詳細
+            </a>
+            <a href="#cheatsheet" class="px-2.5 py-1.5 rounded border hairline bg-surface text-ink-secondary hover:text-ink-primary transition-colors">
+              03 · 人間レビュー・チートシート
+            </a>
+          </nav>
+        </div>
+
+        <!-- Section 01 Label -->
+        <div id="install" class="mt-10 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-1.5">
+              01 / 60秒 AI ワークフロー
+            </p>
+            <h2 class="text-xl sm:text-2xl font-semibold tracking-tight text-ink-primary">
+              ゼロから LLVM ネイティブ成果物まで3ステップ。
+            </h2>
+          </div>
+          <span class="font-mono text-[11px] text-ink-muted">Linux · macOS · Windows</span>
+        </div>
+
+        <!-- 3-Step Minimalist Workflow Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+          <!-- Step 1: Install & Doctor -->
+          <div class="lg:col-span-5 bg-surface border hairline rounded-md flex flex-col justify-between overflow-hidden">
+            <div class="p-5">
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <span class="font-mono text-[11px] text-accent font-semibold">STEP 01 · インストールと環境チェック</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4] tabular-nums">~25 MB wheel &middot; ~15s</span>
+              </div>
+              <p class="text-xs leading-relaxed text-ink-secondary mb-4">
+                約 <strong class="text-ink-primary font-medium">25 MB</strong> の単一ダウンロードだけで、自己完結型の軽量 LLVM コンパイラ、<code class="font-mono text-ink-primary">pac</code> CLI、LSP サーバー、同梱 Skills がすべて揃います&mdash;<code class="font-mono text-ink-primary">rustup</code>/<code class="font-mono text-ink-primary">cargo</code> 等の別ツールチェイン管理、巨大 SDK、数 GB の JIT ランタイムは不要です。<code class="font-mono text-ink-primary">pac doctor</code> で環境を確認できます。
+              </p>
+              <div class="bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>terminal</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="pip install pa-compiler&#10;pac doctor"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pip install pa-compiler</span>
+<span class="tok-op">$</span> <span class="tok-id">pac doctor</span></code></pre>
+              </div>
+            </div>
+            <div class="px-5 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">clang / gcc / cl</span>、LLVM バックエンド、CPython ヘッダを自動検証。
+            </div>
+          </div>
+
+          <!-- Step 2: One-Click Agent Skills -->
+          <div id="skills" class="lg:col-span-7 bg-surface border hairline rounded-md flex flex-col justify-between overflow-hidden">
+            <div class="p-5">
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <span class="font-mono text-[11px] text-accent font-semibold">STEP 02 · 同梱 AGENT SKILLS を導入</span>
+                <span class="font-mono text-[11px] text-[#5EEAD4]">4つのスキルを同梱</span>
+              </div>
+              <p class="text-xs leading-relaxed text-ink-secondary mb-4">
+                同梱された4つの英語単一ソース <code class="font-mono text-ink-primary">SKILL.md</code> を1コマンドで導入できます。対応先：<code class="font-mono text-ink-primary">claude</code>、<code class="font-mono text-ink-primary">cursor</code>、<code class="font-mono text-ink-primary">codex</code>、<code class="font-mono text-ink-primary">copilot</code>、<code class="font-mono text-ink-primary">github</code>、<code class="font-mono text-ink-primary">antigravity</code>、または任意ディレクトリ。
+              </p>
+              <div class="bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>全スキルを一括導入（デフォルト：全種）</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="pac skill --install claude"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pac skill --install claude</span>            <span class="tok-cm"># project-local (.claude/skills/)</span>
+<span class="tok-op">$</span> <span class="tok-id">pac skill --install cursor --global</span>   <span class="tok-cm"># user-global (~/.cursor/skills/)</span>
+<span class="tok-op">$</span> <span class="tok-id">pac skill --list</span>                      <span class="tok-cm"># pa-coder · pa-py · py-to-pa · cpp-to-pa</span></code></pre>
+              </div>
+
+              <!-- Real Bundled Skill Pills -->
+              <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono text-[11px]">
+                <div class="bg-canvas border hairline rounded px-3 py-2">
+                  <div class="text-accent font-semibold">pa-coder</div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">新規 Pa プロジェクトと <code class="font-mono text-ink-secondary">.paw</code> 設計</div>
+                </div>
+                <div class="bg-canvas border hairline rounded px-3 py-2">
+                  <div class="text-[#5EEAD4] font-semibold">pa-py</div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">Python インプレース Fast Lane（<code class="font-mono text-ink-secondary">from pa_lang import pa</code>）と <code class="font-mono text-ink-secondary">loop-template/</code></div>
+                </div>
+                <div class="bg-canvas border hairline rounded px-3 py-2">
+                  <div class="text-[#5EEAD4] font-semibold">py-to-pa</div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">Python モジュールを丸ごとネイティブ <code class="font-mono text-ink-secondary">.so</code> へ移植</div>
+                </div>
+                <div class="bg-canvas border hairline rounded px-3 py-2">
+                  <div class="text-ink-primary font-semibold">cpp-to-pa</div>
+                  <div class="text-ink-muted mt-0.5 font-sans text-[11px]">C++ コードをフラット RAII の <code class="font-mono text-ink-secondary">.pa</code> へ移行</div>
+                </div>
+              </div>
+            </div>
+            <div class="px-5 py-2.5 border-t hairline bg-canvas/50 font-mono text-[11px] text-ink-muted">
+              スキル名を省略すると全4種を導入、個別指定も可能です（例：<span class="text-ink-secondary">pac skill pa-py --install codex</span>）。
+            </div>
+          </div>
+
+          <!-- Step 3: Prompt Your AI -->
+          <div class="lg:col-span-12 bg-surface border hairline rounded-md overflow-hidden">
+            <div class="px-5 py-3 border-b hairline bg-canvas flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+              <span class="text-accent font-semibold">STEP 03 · エージェントへ指示を出す</span>
+              <span class="text-ink-muted">いずれかのプロンプトをコピーして Claude Code・Cursor・Codex・Copilot に貼り付け</span>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.08]">
+              <!-- Prompt A: Pure Pa Standalone -->
+              <div class="p-5 flex flex-col justify-between gap-4">
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-2.5">
+                    <span class="font-mono text-[11px] text-ink-primary font-semibold">プロンプト A · スタンドアロン純 PA プログラム</span>
+                    <span class="font-mono text-[10px] text-accent border border-accent/30 bg-accent/10 px-1.5 py-0.5 rounded">pa-coder</span>
+                  </div>
+                  <p class="font-mono text-xs leading-relaxed text-ink-secondary bg-canvas border hairline rounded p-3.5">
+                    &ldquo;Write a standalone Pa program in main.pa that computes a 100k-point moving average, verify it with pac check --ai-diagnostic, and execute it directly with pac run --mode prod main.pa.&rdquo;
+                  </p>
+                  <div class="mt-3 bg-canvas border hairline rounded overflow-hidden">
+                    <div class="px-3 py-1.5 border-b hairline font-mono text-[10px] text-ink-muted uppercase tracking-wider">
+                      実行方法
+                    </div>
+                    <pre class="px-3 py-2 font-mono text-[11px] leading-relaxed overflow-x-auto"><code><span class="tok-op">$</span> <span class="tok-id">pac run main.pa</span></code></pre>
+                  </div>
+                </div>
+                <div class="flex justify-end">
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border hairline bg-canvas px-2.5 py-1 rounded transition-colors cursor-pointer"
+                    data-copy="Write a standalone Pa program in main.pa that computes a 100k-point moving average, verify it with pac check --ai-diagnostic, and execute it directly with pac run --mode prod main.pa."
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>プロンプトをコピー</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Prompt B: Python .so / .pyd Accelerator -->
+              <div class="p-5 flex flex-col justify-between gap-4">
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-2.5">
+                    <span class="font-mono text-[11px] text-ink-primary font-semibold">プロンプト B · PYTHON .SO / .PYD 高速化拡張</span>
+                    <span class="font-mono text-[10px] text-[#5EEAD4] border border-[#5EEAD4]/30 bg-[#5EEAD4]/10 px-1.5 py-0.5 rounded">py-to-pa</span>
+                  </div>
+                  <p class="font-mono text-xs leading-relaxed text-ink-secondary bg-canvas border hairline rounded p-3.5">
+                    &ldquo;Port the hot loop in scorer.py to an @export Pa kernel using py-to-pa, compile it with pac build --shared into a self-contained direct-import .so / .pyd module (scorer_pa), and verify output parity against Python.&rdquo;
+                  </p>
+                  <div class="mt-3 bg-canvas border hairline rounded overflow-hidden">
+                    <div class="px-3 py-1.5 border-b hairline font-mono text-[10px] text-ink-muted uppercase tracking-wider">
+                      Python からの呼び出し方
+                    </div>
+                    <pre class="px-3 py-2 font-mono text-[11px] leading-relaxed overflow-x-auto"><code><span class="tok-kw">import</span> <span class="tok-id">scorer_pa</span>
+<span class="tok-id">result</span> <span class="tok-op">=</span> <span class="tok-id">scorer_pa</span><span class="tok-op">.</span><span class="tok-id">score_batch</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">)</span></code></pre>
+                  </div>
+                </div>
+                <div class="flex justify-end">
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-secondary hover:text-ink-primary border hairline bg-canvas px-2.5 py-1 rounded transition-colors cursor-pointer"
+                    data-copy="Port the hot loop in scorer.py to an @export Pa kernel using py-to-pa, compile it with pac build --shared into a self-contained direct-import .so / .pyd module (scorer_pa), and verify output parity against Python."
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>プロンプトをコピー</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Closing Callout Footer -->
+            <div class="px-5 py-4 border-t border-accent/25 bg-accent/[0.04] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p class="text-sm font-semibold text-ink-primary">
+                  準備はこれだけ。あとは AI に任せましょう。
+                </p>
+                <p class="text-xs text-ink-secondary mt-0.5">
+                  スキルを導入すれば、エージェントは Pa のアノテーションレス構文、<code class="font-mono text-ink-primary">mut()</code> 借用ルール、<code class="font-mono text-ink-primary">pac check --ai-diagnostic</code> による決定論的 JSON 自己修復ループを即座に運用できます&mdash;事前の文法暗記は不要です。
+                </p>
+              </div>
+              <a
+                href="#cheatsheet"
+                class="shrink-0 inline-flex items-center gap-1.5 font-mono text-xs text-accent hover:text-[#D4C8FE] transition-colors"
+              >
+                <span>人間レビュー・チートシートへ</span>
+                <i data-lucide="arrow-down" class="w-3.5 h-3.5"></i>
+              </a>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. SECTION 02: MANUAL DEEP DIVE (TWO PATHS) -->
+    <section id="deep-dive" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-20">
+        <div class="mb-10 max-w-3xl">
+          <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+            02 / 手動ワークフロー詳細
+          </p>
+          <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
+            2つの本番ワークフローを、同一コンパイラで。
+          </h2>
+          <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
+            <code class="font-mono text-xs text-ink-primary">pac</code> を直接操作したい場合は、スタンドアロン <code class="font-mono text-xs text-ink-primary">.pa</code> 実行と既存 Python コードベース向けネイティブ拡張ビルドの2経路を選べます。
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+
+          <!-- PATH A: Pure Pa Standalone -->
+          <article id="standalone" class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <span class="font-mono text-[11px] text-accent font-semibold">ルート A · 純 PA スタンドアロン実行</span>
+                <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
+                  0 GC · LLVM -O2
+                </span>
+              </div>
+              <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
+                依存ゼロのネイティブ実行バイナリを生成
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                純粋な <code class="font-mono text-xs text-ink-primary">.pa</code> プログラムは LLVM で直接ネイティブ機械語へコンパイルされます&mdash;インタプリタ不要、<code class="font-mono text-xs text-ink-primary">libpython</code> リンクなし、GC 停止ゼロです。
+              </p>
+
+              <!-- Code: main.pa -->
+              <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>main.pa</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="def sum_squares(n) -> float:&#10;    total = 0.0&#10;    for i in range(n):&#10;        x = float(i) * 0.001&#10;        total += x * x&#10;    return total&#10;&#10;def main() -> int:&#10;    print(sum_squares(100000))&#10;    return 0"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">def</span> <span class="tok-id">sum_squares</span><span class="tok-op">(</span><span class="tok-id">n</span><span class="tok-op">) -&gt;</span> <span class="tok-id">float</span><span class="tok-op">:</span>
+    <span class="tok-id">total</span> <span class="tok-op">=</span> <span class="tok-id">0.0</span>
+    <span class="tok-kw">for</span> <span class="tok-id">i</span> <span class="tok-kw">in</span> <span class="tok-id">range</span><span class="tok-op">(</span><span class="tok-id">n</span><span class="tok-op">):</span>
+        <span class="tok-id">x</span> <span class="tok-op">=</span> <span class="tok-id">float</span><span class="tok-op">(</span><span class="tok-id">i</span><span class="tok-op">) *</span> <span class="tok-id">0.001</span>
+        <span class="tok-id">total</span> <span class="tok-op">+=</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span>
+    <span class="tok-kw">return</span> <span class="tok-id">total</span>
+
+<span class="tok-kw">def</span> <span class="tok-id">main</span><span class="tok-op">() -&gt;</span> <span class="tok-id">int</span><span class="tok-op">:</span>
+    <span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">sum_squares</span><span class="tok-op">(</span><span class="tok-id">100000</span><span class="tok-op">))</span>
+    <span class="tok-kw">return</span> <span class="tok-id">0</span></code></pre>
+              </div>
+
+              <!-- Run Directly (Zero Leftover Artifacts) -->
+              <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>ネイティブ実行</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="pac run main.pa&#10;pac run --mode prod main.pa"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac run main.pa</span>                <span class="tok-cm"># dev mode: bounds checks, auto-cleanup</span>
+<span class="tok-op">$</span> <span class="tok-id">pac run --mode prod main.pa</span>    <span class="tok-cm"># prod mode: LLVM -O2 (~1.7 MB RSS)</span>
+<span class="tok-cm">333328333.34999967</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-5 pt-4 border-t hairline text-xs text-ink-secondary leading-relaxed">
+              本番環境で信頼できない入力を扱う場合は <code class="font-mono text-[11px] text-ink-primary">--bounds-check</code> を追加してください（<code class="font-mono text-[11px] text-ink-primary">pac build --mode prod --bounds-check main.pa -o app</code>）。<code class="font-mono text-[11px] text-ink-primary">.paw</code> を含むバイナリを他マシンへ配布する場合は <code class="font-mono text-[11px] text-ink-primary">--relocatable</code> と <code class="font-mono text-[11px] text-ink-primary">pac bundle app --with-stdlib</code> を使用します。
+            </div>
+          </article>
+
+          <!-- PATH B: Native .so / .pyd for Python (preserves #shipping anchor) -->
+          <article id="shipping" class="bg-surface border hairline rounded-md p-6 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">ルート B · PYTHON FAST LANE と .SO / .PYD 拡張</span>
+                <span class="font-mono text-[11px] text-ink-secondary border hairline bg-canvas px-2 py-0.5 rounded">
+                  pa.map + --shared --abi3
+                </span>
+              </div>
+              <h3 class="text-lg font-semibold tracking-tight text-ink-primary">
+                Python ループをその場で高速化、または <code class="font-mono text-base">@export</code> モジュールを出荷
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                連続バッファ上のステートレスな単一式ホットループなら <code class="font-mono text-xs text-ink-primary">from pa_lang import pa</code> の Fast Lane から始められます（<code class="font-mono text-xs text-ink-primary">pa.map</code>/<code class="font-mono text-xs text-ink-primary">filter</code>/<code class="font-mono text-xs text-ink-primary">reduce</code>、非キャプチャ <code class="font-mono text-xs text-ink-primary">lambda</code> をプライベート <code class="font-mono text-xs text-ink-primary">0700</code> ディレクトリに自動キャッシュ）。状態を持つループや早期脱出ループには <code class="font-mono text-xs text-ink-primary">libpa</code> の <code class="font-mono text-xs text-ink-primary">loop-template/</code>、または <code class="font-mono text-xs text-ink-primary">pac build --shared --abi3</code> による <code class="font-mono text-xs text-ink-primary">@export</code> ビルドを使用します。
+              </p>
+
+              <div class="mt-4 px-3.5 py-2.5 rounded-md border border-[#5EEAD4]/25 bg-[#5EEAD4]/[0.06] font-mono text-[11.5px] leading-relaxed text-[#5EEAD4]">
+                開発機でミリ秒コンパイルし、本番ホストへは約50 KB の依存ゼロ <code class="text-ink-primary">.so</code> のみを配布&mdash;本番にコンパイラも JIT ランタイムも不要でそのまま <code class="text-ink-primary">import</code> できます。
+              </div>
+
+              <!-- Code: Fast Lane -->
+              <div class="mt-5 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>インプレース Fast Lane（非キャプチャ lambda）</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="import array&#10;from pa_lang import pa&#10;&#10;buf = array.array('d', [100.0, 128.0, 160.0, 200.0])&#10;out = pa.map(lambda x: (x - 128.0) * 0.5, buf)&#10;hits = pa.filter(lambda x: x > 0.0, out)&#10;total = pa.reduce(lambda acc, x: acc + x * x, hits, 0.0)"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-kw">import</span> <span class="tok-id">array</span>
+<span class="tok-kw">from</span> <span class="tok-id">pa_lang</span> <span class="tok-kw">import</span> <span class="tok-id">pa</span>
+
+<span class="tok-id">buf</span> <span class="tok-op">=</span> <span class="tok-id">array</span><span class="tok-op">.</span><span class="tok-id">array</span><span class="tok-op">(</span><span class="tok-id">"d"</span><span class="tok-op">, [</span><span class="tok-id">100.0</span><span class="tok-op">,</span> <span class="tok-id">128.0</span><span class="tok-op">,</span> <span class="tok-id">160.0</span><span class="tok-op">,</span> <span class="tok-id">200.0</span><span class="tok-op">])</span>
+<span class="tok-id">out</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">map</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">x</span><span class="tok-op">: (</span><span class="tok-id">x</span> <span class="tok-op">-</span> <span class="tok-id">128.0</span><span class="tok-op">) *</span> <span class="tok-id">0.5</span><span class="tok-op">,</span> <span class="tok-id">buf</span><span class="tok-op">)</span>
+<span class="tok-id">hits</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">filter</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">x</span> <span class="tok-op">&gt;</span> <span class="tok-id">0.0</span><span class="tok-op">,</span> <span class="tok-id">out</span><span class="tok-op">)</span>
+<span class="tok-id">total</span> <span class="tok-op">=</span> <span class="tok-id">pa</span><span class="tok-op">.</span><span class="tok-id">reduce</span><span class="tok-op">(</span><span class="tok-kw">lambda</span> <span class="tok-id">acc</span><span class="tok-op">,</span> <span class="tok-id">x</span><span class="tok-op">:</span> <span class="tok-id">acc</span> <span class="tok-op">+</span> <span class="tok-id">x</span> <span class="tok-op">*</span> <span class="tok-id">x</span><span class="tok-op">,</span> <span class="tok-id">hits</span><span class="tok-op">,</span> <span class="tok-id">0.0</span><span class="tok-op">)</span></code></pre>
+              </div>
+
+              <!-- Build Shared + Direct Python Import -->
+              <div class="mt-4 bg-canvas border hairline rounded-md overflow-hidden">
+                <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
+                  <span>または @export .pa をビルドして直接 import</span>
+                  <button
+                    type="button"
+                    class="copy-trigger inline-flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary border hairline bg-surface px-2 py-0.5 rounded transition-colors cursor-pointer"
+                    data-copy="pac build --shared --mode prod pa_kernel.pa -o pa_kernel.so&#10;python -c &quot;import array, pa_kernel; print(pa_kernel.dot_scale(array.array('d', [1.5, 2.5, 3.5, 4.5]), 2.0))&quot;"
+                  >
+                    <i data-lucide="copy" class="w-3 h-3"></i>
+                    <span>コピー</span>
+                  </button>
+                </div>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac build --shared --mode prod pa_kernel.pa -o pa_kernel.so</span>  <span class="tok-cm"># sub-second AOT -&gt; ~50 KB .so</span>
+
+<span class="tok-kw">import</span> <span class="tok-id">pa_kernel</span>
+<span class="tok-id">print</span><span class="tok-op">(</span><span class="tok-id">pa_kernel</span><span class="tok-op">.</span><span class="tok-id">dot_scale</span><span class="tok-op">(</span><span class="tok-id">buf</span><span class="tok-op">,</span> <span class="tok-id">2.0</span><span class="tok-op">))</span>   <span class="tok-cm"># zero compiler in prod · hardened Py_buffer ABI</span></code></pre>
+              </div>
+            </div>
+
+            <div class="mt-5 pt-4 border-t hairline text-xs text-ink-secondary leading-relaxed">
+              自動生成される <code class="font-mono text-[11px] text-ink-primary">@export</code> ラッパーは、書き込み可能バッファ検査、厳密な <code class="font-mono text-[11px] text-ink-primary">dtype</code>/エンディアン検証、バッファ重複拒否、狭整数 <code class="font-mono text-[11px] text-ink-primary">OverflowError</code>、障害時のリークゼロ RAII アンワインドを強制します。ビルド済み wheel を先に試すなら <a href="libpa.html" class="text-accent hover:underline">libpa</a> をご覧ください。
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. SECTION 03: HUMAN REVIEW CHEATSHEET -->
+    <section id="cheatsheet" class="border-b hairline">
+      <div class="max-w-6xl mx-auto px-6 py-20">
+        <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+          <div class="max-w-2xl">
+            <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+              03 / 人間レビュー・チートシート
+            </p>
+            <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
+              AI が書いた Pa コードを監査する際の Python との主な違い
+            </h2>
+            <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
+              すべての <code class="font-mono text-xs text-ink-primary">.pa</code> ファイルは標準 <code class="font-mono text-xs text-ink-primary">ast.parse</code> 互換のため制御フローは Python そのままです。30秒ホワイトボックス監査では以下のシステム不変条件に集中してください。
+            </p>
+          </div>
+          <span class="font-mono text-xs text-ink-muted">
+            押さえるべきシステム不変条件 · ライフタイム記号ゼロ
+          </span>
+        </div>
+
+        <!-- Compact Comparison Table Card -->
+        <div class="bg-surface border hairline rounded-md overflow-hidden">
+          <!-- Column Headers (Desktop) -->
+          <div class="hidden md:grid md:grid-cols-12 border-b hairline bg-canvas px-5 py-2.5 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+            <div class="col-span-3">不変条件</div>
+            <div class="col-span-4">Python の感覚</div>
+            <div class="col-span-5 text-accent">Pa の実際のセマンティクス</div>
+          </div>
+
+          <div class="divide-y divide-white/[0.08]">
+            <!-- Row 1: Static Types & Numeric Width -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">01 · 静的型とビット幅</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E086 · PA_E030</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                変数の型は自由に変わり、整数は任意精度、リストは異種要素を混在できる。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                ローカル変数の型は静的に推論され固定されます。<code class="font-mono text-accent">int</code>（<code class="font-mono text-ink-secondary">int64</code>）と <code class="font-mono text-accent">float</code>（<code class="font-mono text-ink-secondary">float64</code>）が64ビット標準で、狭幅型（<code class="font-mono text-ink-secondary">int32</code>・<code class="font-mono text-ink-secondary">uint8</code>・<code class="font-mono text-ink-secondary">float32</code>）は明示指定、異種フィールド構造はフラットな <code class="font-mono text-accent">@struct</code> を使います。
+              </div>
+            </div>
+
+            <!-- Row 2: Read-Only Borrows & mut() -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">02 · 読み取り借用・mut()・Span</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E050 · PA_E041 · PA_E089</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                リストを渡すと関数内で暗黙に書き換えられる；<code class="font-mono text-ink-primary">b = a</code> は参照共有；<code class="font-mono text-ink-primary">append</code> 後もスライスは有効。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                コンテナはデフォルトで読み取り専用借用（<code class="font-mono text-ink-secondary">const T&amp;</code>）。破壊的変更には呼び出し側で <code class="font-mono text-accent">mut(xs)</code> が必須で、可変借用のエイリアシング（<code class="font-mono text-ink-secondary">span</code> 経由含む）は <code class="font-mono text-ink-secondary">PA_E089</code>、<code class="font-mono text-ink-secondary">span</code> 借用中の <code class="font-mono text-ink-secondary">Vec</code> 変更は <code class="font-mono text-ink-secondary">PA_E041</code> で静的拒否、<code class="font-mono text-ink-secondary">b = a</code> はディープコピーになります。
+              </div>
+            </div>
+
+            <!-- Row 3: Deterministic RAII, Bounds & Sensitive Data -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">03 · フラット RAII・境界保護・機密データ</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E006 · PA_E073 · zeroize</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                GC の解放タイミングは不定、<code class="font-mono text-ink-primary">a[-1]</code> は末尾折り返し、手書きのゼロ埋めループは最適化で消されることがある。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                固定長リスト（&le; 64 KB）はスタック配置、動的 <code class="font-mono text-ink-secondary">Vec[T]</code> は RAII で決定論的に自動解放（<code class="font-mono text-ink-secondary">--shared</code> 例外時もリークなし）。生 <code class="font-mono text-ink-secondary">alloc</code>/<code class="font-mono text-ink-secondary">free</code> はデフォルト禁止（<code class="font-mono text-ink-secondary">PA_E006</code>）。<code class="font-mono text-accent">span()</code>/<code class="font-mono text-accent">copy()</code> とヒープ確保は常時検査され、機密データには <code class="font-mono text-accent">zeroize(mut(buf))</code> と <code class="font-mono text-accent">ct_eq(a, b)</code> を使います。
+              </div>
+            </div>
+
+            <!-- Row 4: .pa vs .paw Isolation & Security Wall -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">04 · .pa / .paw セキュリティ隔離壁</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E001 · PA_E002 · PA_E091</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                どこからでも <code class="font-mono text-ink-primary">numpy</code>・<code class="font-mono text-ink-primary">sqlite3</code> を import でき、<code class="font-mono text-ink-primary">eval</code>/<code class="font-mono text-ink-primary">pickle</code> も自由に呼べる。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                純 <code class="font-mono text-accent">.pa</code> は外部ライブラリ import を禁止。外部ライブラリ（監査済み暗号ライブラリ <code class="font-mono text-ink-secondary">cryptography</code> 等を含む）は型付き <code class="font-mono text-[#5EEAD4]">.paw</code> に隔離され、ループ内呼び出し禁止＋<code class="font-mono text-ink-secondary">PA_E091</code> による <code class="font-mono text-ink-secondary">eval</code>/<code class="font-mono text-ink-secondary">exec</code>/<code class="font-mono text-ink-secondary">pickle</code>/shell 監査を受けます。本番障害レポートは生ペイロードをデフォルト秘匿化します。
+              </div>
+            </div>
+
+            <!-- Row 5: C-Style Modulo & Audit Tooling -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">05 · 演算セマンティクスと LSP 監査</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">pac check · pac lsp</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                負数の剰余は床関数ベース；オブジェクトサイズやヒープ確保は人間が推測。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                <code class="font-mono text-ink-secondary">%</code> と <code class="font-mono text-ink-secondary">//</code> は C セマンティクス（ゼロ方向への切り捨て）。<code class="font-mono text-accent">pac check --ai-diagnostic</code> で JSON 修復チケットを取得し、VS Code（<code class="font-mono text-accent">pac lsp</code>）のホバーで LLVM レイアウト・サイズ・RAII 解放行を確認できます。
+              </div>
+            </div>
+
+            <!-- Row 6: Multi-Core @parallel Loops -->
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 px-5 py-4 items-start">
+              <div class="md:col-span-3">
+                <div class="font-mono text-xs font-semibold text-ink-primary">06 · マルチコア @parallel ループ</div>
+                <div class="font-mono text-[11px] text-ink-muted mt-0.5">PA_E042 · PA_NUM_THREADS</div>
+              </div>
+              <div class="md:col-span-4 text-xs leading-relaxed text-ink-secondary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-ink-muted block mb-1">Python の感覚</span>
+                GIL に縛られたスレッド、煩雑な <code class="font-mono text-ink-primary">multiprocessing</code> IPC、あるいはネイティブスレッドの静かなデータ競合。
+              </div>
+              <div class="md:col-span-5 text-xs leading-relaxed text-ink-primary">
+                <span class="md:hidden font-mono text-[10px] uppercase text-accent block mb-1">Pa の実際のセマンティクス</span>
+                計算負荷や反復回数が大きいループには <code class="font-mono text-accent">@parallel</code> デコレータ（<code class="font-mono text-ink-secondary">@export</code> と併用可）を使い、小規模ループは逐次実行に保ちます。軽量なネイティブ <code class="font-mono text-ink-secondary">pthread</code>/Win32 プールへ並列投入しつつ、反復間の共有可変状態をコンパイル時に遮断します（<code class="font-mono text-ink-secondary">PA_E042</code>）。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Next Steps CTA Strip -->
+        <div class="mt-8 bg-surface border hairline rounded-md p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">
+              コンパイラ内部設計の詳細を知りたい方へ
+            </p>
+            <p class="text-sm font-medium text-ink-primary">
+              双方向型推論、フラット CSR ジャグ配列、RAII エスケープ解析、<code class="font-mono text-xs text-accent">.paw</code> C ABI の完全仕様をご覧ください。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 shrink-0">
+            <a
+              href="../architecture.html"
+              class="inline-flex items-center gap-2 bg-accent text-canvas hover:bg-[#D4C8FE] font-medium text-xs px-4 py-2.5 rounded-md transition-colors"
+            >
+              <span>アーキテクチャを読む (EN)</span>
+              <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+            </a>
+            <a
+              href="index.html#benchmarks"
+              class="inline-flex items-center gap-2 border hairline bg-canvas hover:bg-white/[0.04] text-ink-primary font-mono text-xs px-3.5 py-2.5 rounded-md transition-colors"
+            >
+              <span>ベンチマークを見る</span>
+            </a>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="bg-canvas">
+    <div class="max-w-6xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-ink-muted">
+      <div class="flex items-center gap-3 font-mono">
+        <span class="text-ink-secondary font-semibold">Pa</span>
+        <span>&middot;</span>
+        <span>MIT License</span>
+        <span>&middot;</span>
+        <span>AI が書き、人間が監査するために設計</span>
+      </div>
+      <div class="flex items-center gap-5 font-mono">
+        <a
+          href="index.html"
+          class="hover:text-ink-primary transition-colors"
+        >
+          ホーム
+        </a>
+        <a
+          href="../architecture.html"
+          class="hover:text-ink-primary transition-colors"
+        >
+          アーキテクチャ
+        </a>
+        <a
+          href="https://github.com/palang-dev/pa"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="hover:text-ink-primary transition-colors"
+        >
+          GitHub
+        </a>
+        <a
+          href="https://github.com/palang-dev/pa/blob/main/CHANGELOG.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="hover:text-ink-primary transition-colors"
+        >
+          変更履歴
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    lucide.createIcons();
+
+    // Copy buttons
+    document.querySelectorAll('.copy-trigger').forEach((btn) => {
+      let timer = null;
+      const originalHtml = btn.innerHTML;
+      btn.addEventListener('click', async () => {
+        const text = btn.dataset.copy;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        btn.innerHTML =
+          '<i data-lucide="check" class="w-3 h-3 text-accent"></i><span class="text-accent">コピー済み</span>';
+        lucide.createIcons();
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          btn.innerHTML = originalHtml;
+          lucide.createIcons();
+        }, 1600);
+      });
+    });
+
+    // Mobile navbar menu toggle
+    const mobileBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    const iconOpen = document.getElementById('menu-icon-open');
+    const iconClose = document.getElementById('menu-icon-close');
+    if (mobileBtn && mobileMenu) {
+      const setMenu = (open) => {
+        mobileMenu.classList.toggle('hidden', !open);
+        iconOpen.classList.toggle('hidden', open);
+        iconClose.classList.toggle('hidden', !open);
+        mobileBtn.setAttribute('aria-expanded', String(open));
+      };
+      mobileBtn.addEventListener('click', () => setMenu(mobileMenu.classList.contains('hidden')));
+      mobileMenu.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setMenu(false)));
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMenu(false); });
+    }
+  </script>
+</body>
+</html>

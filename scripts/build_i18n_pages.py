@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Generate localized static showcase pages (site/zh/*.html, site/ja/*.html) from EN single-source HTML.
+
+Zero external runtime dependencies. Protects all <pre>...</pre> code blocks and data-copy="..."
+attributes from modification so CLI commands, benchmark repro commands, and code snippets remain
+byte-for-byte identical across EN / ZH / JA.
+
+Usage:
+    python3 scripts/build_i18n_pages.py          # build site/zh/*.html and site/ja/*.html
+    python3 scripts/build_i18n_pages.py --check  # verify generated files are up to date
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SITE = ROOT / "site"
+I18N_DIR = ROOT / "scripts" / "i18n"
+
+PAGES = ("index.html", "quickstart.html", "libpa.html")
+
+LOCALES = {
+    "zh": {
+        "html_lang": "zh-CN",
+        "og_locale": "zh_CN",
+        "hreflang": "zh-Hans",
+        "font_family": "'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif",
+    },
+    "ja": {
+        "html_lang": "ja",
+        "og_locale": "ja_JP",
+        "hreflang": "ja",
+        "font_family": "'Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', system-ui, -apple-system, sans-serif",
+    },
+}
+
+# Relative paths that live at site/ root and must be prefixed with "../" inside site/{locale}/
+ROOT_ONLY_PREFIXES = (
+    "styles.css",
+    "extra.css",
+    "pa-icon-128.png",
+    "lsp-hover.webp",
+    "lsp-hover.png",
+    "llms.txt",
+    "llms-full.txt",
+    "architecture.html",
+    "architecture-language.html",
+    "architecture-memory.html",
+    "architecture-paw.html",
+    "architecture-compiler.html",
+    "architecture-project.html",
+    "diagnostics.html",
+    "diagnostics.json",
+)
+
+
+def _rewrite_lang_switcher(html: str, locale: str, page: str) -> str:
+    """Rewrite EN-active language switchers (desktop & mobile) for target locale."""
+    en_block = (
+        f'<span class="text-accent font-semibold" aria-current="page">EN</span>\n'
+        f'          <span class="text-ink-muted select-none">&middot;</span>\n'
+        f'          <a href="zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
+        f'          <span class="text-ink-muted select-none">&middot;</span>\n'
+        f'          <a href="ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+    )
+    en_mobile = (
+        f'<span class="text-accent font-semibold" aria-current="page">EN</span>\n'
+        f'        <span class="text-ink-muted select-none">&middot;</span>\n'
+        f'        <a href="zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>\n'
+        f'        <span class="text-ink-muted select-none">&middot;</span>\n'
+        f'        <a href="ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+    )
+
+    def _make_block(indent: str) -> str:
+        sep = f'\n{indent}<span class="text-ink-muted select-none">&middot;</span>\n{indent}'
+        en_item = f'<a href="../{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="en">EN</a>'
+        if locale == "zh":
+            zh_item = '<span class="text-accent font-semibold" aria-current="page">中文</span>'
+            ja_item = f'<a href="../ja/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="ja">日本語</a>'
+        else:
+            zh_item = f'<a href="../zh/{page}" class="text-ink-secondary hover:text-ink-primary transition-colors" hreflang="zh-Hans">中文</a>'
+            ja_item = '<span class="text-accent font-semibold" aria-current="page">日本語</span>'
+        return sep.join((en_item, zh_item, ja_item))
+
+    if en_block not in html:
+        raise RuntimeError(f"{page}: desktop language switcher block not found")
+    if en_mobile not in html:
+        raise RuntimeError(f"{page}: mobile language switcher block not found")
+
+    html = html.replace(en_block, _make_block("          "), 1)
+    html = html.replace(en_mobile, _make_block("        "), 1)
+    return html
+
+
+def _rewrite_root_paths(html: str) -> str:
+    """Prefix site-root assets and English-only docs with '../' for subdir pages."""
+    for rel in ROOT_ONLY_PREFIXES:
+        escaped = re.escape(rel)
+        html = re.sub(
+            rf'(href|src|srcset)="{escaped}(#[^"]*)?"',
+            lambda m, r=rel: f'{m.group(1)}="../{r}{m.group(2) or ""}"',
+            html,
+        )
+    return html
+
+
+def _rewrite_meta(html: str, locale: str, page: str) -> str:
+    cfg = LOCALES[locale]
+    html = html.replace('<html lang="en"', f'<html lang="{cfg["html_lang"]}"', 1)
+    html = html.replace(
+        '<meta property="og:locale" content="en_US" />',
+        f'<meta property="og:locale" content="{cfg["og_locale"]}" />',
+        1,
+    )
+    en_url = "https://palang.dev/" + ("" if page == "index.html" else page)
+    loc_url = f"https://palang.dev/{locale}/" + ("" if page == "index.html" else page)
+    html = html.replace(
+        f'<link rel="canonical" href="{en_url}" />',
+        f'<link rel="canonical" href="{loc_url}" />',
+        1,
+    )
+    html = html.replace(
+        f'<meta property="og:url" content="{en_url}" />',
+        f'<meta property="og:url" content="{loc_url}" />',
+        1,
+    )
+    html = html.replace(
+        "font-family: 'Inter', system-ui, -apple-system, sans-serif;",
+        f"font-family: {cfg['font_family']};",
+        1,
+    )
+    return html
+
+
+def _protect_blocks(html: str) -> tuple[str, list[tuple[str, str]]]:
+    """Extract <pre>...</pre> and data-copy="..." so code & commands are never touched."""
+    saved: list[tuple[str, str]] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        token = f"__PA_I18N_KEEP_{len(saved)}__"
+        saved.append((token, match.group(0)))
+        return token
+
+    html = re.sub(r"<pre\b[^>]*>.*?</pre>", _stash, html, flags=re.S)
+    html = re.sub(r'data-copy="[^"]*"', _stash, html)
+    return html, saved
+
+
+def _restore_blocks(html: str, saved: list[tuple[str, str]]) -> str:
+    for token, original in reversed(saved):
+        if token not in html:
+            raise RuntimeError(f"Protected block placeholder {token} was lost during translation")
+        html = html.replace(token, original, 1)
+    return html
+
+
+def _apply_replacements(
+    html: str,
+    replacements: list[list[str]],
+    *,
+    locale: str,
+    page: str,
+    require_all: bool,
+) -> str:
+    missing: list[str] = []
+    for pair in replacements:
+        src, dst = pair[0], pair[1]
+        if src not in html:
+            if require_all:
+                missing.append(src[:100])
+            continue
+        html = html.replace(src, dst)
+    if missing:
+        joined = "\n  - ".join(missing)
+        raise RuntimeError(f"{locale}/{page}: {len(missing)} translation key(s) did not match:\n  - {joined}")
+    return html
+
+
+def render_localized_page(locale: str, page: str, catalog: dict) -> str:
+    src_html = (SITE / page).read_text(encoding="utf-8")
+    html = _rewrite_meta(src_html, locale, page)
+    html = _rewrite_lang_switcher(html, locale, page)
+    html = _rewrite_root_paths(html)
+
+    html, saved = _protect_blocks(html)
+    # Apply page-specific replacements first (more specific), then common UI labels
+    html = _apply_replacements(
+        html, catalog["pages"][page], locale=locale, page=page, require_all=True
+    )
+    html = _apply_replacements(
+        html, catalog["common"], locale=locale, page=page, require_all=False
+    )
+    html = _restore_blocks(html, saved)
+    return html
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build or check ZH/JA localized showcase pages.")
+    parser.add_argument("--check", action="store_true", help="Exit non-zero if generated files are stale or missing.")
+    args = parser.parse_args(argv)
+
+    stale: list[str] = []
+    written = 0
+    for locale in LOCALES:
+        catalog_path = I18N_DIR / f"{locale}.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        out_dir = SITE / locale
+        for page in PAGES:
+            rendered = render_localized_page(locale, page, catalog)
+            out_path = out_dir / page
+            if args.check:
+                if not out_path.exists() or out_path.read_text(encoding="utf-8") != rendered:
+                    stale.append(str(out_path.relative_to(ROOT)))
+            else:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(rendered, encoding="utf-8")
+                written += 1
+
+    if args.check:
+        if stale:
+            print("Stale or missing i18n pages (run `python3 scripts/build_i18n_pages.py`):", file=sys.stderr)
+            for s in stale:
+                print(f"  - {s}", file=sys.stderr)
+            return 1
+        print(f"OK: {len(LOCALES) * len(PAGES)} localized pages are up to date.")
+        return 0
+
+    print(f"Generated {written} localized pages under site/zh/ and site/ja/.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

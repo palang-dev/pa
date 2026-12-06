@@ -1,4 +1,10 @@
 <p align="center">
+  <a href="https://github.com/palang-dev/pa/blob/main/README.md"><strong>English</strong></a> |
+  <a href="https://github.com/palang-dev/pa/blob/main/README.zh-CN.md">简体中文</a> |
+  <a href="https://github.com/palang-dev/pa/blob/main/README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <img src="https://raw.githubusercontent.com/palang-dev/pa/main/site/pa-icon-128.png" alt="Pa Programming Language (palang) logo" width="72" height="72" />
 </p>
 
