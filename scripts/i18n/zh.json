@@ -1308,19 +1308,19 @@
       ],
       [
         "<span class=\"hero-cond\">ai_friendly</span>",
-        "<span class=\"hero-cond\">AI原生</span>"
-      ],
-      [
-        "<span class=\"hero-cond\">high_speed</span>",
-        "<span class=\"hero-cond\">极致性能</span>"
+        "<span class=\"hero-cond\">适合AI书写</span>"
       ],
       [
         "<span class=\"hero-cond\">human_auditable</span>",
-        "<span class=\"hero-cond\">人类可读</span>"
+        "<span class=\"hero-cond\">适合人类阅读</span>"
+      ],
+      [
+        "<span class=\"hero-cond\">high_speed</span>",
+        "<span class=\"hero-cond\">高速执行</span>"
       ],
       [
         "<span class=\"hero-cond\">secure_by_default</span>",
-        "<span class=\"hero-cond\">默认安全</span>"
+        "<span class=\"hero-cond\">高安全性</span>"
       ],
       [
         "<span class=\"hero-cond\">feeling_adventurous</span>",
