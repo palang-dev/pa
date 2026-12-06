@@ -1,4 +1,4 @@
-# Pa Programming Language (palang) — Complete Architecture Specification (v0.1.4)
+# Pa Programming Language (palang) — Complete Architecture Specification (v0.1.5)
 
 > Canonical index: https://palang.dev/architecture.html · AI index: https://palang.dev/llms.txt · Diagnostics JSON: https://palang.dev/diagnostics.json
 

@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-project.html
 - Raw Markdown: https://palang.dev/spec/architecture-project.md
-- Version: 0.1.4
+- Version: 0.1.5
 
 ## 11 · AI skills
 
