@@ -445,7 +445,9 @@ int64_t pa_time_now_ns(void) {
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER cnt;
     QueryPerformanceCounter(&cnt);
-    return (int64_t)(((__int128)cnt.QuadPart * 1000000000LL) / freq.QuadPart);
+    int64_t whole = cnt.QuadPart / freq.QuadPart;
+    int64_t rem = cnt.QuadPart % freq.QuadPart;
+    return whole * 1000000000LL + (rem * 1000000000LL) / freq.QuadPart;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
