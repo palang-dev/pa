@@ -446,6 +446,36 @@ def x64_f64_to_i64_rax(b) -> void:
     x64_u8(mut(b), 0xC0)
 
 
+def x64_load_indexed64(b, dst, base, idx) -> void:
+    """Emit `mov dst, [base + idx*8]` (1-instruction indexed load; idx must not be RSP)."""
+    rex = 0x48 | (((dst >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)
+    sib = (3 << 6) | ((idx & 7) << 3) | (base & 7)
+    x64_u8(mut(b), rex)
+    x64_u8(mut(b), 0x8B)
+    if (base & 7) == 5:
+        x64_u8(mut(b), _modrm(1, dst, 4))
+        x64_u8(mut(b), sib)
+        x64_u8(mut(b), 0)
+    else:
+        x64_u8(mut(b), _modrm(0, dst, 4))
+        x64_u8(mut(b), sib)
+
+
+def x64_store_indexed64(b, base, idx, src) -> void:
+    """Emit `mov [base + idx*8], src` (1-instruction indexed store; idx must not be RSP)."""
+    rex = 0x48 | (((src >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)
+    sib = (3 << 6) | ((idx & 7) << 3) | (base & 7)
+    x64_u8(mut(b), rex)
+    x64_u8(mut(b), 0x89)
+    if (base & 7) == 5:
+        x64_u8(mut(b), _modrm(1, src, 4))
+        x64_u8(mut(b), sib)
+        x64_u8(mut(b), 0)
+    else:
+        x64_u8(mut(b), _modrm(0, src, 4))
+        x64_u8(mut(b), sib)
+
+
 def x64_prologue(b, frame_bytes) -> void:
     x64_push(mut(b), RBP)
     x64_mov_rr(mut(b), RBP, RSP)
@@ -457,6 +487,34 @@ def x64_prologue(b, frame_bytes) -> void:
 def x64_epilogue(b) -> void:
     x64_leave(mut(b))
     x64_ret(mut(b))
+
+
+def x64_save_callee_regs(b, mask) -> void:
+    """Save callee-saved regs indicated by 5-bit mask (RBX,R12..R15) at [rbp-8..-40]."""
+    if (mask & 1) != 0:
+        x64_store_mem64(mut(b), RBP, -8, RBX)
+    if (mask & 2) != 0:
+        x64_store_mem64(mut(b), RBP, -16, R12)
+    if (mask & 4) != 0:
+        x64_store_mem64(mut(b), RBP, -24, R13)
+    if (mask & 8) != 0:
+        x64_store_mem64(mut(b), RBP, -32, R14)
+    if (mask & 16) != 0:
+        x64_store_mem64(mut(b), RBP, -40, R15)
+
+
+def x64_restore_callee_regs(b, mask) -> void:
+    """Restore callee-saved regs indicated by 5-bit mask (RBX,R12..R15) from [rbp-8..-40]."""
+    if (mask & 1) != 0:
+        x64_load_mem64(mut(b), RBX, RBP, -8)
+    if (mask & 2) != 0:
+        x64_load_mem64(mut(b), R12, RBP, -16)
+    if (mask & 4) != 0:
+        x64_load_mem64(mut(b), R13, RBP, -24)
+    if (mask & 8) != 0:
+        x64_load_mem64(mut(b), R14, RBP, -32)
+    if (mask & 16) != 0:
+        x64_load_mem64(mut(b), R15, RBP, -40)
 
 
 def x64_arg_reg(idx) -> int:

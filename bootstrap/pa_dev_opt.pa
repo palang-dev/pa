@@ -1,0 +1,459 @@
+"""Stage 6e: Optimizing passes for the pure-Pa fast x86-64 backend.
+
+Implements three classic lightweight compiler optimizations directly over the
+Flat AST in ~240 lines of pure Pa:
+1. Constant Folding (`opt_eval_const_int`) + Dead Code Elimination (DCE)
+2. Linear Scan Register Allocation (LSRA) into x86-64 callee-saved GPRs
+   (`RBX`, `R12`, `R13`, `R14`, `R15`) prioritized by loop-nest weight
+3. Static Loop & Constant Bounds Check Elimination (BCE) safety analysis
+"""
+
+from pa_ast import (
+    KW_AND,
+    KW_NOT,
+    KW_OR,
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BINOP,
+    ND_BOOL,
+    ND_BOOLOP,
+    ND_CALL,
+    ND_COMPARE,
+    ND_EXPR_STMT,
+    ND_FOR,
+    ND_IF,
+    ND_IFEXP,
+    ND_INT,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_NAME,
+    ND_RETURN,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+    ND_UNARY,
+    ND_WHILE,
+    TK_AMP,
+    TK_CARET,
+    TK_DSLASH,
+    TK_EQEQ,
+    TK_GE,
+    TK_GT,
+    TK_LE,
+    TK_LSHIFT,
+    TK_LT,
+    TK_MINUS,
+    TK_NEQ,
+    TK_PERCENT,
+    TK_PIPE,
+    TK_PLUS,
+    TK_RSHIFT,
+    TK_STAR,
+    TK_TILDE,
+)
+from pa_infer import TY_STR, is_vec_ty, parse_pa_int
+from pa_tables import SymTab, sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
+from pa_x64_asm import R12, R13, R14, R15, RBX
+
+
+@struct
+class DevOptFunc:
+    var_reg: SymTab
+    used_mask: int
+    vec_mut: SymTab
+    vec_clen: SymTab
+    loop_var_mut: SymTab
+
+
+@struct
+class _ScanState:
+    names: Vec[str_view]
+    id_map: SymTab
+    first_pos: Vec[int]
+    last_pos: Vec[int]
+    weight: Vec[int]
+    is_elig: Vec[int]
+    pos: int
+
+
+def _ots(src, ctx, ti) -> str_view:
+    if ti < 0 or ti >= len(ctx.toks):
+        return ""
+    t = ctx.toks[ti]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def opt_fits_i32(v) -> bool:
+    return v >= -2147483647 and v <= 2147483647
+
+
+def _eval_binop_const(opk, lv, rv, ok) -> int:
+    if opk == TK_PLUS:
+        return lv + rv
+    if opk == TK_MINUS:
+        return lv - rv
+    if opk == TK_STAR:
+        return lv * rv
+    if opk == TK_DSLASH:
+        if rv == 0 or (lv == (-9223372036854775807 - 1) and rv == -1):
+            ok[0] = 0
+            return 0
+        return lv // rv
+    if opk == TK_PERCENT:
+        if rv == 0 or (lv == (-9223372036854775807 - 1) and rv == -1):
+            ok[0] = 0
+            return 0
+        return lv % rv
+    if opk == TK_AMP:
+        return lv & rv
+    if opk == TK_PIPE:
+        return lv | rv
+    if opk == TK_CARET:
+        return lv ^ rv
+    if opk == TK_LSHIFT and rv >= 0 and rv < 63:
+        return lv << rv
+    if opk == TK_RSHIFT and rv >= 0 and rv < 63:
+        return lv >> rv
+    ok[0] = 0
+    return 0
+
+
+def _eval_cmp_const(opk, lv, rv) -> int:
+    if opk == TK_EQEQ:
+        return 1 if lv == rv else 0
+    if opk == TK_NEQ:
+        return 1 if lv != rv else 0
+    if opk == TK_LT:
+        return 1 if lv < rv else 0
+    if opk == TK_LE:
+        return 1 if lv <= rv else 0
+    if opk == TK_GT:
+        return 1 if lv > rv else 0
+    return 1 if lv >= rv else 0
+
+
+def opt_eval_const_int(src, ctx, ic, local_vars, nid, ok) -> int:
+    """Fold compile-time constant integer/bool expressions; sets ok[0]=1 on success."""
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_INT:
+        ok[0] = 1
+        return parse_pa_int(_ots(src, ctx, int(nd.tok_idx)))
+    if tg == ND_BOOL:
+        ok[0] = 1
+        return 1 if _ots(src, ctx, int(nd.tok_idx)) == "True" else 0
+    if tg == ND_NAME:
+        nm = _ots(src, ctx, int(nd.tok_idx))
+        if not sym_has(local_vars, nm) and sym_has(ic.const_map, nm):
+            ok[0] = 1
+            return sym_get(ic.const_map, nm)
+        ok[0] = 0
+        return 0
+    if tg == ND_UNARY:
+        v = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.a), ok=mut(ok))
+        if ok[0] == 0:
+            return 0
+        opk = int(ctx.toks[int(nd.tok_idx)].kind)
+        if opk == TK_MINUS:
+            return 0 - v
+        if opk == TK_TILDE:
+            return -1 - v
+        if opk == KW_NOT:
+            return 1 if v == 0 else 0
+        ok[0] = 0
+        return 0
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_IFEXP:
+        return _eval_compound_const(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nd=nd, ok=mut(ok))
+    ok[0] = 0
+    return 0
+
+
+def _eval_compound_const(src, ctx, ic, local_vars, nd, ok) -> int:
+    tg = int(nd.tag)
+    if tg == ND_IFEXP:
+        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.a), ok=mut(ok))
+        if ok[0] == 0:
+            return 0
+        arm = int(nd.b) if cv != 0 else int(ctx.extra[int(nd.extra_start)])
+        return opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=arm, ok=mut(ok))
+    ok_l = [0]
+    ok_r = [0]
+    lv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.a), ok=mut(ok_l))
+    rv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.b), ok=mut(ok_r))
+    if ok_l[0] == 0 or ok_r[0] == 0:
+        ok[0] = 0
+        return 0
+    opk = int(ctx.toks[int(nd.tok_idx)].kind)
+    ok[0] = 1
+    if tg == ND_BINOP:
+        return _eval_binop_const(opk=opk, lv=lv, rv=rv, ok=mut(ok))
+    if tg == ND_COMPARE:
+        return _eval_cmp_const(opk, lv, rv)
+    if opk == KW_AND:
+        return 1 if (lv != 0 and rv != 0) else 0
+    if opk == KW_OR:
+        return 1 if (lv != 0 or rv != 0) else 0
+    ok[0] = 0
+    return 0
+
+
+def _touch_var(st, nm, depth) -> void:
+    vid = sym_get_or(st.id_map, nm, -1)
+    if vid < 0:
+        return
+    if st.first_pos[vid] < 0:
+        st.first_pos[vid] = st.pos
+    st.last_pos[vid] = st.pos
+    w = 1
+    if depth == 1:
+        w = 10
+    elif depth == 2:
+        w = 100
+    elif depth >= 3:
+        w = 1000
+    st.weight[vid] = st.weight[vid] + w
+
+
+def _mark_call_arg_mut(src, ctx, opt, vid) -> void:
+    nd = ctx.nodes[vid]
+    if int(nd.tag) == ND_NAME:
+        sym_set(mut(opt.vec_mut), _ots(src, ctx, int(nd.tok_idx)), 1)
+    elif int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME and _ots(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)) == "mut":
+        if int(nd.extra_len) == 1:
+            a0 = ctx.nodes[int(ctx.extra[int(nd.extra_start)])]
+            if int(a0.tag) == ND_NAME:
+                sym_set(mut(opt.vec_mut), _ots(src, ctx, int(a0.tok_idx)), 1)
+
+
+def _scan_call_expr(src, ctx, st, opt, nd, depth) -> void:
+    cal = ctx.nodes[int(nd.a)]
+    is_pure_bi = 0
+    if int(cal.tag) == ND_ATTR:
+        meth = _ots(src, ctx, int(cal.tok_idx))
+        if (meth == "append" or meth == "pop") and int(ctx.nodes[int(cal.a)].tag) == ND_NAME:
+            sym_set(mut(opt.vec_mut), _ots(src, ctx, int(ctx.nodes[int(cal.a)].tok_idx)), 1)
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(cal.a), depth=depth)
+    elif int(cal.tag) == ND_NAME:
+        cnm = _ots(src, ctx, int(cal.tok_idx))
+        if cnm == "len" or cnm == "print" or cnm == "range" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "int" or cnm == "float":
+            is_pure_bi = 1
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        if is_pure_bi == 0:
+            _mark_call_arg_mut(src=src, ctx=ctx, opt=mut(opt), vid=vid)
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=vid, depth=depth)
+
+
+def _scan_expr(src, ctx, st, opt, nid, depth) -> void:
+    if nid < 0:
+        return
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        _touch_var(mut(st), _ots(src, ctx, int(nd.tok_idx)), depth)
+        return
+    if tg == ND_CALL:
+        _scan_call_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nd=nd, depth=depth)
+        return
+    if tg == ND_UNARY or tg == ND_ATTR:
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        return
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+        return
+    if tg == ND_IFEXP:
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+        if int(nd.extra_len) > 0:
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(ctx.extra[int(nd.extra_start)]), depth=depth)
+        return
+    if tg == ND_LIST or tg == ND_TUPLE:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(ctx.extra[ex + i]), depth=depth)
+
+
+def _mark_lhs_mut(src, ctx, opt, lhs_nid, mark_vec) -> void:
+    lnd = ctx.nodes[lhs_nid]
+    if int(lnd.tag) == ND_NAME:
+        nm = _ots(src, ctx, int(lnd.tok_idx))
+        sym_set(mut(opt.loop_var_mut), nm, 1)
+        if mark_vec == 1:
+            sym_set(mut(opt.vec_mut), nm, 1)
+    elif int(lnd.tag) == ND_TUPLE:
+        ex = int(lnd.extra_start)
+        for i in range(int(lnd.extra_len)):
+            en = ctx.nodes[int(ctx.extra[ex + i])]
+            if int(en.tag) == ND_NAME:
+                nm = _ots(src, ctx, int(en.tok_idx))
+                sym_set(mut(opt.loop_var_mut), nm, 1)
+                if mark_vec == 1:
+                    sym_set(mut(opt.vec_mut), nm, 1)
+
+
+def _record_assign_vec_info(src, ctx, ic, st, opt, nd, depth) -> void:
+    lnd = ctx.nodes[int(nd.a)]
+    if int(lnd.tag) != ND_NAME:
+        return
+    nm = _ots(src, ctx, int(lnd.tok_idx))
+    rty = int(ic.expr_ty[int(nd.b)])
+    if not is_vec_ty(rty):
+        return
+    if depth > 0 or sym_has(opt.vec_clen, nm):
+        sym_set(mut(opt.vec_mut), nm, 1)
+        return
+    rnd = ctx.nodes[int(nd.b)]
+    if int(rnd.tag) == ND_LIST:
+        sym_set(mut(opt.vec_clen), nm, int(rnd.extra_len))
+    elif int(rnd.tag) == ND_BINOP and int(ctx.toks[int(rnd.tok_idx)].kind) == TK_STAR and int(ctx.nodes[int(rnd.a)].tag) == ND_LIST:
+        ok = [0]
+        cnt = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=st.id_map, nid=int(rnd.b), ok=mut(ok))
+        if ok[0] == 1 and cnt >= 0:
+            sym_set(mut(opt.vec_clen), nm, cnt * int(ctx.nodes[int(rnd.a)].extra_len))
+    else:
+        sym_set(mut(opt.vec_mut), nm, 1)
+
+
+def _scan_block(src, ctx, ic, st, opt, ex_start, ex_len, depth) -> void:
+    for i in range(ex_len):
+        st.pos = st.pos + 1
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            if depth > 0:
+                _mark_lhs_mut(src=src, ctx=ctx, opt=mut(opt), lhs_nid=int(nd.a), mark_vec=1 if tg == ND_ASSIGN else 0)
+            if tg == ND_ASSIGN:
+                _record_assign_vec_info(src=src, ctx=ctx, ic=ic, st=st, opt=mut(opt), nd=nd, depth=depth)
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        elif tg == ND_EXPR_STMT or tg == ND_RETURN:
+            if int(nd.a) >= 0:
+                _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        elif tg == ND_IF:
+            _scan_if(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, depth=depth)
+        elif tg == ND_WHILE or tg == ND_FOR:
+            _scan_loop(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, depth=depth)
+
+
+def _scan_if(src, ctx, ic, st, opt, nd, depth) -> void:
+    _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+    _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth)
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _scan_if(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=eb, depth=depth)
+        else:
+            _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth)
+
+
+def _scan_loop(src, ctx, ic, st, opt, nd, depth) -> void:
+    nd_depth = depth + 1
+    lstart = st.pos
+    _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=nd_depth)
+    if int(nd.b) >= 0:
+        _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=nd_depth)
+    _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=nd_depth)
+    lend = st.pos
+    # Extend any variable live across this loop to cover the full loop back-edge
+    for vid in range(len(st.names)):
+        if st.first_pos[vid] >= 0 and st.last_pos[vid] >= lstart and st.first_pos[vid] <= lend:
+            if st.last_pos[vid] < lend:
+                st.last_pos[vid] = lend
+
+
+def _callee_reg_by_slot(slot) -> int:
+    if slot == 0:
+        return RBX
+    if slot == 1:
+        return R12
+    if slot == 2:
+        return R13
+    if slot == 3:
+        return R14
+    return R15
+
+
+def _assign_lsra_regs(st, opt) -> void:
+    """Priority-weighted Linear Scan into 5 callee-saved GPRs (RBX, R12..R15)."""
+    nvars = len(st.names)
+    assigned = [0] * nvars
+    reg_end = [-1, -1, -1, -1, -1]
+    reg_start = [999999999, 999999999, 999999999, 999999999, 999999999]
+    for _ in range(nvars):
+        best = -1
+        best_w = 0
+        for v in range(nvars):
+            if assigned[v] == 0 and st.is_elig[v] == 1 and st.first_pos[v] >= 0 and st.weight[v] > best_w:
+                best = v
+                best_w = st.weight[v]
+        if best < 0:
+            break
+        assigned[best] = 1
+        s0 = st.first_pos[best]
+        e0 = st.last_pos[best]
+        for slot in range(5):
+            if reg_end[slot] < s0 or e0 < reg_start[slot]:
+                sym_set(mut(opt.var_reg), st.names[best], _callee_reg_by_slot(slot))
+                opt.used_mask = opt.used_mask | (1 << slot)
+                if reg_end[slot] < 0 or s0 < reg_start[slot]:
+                    reg_start[slot] = s0
+                if e0 > reg_end[slot]:
+                    reg_end[slot] = e0
+                break
+
+
+def opt_new() -> DevOptFunc:
+    return DevOptFunc(
+        var_reg=sym_new(32),
+        used_mask=0,
+        vec_mut=sym_new(16),
+        vec_clen=sym_new(16),
+        loop_var_mut=sym_new(32),
+    )
+
+
+def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
+    """Run LSRA + Vec BCE safety analysis for function `fi` into reusable `opt`."""
+    sym_clear(mut(opt.var_reg))
+    sym_clear(mut(opt.vec_mut))
+    sym_clear(mut(opt.vec_clen))
+    sym_clear(mut(opt.loop_var_mut))
+    opt.used_mask = 0
+    st = _ScanState(
+        names=[],
+        id_map=sym_new(32),
+        first_pos=[],
+        last_pos=[],
+        weight=[],
+        is_elig=[],
+        pos=0,
+    )
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        if not sym_has(st.id_map, pnm):
+            sym_set(mut(st.id_map), pnm, len(st.names))
+            st.names.append(pnm)
+            st.first_pos.append(0)
+            st.last_pos.append(0)
+            st.weight.append(2)
+            st.is_elig.append(0 if int(pr.ty) == TY_STR else 1)
+    for loc in ic.locals:
+        if int(loc.fn_idx) == fi:
+            lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+            if not sym_has(st.id_map, lnm):
+                sym_set(mut(st.id_map), lnm, len(st.names))
+                st.names.append(lnm)
+                st.first_pos.append(-1)
+                st.last_pos.append(-1)
+                st.weight.append(0)
+                st.is_elig.append(0 if int(loc.ty) == TY_STR else 1)
+    fnd = ctx.nodes[int(sig.node_id)]
+    _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, depth=0)
+    _assign_lsra_regs(st=st, opt=mut(opt))

@@ -315,3 +315,117 @@ def test_pa_tables_luts_and_arena_symtab(pac_mini_bin: Path, tmp_path: Path):
         "1 77",
     ]
 
+
+def test_fast_dev_stage6e_lsra_constfold_dce_and_bce(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6e LSRA, Constant Folding/DCE, and sound Loop/Constant BCE."""
+    src = textwrap.dedent(
+        """\
+        STEP = 3 + 4
+        DEAD_FLAG = (10 - 10) * 99
+        ALIVE_FLAG = 1 if (2 + 2 == 4) else 0
+        FIXED_N = 8
+
+        def mix(a, b, c, d, e, f) -> int:
+            # 6 params + 4 locals (> 5 callee-saved regs) exercises LSRA + spill coexistence
+            t1 = a + b
+            t2 = c + d
+            t3 = e + f
+            acc = 0
+            for i in range(4):
+                acc += t1 + t2 + t3 + i * 2
+            return acc
+
+        def main() -> int:
+            # 1. Dynamic-length Vec with Loop BCE: `for i in range(len(xs)): xs[i]`
+            n = 16
+            xs = [0] * n
+            for i in range(len(xs)):
+                xs[i] = (i * STEP + 1) % 31
+            acc = 0
+            for r in range(5):
+                for i in range(len(xs)):
+                    acc += xs[i]
+                    if DEAD_FLAG:
+                        acc += 1 // 0
+            print("dyn_bce:", acc)
+
+            # 2. Constant-length Vec with Loop BCE & constant-index BCE
+            ys = [10, 20, 30, 40, 50, 60, 70, 80]
+            ysum = ys[0] + ys[7]
+            for j in range(FIXED_N):
+                ysum += ys[j]
+            print("const_bce:", ysum)
+
+            # 3. DCE on while False and unreachable code after return
+            while DEAD_FLAG:
+                acc += 1 // 0
+            v = mix(a=1, b=2, c=3, d=4, e=5, f=6)
+            if ALIVE_FLAG:
+                print("mix:", v)
+            return 0
+            print("unreachable", 1 // 0)
+        """
+    )
+    pa_file = tmp_path / "opt_stage6e.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    fast_bin = tmp_path / "opt_stage6e_fast"
+    llvm_bin = tmp_path / "opt_stage6e_llvm"
+
+    b_fast = subprocess.run(
+        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(pa_file), "-o", str(fast_bin)],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_fast.returncode == 0, b_fast.stderr
+    r_fast = subprocess.run([str(fast_bin)], capture_output=True, text=True, check=True)
+
+    b_llvm = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", "--backend", "llvm", str(pa_file), "-o", str(llvm_bin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_llvm.returncode == 0, b_llvm.stderr
+    r_llvm = subprocess.run([str(llvm_bin)], capture_output=True, text=True, check=True)
+    assert r_fast.stdout == r_llvm.stdout
+    assert "unreachable" not in r_fast.stdout
+
+    # 4. Verify DCE actually shrinks generated ELF binary size
+    dead_pa = tmp_path / "dce_dead.pa"
+    live_pa = tmp_path / "dce_live.pa"
+    dead_bin = tmp_path / "dce_dead"
+    live_bin = tmp_path / "dce_live"
+    body_pad = "        x = x + 1\n" * 12
+    dead_pa.write_text(f"def main() -> int:\n    x = 0\n    if 0:\n{body_pad}    print(x)\n    return 0\n", encoding="utf-8")
+    live_pa.write_text(f"def main() -> int:\n    x = 0\n    if 1:\n{body_pad}    print(x)\n    return 0\n", encoding="utf-8")
+    subprocess.run([str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(dead_pa), "-o", str(dead_bin)], env=_zero_toolchain_env(), check=True)
+    subprocess.run([str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(live_pa), "-o", str(live_bin)], env=_zero_toolchain_env(), check=True)
+    assert dead_bin.stat().st_size < live_bin.stat().st_size
+
+    # 5. BCE soundness negative tests: mutating Vec or loop var MUST retain runtime OOB trap (exit 70)
+    unsafe_cases = [
+        (
+            "pop_in_loop",
+            "def main() -> int:\n    xs = [1, 2, 3]\n    for i in range(len(xs)):\n        xs.pop()\n        print(xs[i])\n    return 0\n",
+        ),
+        (
+            "mut_idx_in_loop",
+            "def main() -> int:\n    xs = [1, 2, 3]\n    for i in range(len(xs)):\n        i = 99\n        print(xs[i])\n    return 0\n",
+        ),
+    ]
+    for name, usrc in unsafe_cases:
+        up = tmp_path / f"{name}.pa"
+        ub = tmp_path / name
+        up.write_text(usrc, encoding="utf-8")
+        subprocess.run(
+            [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(up), "-o", str(ub)],
+            env=_zero_toolchain_env(),
+            check=True,
+        )
+        ur = subprocess.run([str(ub)], capture_output=True, text=True, check=False)
+        assert ur.returncode == 70, f"{name} expected IndexError exit 70, got {ur.returncode}"
+        assert "IndexError" in ur.stderr
+
+

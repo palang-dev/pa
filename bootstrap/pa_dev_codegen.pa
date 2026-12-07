@@ -12,6 +12,7 @@ from pa_tables import (
     lut_x64_int_cc,
     sym_clear,
     sym_get,
+    sym_get_or,
     sym_has,
     sym_new,
     sym_set,
@@ -63,6 +64,13 @@ from pa_ast import (
     TK_RSHIFT,
     TK_SLASH,
     TK_STAR,
+)
+from pa_dev_opt import (
+    DevOptFunc,
+    opt_analyze_func_into,
+    opt_eval_const_int,
+    opt_fits_i32,
+    opt_new,
 )
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
 from pa_infer import (
@@ -117,6 +125,7 @@ from pa_x64_asm import (
     x64_imul_rr,
     x64_jcc,
     x64_jmp,
+    x64_load_indexed64,
     x64_load_mem64,
     x64_mov_ri,
     x64_mov_ro_addr,
@@ -128,11 +137,14 @@ from pa_x64_asm import (
     x64_pop,
     x64_prologue,
     x64_push,
+    x64_restore_callee_regs,
+    x64_save_callee_regs,
     x64_setcc_rax,
     x64_shift_cl,
     x64_shl_imm,
     x64_sse_binop,
     x64_sse_cmp,
+    x64_store_indexed64,
     x64_store_mem64,
     x64_sub_ri,
     x64_sub_rr,
@@ -146,11 +158,57 @@ class DevCg:
     buf: X64Buf
     var_off: SymTab
     var_ty: SymTab
+    opt: DevOptFunc
+    bce_var: Vec[str_view]
+    bce_vec: Vec[str_view]
+    bce_max: Vec[int]
     next_off: int
     loop_cont: Vec[int]
     loop_end: Vec[int]
     epilogue_lbl: int
     cur_ret_ty: int
+
+
+def _load_var(dcg, nm, dst) -> void:
+    r = sym_get_or(dcg.opt.var_reg, nm, -1)
+    if r >= 0:
+        if r != dst:
+            x64_mov_rr(mut(dcg.buf), dst, r)
+    else:
+        x64_load_mem64(mut(dcg.buf), dst, RBP, sym_get(dcg.var_off, nm))
+
+
+def _store_var(dcg, nm, src_r) -> void:
+    r = sym_get_or(dcg.opt.var_reg, nm, -1)
+    if r >= 0:
+        if r != src_r:
+            x64_mov_rr(mut(dcg.buf), r, src_r)
+    else:
+        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, nm), src_r)
+
+
+def _is_bce_safe(src, ctx, ic, dcg, vec_nid, idx_nid) -> int:
+    vnd = ctx.nodes[vec_nid]
+    if int(vnd.tag) != ND_NAME:
+        return 0
+    vnm = _ts(src, ctx, int(vnd.tok_idx))
+    if sym_has(dcg.opt.vec_mut, vnm):
+        return 0
+    clen = sym_get_or(dcg.opt.vec_clen, vnm, -1)
+    ind = ctx.nodes[idx_nid]
+    if int(ind.tag) == ND_NAME:
+        inm = _ts(src, ctx, int(ind.tok_idx))
+        for k in range(len(dcg.bce_var)):
+            if dcg.bce_var[k] == inm:
+                if dcg.bce_vec[k] == vnm:
+                    return 1
+                if dcg.bce_max[k] >= 0 and clen >= dcg.bce_max[k]:
+                    return 1
+    ok = [0]
+    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=idx_nid, ok=mut(ok))
+    if ok[0] == 1 and cv >= 0 and cv < clen:
+        return 1
+    return 0
 
 
 def _ts(src, ctx, ti) -> str_view:
@@ -411,6 +469,55 @@ def _emit_vec_repeat(src, ctx, ic, dcg, nd) -> void:
     x64_pop(mut(dcg.buf), R9)
 
 
+def _emit_vec_elem_load(src, ctx, ic, dcg, sub_nd) -> void:
+    """Load `vec[idx]` into RAX; omits bounds branch when BCE statically proves safety."""
+    if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub_nd.a), idx_nid=int(sub_nd.b)) == 1:
+        vnm = _ts(src, ctx, int(ctx.nodes[int(sub_nd.a)].tok_idx))
+        _load_var(mut(dcg), vnm, RDI)
+        x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+        ok = [0]
+        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(sub_nd.b), ok=mut(ok))
+        if ok[0] == 1 and opt_fits_i32(cv * 8):
+            x64_load_mem64(mut(dcg.buf), RAX, RCX, cv * 8)
+            return
+        ind = ctx.nodes[int(sub_nd.b)]
+        if int(ind.tag) == ND_NAME:
+            ir = sym_get_or(dcg.opt.var_reg, _ts(src, ctx, int(ind.tok_idx)), -1)
+            if ir >= 0:
+                x64_load_indexed64(mut(dcg.buf), RAX, RCX, ir)
+                return
+        x64_push(mut(dcg.buf), RCX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
+        x64_pop(mut(dcg.buf), RCX)
+        x64_load_indexed64(mut(dcg.buf), RAX, RCX, RAX)
+        return
+    _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
+    x64_load_mem64(mut(dcg.buf), RAX, RAX, 0)
+
+
+def _emit_vec_elem_store_rax(src, ctx, ic, dcg, sub_nd) -> void:
+    """Store RAX into `vec[idx]`; omits bounds branch when BCE statically proves safety."""
+    if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub_nd.a), idx_nid=int(sub_nd.b)) == 1:
+        vnm = _ts(src, ctx, int(ctx.nodes[int(sub_nd.a)].tok_idx))
+        _load_var(mut(dcg), vnm, RDI)
+        x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+        ok = [0]
+        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(sub_nd.b), ok=mut(ok))
+        if ok[0] == 1 and opt_fits_i32(cv * 8):
+            x64_store_mem64(mut(dcg.buf), RCX, cv * 8, RAX)
+            return
+        ind = ctx.nodes[int(sub_nd.b)]
+        if int(ind.tag) == ND_NAME:
+            ir = sym_get_or(dcg.opt.var_reg, _ts(src, ctx, int(ind.tok_idx)), -1)
+            if ir >= 0:
+                x64_store_indexed64(mut(dcg.buf), RCX, ir, RAX)
+                return
+    x64_push(mut(dcg.buf), RAX)
+    _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
+    x64_pop(mut(dcg.buf), RCX)
+    x64_store_mem64(mut(dcg.buf), RAX, 0, RCX)
+
+
 def _emit_vec_elem_addr(src, ctx, ic, dcg, sub_nd) -> void:
     """Compute address of `vec[idx]` into RAX with dev-mode bounds check."""
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
@@ -535,6 +642,40 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
     x64_call_name(mut(dcg.buf), cnm)
 
 
+def _try_emit_int_imm_op(src, ctx, ic, dcg, nd, is_cmp) -> int:
+    opk = int(ctx.toks[int(nd.tok_idx)].kind)
+    ok = [0]
+    rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.b), ok=mut(ok))
+    if ok[0] == 0 or not opt_fits_i32(rc):
+        return 0
+    if is_cmp:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        x64_cmp_ri(mut(dcg.buf), RAX, rc)
+        x64_setcc_rax(mut(dcg.buf), lut_x64_int_cc(opk))
+        return 1
+    if (opk == TK_PLUS or opk == TK_MINUS or opk == TK_PIPE or opk == TK_CARET) and rc == 0:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        return 1
+    if opk == TK_STAR and (rc == 1 or rc == 2 or rc == 4 or rc == 8):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        if rc == 2:
+            x64_shl_imm(mut(dcg.buf), RAX, 1)
+        elif rc == 4:
+            x64_shl_imm(mut(dcg.buf), RAX, 2)
+        elif rc == 8:
+            x64_shl_imm(mut(dcg.buf), RAX, 3)
+        return 1
+    if opk == TK_PLUS:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        x64_add_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_MINUS:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        x64_sub_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    return 0
+
+
 def _emit_dev_binop_or_cmp(src, ctx, ic, dcg, nd) -> void:
     opk = int(ctx.toks[int(nd.tok_idx)].kind)
     is_cmp = int(nd.tag) == ND_COMPARE
@@ -544,6 +685,8 @@ def _emit_dev_binop_or_cmp(src, ctx, ic, dcg, nd) -> void:
     lt = int(ic.expr_ty[int(nd.a)])
     rt = int(ic.expr_ty[int(nd.b)])
     is_f = is_float_ty(lt) or is_float_ty(rt) or (not is_cmp and opk == TK_SLASH)
+    if not is_f and _try_emit_int_imm_op(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, is_cmp=is_cmp) == 1:
+        return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
     if is_f:
         _coerce_rax(mut(dcg.buf), lt, TY_F64)
@@ -629,21 +772,28 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
         if not sym_has(dcg.var_off, nm) and sym_has(ic.const_map, nm):
             x64_mov_ri(mut(dcg.buf), RAX, sym_get(ic.const_map, nm))
             return
-        off = sym_get(dcg.var_off, nm)
-        x64_load_mem64(mut(dcg.buf), RAX, RBP, off)
         if sym_get(dcg.var_ty, nm) == TY_STR:
+            off = sym_get(dcg.var_off, nm)
+            x64_load_mem64(mut(dcg.buf), RAX, RBP, off)
             x64_load_mem64(mut(dcg.buf), RDX, RBP, off + 8)
+            return
+        _load_var(mut(dcg), nm, RAX)
         return
     if tg == ND_LIST:
         _emit_vec_new_list(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
         return
     if tg == ND_SUBSCRIPT:
-        _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=nd)
-        x64_load_mem64(mut(dcg.buf), RAX, RAX, 0)
+        _emit_vec_elem_load(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=nd)
         return
     if tg == ND_CALL:
         _emit_dev_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
         return
+    if not is_float_ty(int(ic.expr_ty[nid])):
+        ok_c = [0]
+        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=nid, ok=mut(ok_c))
+        if ok_c[0] == 1:
+            x64_mov_ri(mut(dcg.buf), RAX, cv)
+            return
     _emit_dev_expr_ops(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
 
 
@@ -658,13 +808,10 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
             x64_store_mem64(mut(dcg.buf), RBP, off + 8, RDX)
             return
         _coerce_rax(mut(dcg.buf), rty, vt)
-        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, nm), RAX)
+        _store_var(mut(dcg), nm, RAX)
         return
     if int(tnd.tag) == ND_SUBSCRIPT:
-        x64_push(mut(dcg.buf), RAX)
-        _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=tnd)
-        x64_pop(mut(dcg.buf), RCX)
-        x64_store_mem64(mut(dcg.buf), RAX, 0, RCX)
+        _emit_vec_elem_store_rax(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=tnd)
 
 
 def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
@@ -690,6 +837,32 @@ def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
     _store_target_from_rax(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), tnid=int(nd.a), rty=rty)
 
 
+def _try_emit_reg_aug(src, ctx, ic, dcg, nd, opk) -> int:
+    """Fast-path `reg += rhs` / `reg -= rhs` with zero stack spills."""
+    if (opk != TK_PLUS and opk != TK_MINUS) or int(ctx.nodes[int(nd.a)].tag) != ND_NAME:
+        return 0
+    if is_float_ty(int(ic.expr_ty[int(nd.a)])):
+        return 0
+    lnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+    lr = sym_get_or(dcg.opt.var_reg, lnm, -1)
+    if lr < 0:
+        return 0
+    ok = [0]
+    rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.b), ok=mut(ok))
+    if ok[0] == 1 and opt_fits_i32(rc):
+        if opk == TK_PLUS:
+            x64_add_ri(mut(dcg.buf), lr, rc)
+        else:
+            x64_sub_ri(mut(dcg.buf), lr, rc)
+        return 1
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+    if opk == TK_PLUS:
+        x64_add_rr(mut(dcg.buf), lr, RAX)
+    else:
+        x64_sub_rr(mut(dcg.buf), lr, RAX)
+    return 1
+
+
 def _emit_dev_aug_assign(src, ctx, ic, dcg, nd) -> void:
     op_s = _ts(src, ctx, int(nd.tok_idx))
     opk = TK_PLUS
@@ -703,6 +876,8 @@ def _emit_dev_aug_assign(src, ctx, ic, dcg, nd) -> void:
         opk = TK_SLASH
     elif op_s == "%=":
         opk = TK_PERCENT
+    if _try_emit_reg_aug(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, opk=opk) == 1:
+        return
     lt = int(ic.expr_ty[int(nd.a)])
     rt = int(ic.expr_ty[int(nd.b)])
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
@@ -724,36 +899,113 @@ def _alloc_anon_slot(dcg) -> int:
     return 0 - dcg.next_off
 
 
-def _emit_dev_for_range(src, ctx, ic, dcg, nd) -> void:
-    it_nd = ctx.nodes[int(nd.b)]
-    nargs = int(it_nd.extra_len)
-    ex = int(it_nd.extra_start)
-    v_off = sym_get(dcg.var_off, _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)))
-    stop_off = _alloc_anon_slot(mut(dcg))
-    step_off = _alloc_anon_slot(mut(dcg))
-    if nargs == 1:
-        x64_mov_ri(mut(dcg.buf), RAX, 0)
-        x64_store_mem64(mut(dcg.buf), RBP, v_off, RAX)
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+def _detect_len_vec_name(src, ctx, nid) -> str_view:
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL or int(nd.extra_len) != 1:
+        return ""
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) != ND_NAME or _ts(src, ctx, int(cal.tok_idx)) != "len":
+        return ""
+    a0 = ctx.nodes[int(ctx.extra[int(nd.extra_start)])]
+    return _ts(src, ctx, int(a0.tok_idx)) if int(a0.tag) == ND_NAME else ""
+
+
+def _emit_for_range_fast(src, ctx, ic, dcg, nd, stop_nid, has_cstop, cstop) -> void:
+    """Fast path for positive unit-step `for i in range(0, stop)` with register induction + BCE."""
+    vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+    vr = sym_get_or(dcg.opt.var_reg, vnm, -1)
+    stop_off = 0
+    if has_cstop == 0:
+        stop_off = _alloc_anon_slot(mut(dcg))
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=stop_nid)
         x64_store_mem64(mut(dcg.buf), RBP, stop_off, RAX)
-        x64_mov_ri(mut(dcg.buf), RAX, 1)
-        x64_store_mem64(mut(dcg.buf), RBP, step_off, RAX)
+    if vr >= 0:
+        x64_mov_ri(mut(dcg.buf), vr, 0)
     else:
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
-        x64_store_mem64(mut(dcg.buf), RBP, v_off, RAX)
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex + 1]))
-        x64_store_mem64(mut(dcg.buf), RBP, stop_off, RAX)
-        if nargs >= 3:
-            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex + 2]))
-            x64_store_mem64(mut(dcg.buf), RBP, step_off, RAX)
-        else:
-            x64_mov_ri(mut(dcg.buf), RAX, 1)
-            x64_store_mem64(mut(dcg.buf), RBP, step_off, RAX)
+        x64_mov_ri(mut(dcg.buf), RAX, 0)
+        _store_var(mut(dcg), vnm, RAX)
+    pushed_bce = 0
+    if not sym_has(dcg.opt.loop_var_mut, vnm):
+        lvec = _detect_len_vec_name(src, ctx, stop_nid)
+        if len(lvec) > 0 and not sym_has(dcg.opt.vec_mut, lvec):
+            dcg.bce_var.append(vnm)
+            dcg.bce_vec.append(lvec)
+            dcg.bce_max.append(-1)
+            pushed_bce = 1
+        elif has_cstop == 1 and cstop >= 0:
+            dcg.bce_var.append(vnm)
+            dcg.bce_vec.append("")
+            dcg.bce_max.append(cstop)
+            pushed_bce = 1
     lc = x64_new_lbl(mut(dcg.buf))
     ls = x64_new_lbl(mut(dcg.buf))
     le = x64_new_lbl(mut(dcg.buf))
     x64_bind_lbl(mut(dcg.buf), lc)
-    x64_load_mem64(mut(dcg.buf), RAX, RBP, v_off)
+    if vr >= 0:
+        if has_cstop == 1:
+            x64_cmp_ri(mut(dcg.buf), vr, cstop)
+        else:
+            x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
+            x64_cmp_rr(mut(dcg.buf), vr, RCX)
+    else:
+        _load_var(mut(dcg), vnm, RAX)
+        if has_cstop == 1:
+            x64_cmp_ri(mut(dcg.buf), RAX, cstop)
+        else:
+            x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
+            x64_cmp_rr(mut(dcg.buf), RAX, RCX)
+    x64_jcc(mut(dcg.buf), CC_GE, le)
+    dcg.loop_cont.append(ls)
+    dcg.loop_end.append(le)
+    emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    dcg.loop_cont.pop()
+    dcg.loop_end.pop()
+    if pushed_bce == 1:
+        dcg.bce_var.pop()
+        dcg.bce_vec.pop()
+        dcg.bce_max.pop()
+    x64_bind_lbl(mut(dcg.buf), ls)
+    if vr >= 0:
+        x64_add_ri(mut(dcg.buf), vr, 1)
+    else:
+        _load_var(mut(dcg), vnm, RAX)
+        x64_add_ri(mut(dcg.buf), RAX, 1)
+        _store_var(mut(dcg), vnm, RAX)
+    x64_jmp(mut(dcg.buf), lc)
+    x64_bind_lbl(mut(dcg.buf), le)
+
+
+def _emit_dev_for_range(src, ctx, ic, dcg, nd) -> void:
+    it_nd = ctx.nodes[int(nd.b)]
+    nargs = int(it_nd.extra_len)
+    ex = int(it_nd.extra_start)
+    if nargs == 1:
+        stop_nid = int(ctx.extra[ex])
+        ok_s = [0]
+        cs = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=stop_nid, ok=mut(ok_s))
+        if ok_s[0] == 1 and cs <= 0:
+            return
+        hc = 1 if (ok_s[0] == 1 and opt_fits_i32(cs)) else 0
+        _emit_for_range_fast(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, stop_nid=stop_nid, has_cstop=hc, cstop=cs)
+        return
+    vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+    stop_off = _alloc_anon_slot(mut(dcg))
+    step_off = _alloc_anon_slot(mut(dcg))
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+    _store_var(mut(dcg), vnm, RAX)
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex + 1]))
+    x64_store_mem64(mut(dcg.buf), RBP, stop_off, RAX)
+    if nargs >= 3:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex + 2]))
+        x64_store_mem64(mut(dcg.buf), RBP, step_off, RAX)
+    else:
+        x64_mov_ri(mut(dcg.buf), RAX, 1)
+        x64_store_mem64(mut(dcg.buf), RBP, step_off, RAX)
+    lc = x64_new_lbl(mut(dcg.buf))
+    ls = x64_new_lbl(mut(dcg.buf))
+    le = x64_new_lbl(mut(dcg.buf))
+    x64_bind_lbl(mut(dcg.buf), lc)
+    _load_var(mut(dcg), vnm, RAX)
     x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
     x64_load_mem64(mut(dcg.buf), RDX, RBP, step_off)
     lbl_neg_step = x64_new_lbl(mut(dcg.buf))
@@ -773,16 +1025,16 @@ def _emit_dev_for_range(src, ctx, ic, dcg, nd) -> void:
     dcg.loop_cont.pop()
     dcg.loop_end.pop()
     x64_bind_lbl(mut(dcg.buf), ls)
-    x64_load_mem64(mut(dcg.buf), RAX, RBP, v_off)
+    _load_var(mut(dcg), vnm, RAX)
     x64_load_mem64(mut(dcg.buf), RCX, RBP, step_off)
     x64_add_rr(mut(dcg.buf), RAX, RCX)
-    x64_store_mem64(mut(dcg.buf), RBP, v_off, RAX)
+    _store_var(mut(dcg), vnm, RAX)
     x64_jmp(mut(dcg.buf), lc)
     x64_bind_lbl(mut(dcg.buf), le)
 
 
 def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
-    v_off = sym_get(dcg.var_off, _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)))
+    vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
     hdr_off = _alloc_anon_slot(mut(dcg))
     idx_off = _alloc_anon_slot(mut(dcg))
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
@@ -799,10 +1051,8 @@ def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
     x64_cmp_rr(mut(dcg.buf), RAX, RCX)
     x64_jcc(mut(dcg.buf), CC_GE, le)
     x64_load_mem64(mut(dcg.buf), RDX, RDI, 0)
-    x64_shl_imm(mut(dcg.buf), RAX, 3)
-    x64_add_rr(mut(dcg.buf), RDX, RAX)
-    x64_load_mem64(mut(dcg.buf), RAX, RDX, 0)
-    x64_store_mem64(mut(dcg.buf), RBP, v_off, RAX)
+    x64_load_indexed64(mut(dcg.buf), RAX, RDX, RAX)
+    _store_var(mut(dcg), vnm, RAX)
     dcg.loop_cont.append(ls)
     dcg.loop_end.append(le)
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
@@ -817,12 +1067,17 @@ def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
 
 
 def _emit_dev_while(src, ctx, ic, dcg, nd) -> void:
+    ok_c = [0]
+    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.a), ok=mut(ok_c))
+    if ok_c[0] == 1 and cv == 0:
+        return
     lc = x64_new_lbl(mut(dcg.buf))
     le = x64_new_lbl(mut(dcg.buf))
     x64_bind_lbl(mut(dcg.buf), lc)
-    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-    x64_test_rr(mut(dcg.buf), RAX, RAX)
-    x64_jcc(mut(dcg.buf), CC_E, le)
+    if ok_c[0] == 0:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        x64_test_rr(mut(dcg.buf), RAX, RAX)
+        x64_jcc(mut(dcg.buf), CC_E, le)
     dcg.loop_cont.append(lc)
     dcg.loop_end.append(le)
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
@@ -866,14 +1121,29 @@ def emit_dev_block(src, ctx, ic, dcg, ex_start, ex_len) -> void:
     for i in range(ex_len):
         sid = int(ctx.extra[ex_start + i])
         nd = ctx.nodes[sid]
-        if int(nd.tag) == ND_IF:
+        tg = int(nd.tag)
+        if tg == ND_IF:
             _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=sid)
-        elif int(nd.tag) != ND_PASS:
+        elif tg != ND_PASS:
             _emit_dev_stmt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
+        if tg == ND_RETURN or tg == ND_BREAK or tg == ND_CONTINUE:
+            break
 
 
 def _emit_dev_elif(src, ctx, ic, dcg, if_nid) -> void:
     nd = ctx.nodes[if_nid]
+    ok_c = [0]
+    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.a), ok=mut(ok_c))
+    if ok_c[0] == 1:
+        if cv != 0:
+            emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+        elif int(nd.b) >= 0:
+            eb = ctx.nodes[int(nd.b)]
+            if int(eb.tag) == ND_IF:
+                _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=int(nd.b))
+            else:
+                emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
+        return
     lbl_f = x64_new_lbl(mut(dcg.buf))
     lbl_e = x64_new_lbl(mut(dcg.buf))
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
@@ -897,7 +1167,9 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sym_set(mut(dcg.buf.fn_offs), fnm, len(dcg.buf.code))
     sym_clear(mut(dcg.var_off))
     sym_clear(mut(dcg.var_ty))
-    dcg.next_off = 0
+    opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fi, opt=mut(dcg.opt))
+    # Reserve [rbp-8..-40] for callee-saved LSRA registers whenever used_mask != 0
+    dcg.next_off = 40 if dcg.opt.used_mask != 0 else 0
     dcg.cur_ret_ty = int(sig.ret_ty)
     dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
 
@@ -911,16 +1183,17 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
         if int(loc.fn_idx) == fi:
             lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
             _alloc_slot(mut(dcg), lnm, int(loc.ty))
-    # Reserve generous frame for nested loop scratch slots
     frame_sz = dcg.next_off + 256
     x64_prologue(mut(dcg.buf), frame_sz)
+    x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
     for j in range(pcount):
         pr = ic.params[ps + j]
         pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
-        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, pnm), x64_arg_reg(j))
+        _store_var(mut(dcg), pnm, x64_arg_reg(j))
     fnd = ctx.nodes[int(sig.node_id)]
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount)
     x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
+    x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
     x64_epilogue(mut(dcg.buf))
 
 
@@ -930,6 +1203,10 @@ def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
         buf=x64_new(),
         var_off=sym_new(32),
         var_ty=sym_new(32),
+        opt=opt_new(),
+        bce_var=[],
+        bce_vec=[],
+        bce_max=[],
         next_off=0,
         loop_cont=[],
         loop_end=[],
