@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -102,6 +103,16 @@ def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: b
             return p
     if sys.platform == "win32":
         return None
+    try:
+        import pa_toolchain  # type: ignore[import-not-found]
+
+        bundled = pa_toolchain.pac_mini_path()
+        if bundled is not None:
+            bp = Path(bundled)
+            if bp.is_file() and os.access(bp, os.X_OK):
+                return bp
+    except Exception:
+        pass
     if not PAC_MINI_PA.is_file():
         return None
     cdir = cache_dir or _default_cache_dir()
@@ -251,7 +262,7 @@ def has_paw_dependency(pa_path: str, include_dirs: list[str] | None = None) -> b
     return _walk(Path(pa_path))
 
 
-def _toolchain_args(cache_dir: Path | None = None) -> list[str]:
+def _toolchain_args(cache_dir: Path | None = None) -> list[str] | None:
     args = [
         "--runtime",
         str(RUNTIME_CORE_C),
@@ -263,9 +274,11 @@ def _toolchain_args(cache_dir: Path | None = None) -> list[str]:
     clang = shutil.which("clang")
     if clang:
         args += ["--clang", clang]
-    else:
+        return args
+    if importlib.util.find_spec("llvmlite") is not None:
         args += ["--ir2obj", str(ensure_ir2obj_helper(cache_dir))]
-    return args
+        return args
+    return None
 
 
 def native_check(
@@ -417,7 +430,13 @@ def native_build(
         cmd += ["--interop-inc", str(PKG_DIR)]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    cmd += _toolchain_args()
+    if emit_ir:
+        cmd += ["--stdlib", str(STDLIB_DIR)]
+    else:
+        tc_args = _toolchain_args()
+        if tc_args is None:
+            return None
+        cmd += tc_args
     if out_path:
         cmd += ["-o", out_path]
     cmd.append(pa_path)
@@ -445,7 +464,10 @@ def native_run(
         cmd.append("--strict")
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    cmd += _toolchain_args()
+    tc_args = _toolchain_args()
+    if tc_args is None:
+        return None
+    cmd += tc_args
     cmd.append(pa_path)
     if prog_args:
         cmd += ["--", *prog_args]
@@ -464,10 +486,13 @@ def native_test(
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
+    tc_args = _toolchain_args()
+    if tc_args is None:
+        return None
     cmd = [str(bin_path), "test", "--mode", mode]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    cmd += _toolchain_args()
+    cmd += tc_args
     cmd.append(pa_path)
     res = subprocess.run(cmd, check=False)
     return res.returncode

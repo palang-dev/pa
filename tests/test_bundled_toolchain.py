@@ -230,3 +230,71 @@ def test_linux_bundled_sysroot_link_flags_bridge_runtime_libs(tmp_path, monkeypa
     assert "libc.so.6" in (stub_dir / "libc.so").read_text(encoding="utf-8")
     assert "libc_nonshared.a" in (stub_dir / "libc.so").read_text(encoding="utf-8")
     assert "libm.so" in [p.name for p in stub_dir.iterdir()]
+
+
+def test_split_distributions_core_meta_toolchain_and_discovery(tmp_path, monkeypatch):
+    """Verify pa-compiler-core (zero binaries), pa-toolchain (LLVM + pac_mini), and pa-compiler meta wheel."""
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import build_distributions as bd
+    import check_wheel_size as cws
+
+    out_dir = tmp_path / "dist_split"
+    ver = bd._read_version()
+
+    # 1. Pure-Python zero-binary `pa-compiler-core` + `pa-compiler` meta package
+    core_files = bd.build_core(out_dir, ver)
+    meta_files = bd.build_meta(out_dir, ver)
+    core_whl = [p for p in core_files if p.suffix == ".whl"][0]
+    meta_whl = [p for p in meta_files if p.suffix == ".whl"][0]
+    assert "py3-none-any" in core_whl.name
+    assert "py3-none-any" in meta_whl.name
+    cws.check_wheel(core_whl, max_mb=5.0, require_toolchain=False, forbid_binaries=True)
+
+    with zipfile.ZipFile(meta_whl) as zf:
+        meta_txt = next(zf.read(n).decode("utf-8") for n in zf.namelist() if n.endswith("/METADATA"))
+    assert f"Requires-Dist: pa-compiler-core=={ver}" in meta_txt
+    assert f"Requires-Dist: pa-toolchain=={ver};" in meta_txt
+
+    # 2. Platform-tagged `pa-toolchain` wheel with mock LLVM (>5 MB multicall) + mock `pac_mini`
+    tc_src = _make_mock_toolchain(tmp_path / "mock_tc", llvm_size=6 * 1024 * 1024)
+    mock_pm = tmp_path / "mock_pac_mini"
+    mock_pm.write_bytes(b"\x7fELFmock")
+    mock_pm.chmod(0o755)
+    tc_files = bd.build_toolchain(
+        out_dir,
+        ver,
+        toolchain_dir=tc_src,
+        plat_tag="manylinux_2_28_x86_64",
+        pac_mini_bin=mock_pm,
+    )
+    tc_whl = tc_files[0]
+    assert tc_whl.name == f"pa_toolchain-{ver}-py3-none-manylinux_2_28_x86_64.whl"
+    cws.check_wheel(tc_whl, max_mb=95.0, require_toolchain=True)
+
+    # 3. Verify `pa_lang.toolchain.toolchain_root()` and `native_backend.find_or_build_pac_mini()` discover extracted `pa_toolchain`
+    extract_dir = tmp_path / "site_pkgs"
+    with zipfile.ZipFile(tc_whl) as zf:
+        pm_info = zf.getinfo("pa_toolchain/bin/pac_mini")
+        if sys.platform != "win32":
+            assert (pm_info.external_attr >> 16) & 0o111, "pac_mini inside wheel must carry executable bit"
+        zf.extractall(extract_dir)
+    if sys.platform != "win32":
+        (extract_dir / "pa_toolchain" / "bin" / "pac_mini").chmod(0o755)
+    monkeypatch.syspath_prepend(str(extract_dir))
+    monkeypatch.delenv("PA_TOOLCHAIN_DIR", raising=False)
+    monkeypatch.delenv("PA_DISABLE_BUNDLED_TOOLCHAIN", raising=False)
+    monkeypatch.delenv("PA_NATIVE_BIN", raising=False)
+    sys.modules.pop("pa_toolchain", None)
+    try:
+        from pa_lang.toolchain import toolchain_root
+
+        found_root = toolchain_root()
+        assert found_root == (extract_dir / "pa_toolchain" / "_toolchain").resolve()
+        if sys.platform != "win32":
+            from pa_lang.native_backend import find_or_build_pac_mini
+
+            pm_bin = find_or_build_pac_mini()
+            assert pm_bin == (extract_dir / "pa_toolchain" / "bin" / "pac_mini").resolve()
+    finally:
+        sys.modules.pop("pa_toolchain", None)
+

@@ -70,7 +70,9 @@ Linux x86-64、macOS（arm64 / x86-64）、Windows x64、および CPython 3.10�
 ### 1. インストールと環境チェック
 
 ```bash
-pip install pa-compiler
+pip install pa-compiler          # すぐ使える構成：pa-compiler-core + pa-toolchain（軽量 LLVM 19 同梱）
+# バイナリを入れたくない場合（約 350 KB の純 Python 版、システムの clang/gcc または [llvmlite] を利用）：
+# pip install pa-compiler-core
 pac doctor
 ```
 
