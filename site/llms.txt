@@ -9,13 +9,13 @@
 - Packages (libpa): https://github.com/palang-dev/libpa
 - Package (PyPI): https://pypi.org/project/pa-compiler/ (`pip install pa-compiler`, provides `pac`)
 - License: MIT
-- Version: 0.1.3
+- Version: 0.2.0
 
 ## Documentation
 
 - [Overview & Benchmarks](https://palang.dev/): Pa Programming Language (palang) positioning, differential-verified speedups over CPython 3.12 (up to 530x batch speedup, 1.7 MB standalone Peak RSS), VS Code LSP hover memory audit, and architecture overview.
-- [Quickstart](https://palang.dev/quickstart.html): 60-second AI workflow, standalone LLVM native builds (`pac run` / `pac build`), direct-import Python `.so`/`.pyd` extensions (`--shared`), and human review cheatsheet.
-- [libpa Packages & Native Stdlib](https://palang.dev/libpa.html): Bundled 17-module zero-Python native standard library (`from libpa.* import ...`) plus pre-compiled LLVM PyPI wheels for Python 3.10–3.14+ and static `.pa` imports.
+- [Quickstart](https://palang.dev/quickstart.html): 60-second AI workflow, standalone LLVM native builds (`pac init` / `pac test` / `pac run` / `pac build`, using the 3-generation bit-for-bit self-hosted `pac_mini` backend by default on POSIX with `--python-backend` / `PA_NATIVE=0` opt-out), direct-import Python `.so`/`.pyd` extensions (`--shared --abi3`), and human review cheatsheet.
+- [libpa Packages & Native Stdlib](https://palang.dev/libpa.html): Bundled 20-module zero-Python native standard library (`from libpa.* import ...`, including `libpa.process`, `libpa.compress`, `libpa.path`, `libpa.json`, `libpa.http`) plus pre-compiled LLVM PyPI wheels for Python 3.10–3.14+ and static `.pa` imports.
 - [Architecture Specification (index)](https://palang.dev/architecture.html): Hub for the engineering spec, split into short independent pages.
 - [Architecture: Language Core](https://palang.dev/architecture-language.html): Design principles, two-zone `.pa`/`.paw` model, clean Python subset, bidirectional type system.
 - [Architecture: Memory, Runtime & Parallelism](https://palang.dev/architecture-memory.html): Stack/RAII heap/CSR memory model, dev vs prod runtime semantics, faults, race-free `@parallel` loops.

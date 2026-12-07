@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-memory.html
 - Raw Markdown: https://palang.dev/spec/architecture-memory.md
-- Version: 0.1.5
+- Version: 0.2.0
 
 ## 05 · Memory model
 

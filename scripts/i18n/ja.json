@@ -686,8 +686,8 @@
         "content=\"Pa Programming Language (palang) の pac を導入し、同梱 AI Skills を使って60秒で LLVM ネイティブバイナリや直接 import 可能な Python .so をビルド。\""
       ],
       [
-        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.1.5 · CPython 3.10–3.14</span>",
-        "<span>Pa Programming Language (palang) · 60秒セットアップ · pac v0.1.5 · CPython 3.10–3.14</span>"
+        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.2.0 · CPython 3.10–3.14</span>",
+        "<span>Pa Programming Language (palang) · 60秒セットアップ · pac v0.2.0 · CPython 3.10–3.14</span>"
       ],
       [
         "              Get started with the <strong class=\"text-ink-primary font-medium\">Pa Programming Language (palang)</strong> — written by AI, effortlessly reviewed by humans. Install <code class=\"font-mono text-xs text-ink-primary\">pac</code>,\n              load the bundled agent skills, and start shipping native LLVM binaries without memorizing a new syntax manual first.",
@@ -1348,8 +1348,8 @@
         "02 / 同梱ネイティブ標準ライブラリ（Python 不要）"
       ],
       [
-        "19 built-in modules for standalone native binaries.",
-        "単体ネイティブバイナリ向け 19 標準モジュール。"
+        "20 built-in modules for standalone native binaries.",
+        "単体ネイティブバイナリ向け 20 標準モジュール。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1380,12 +1380,12 @@
         "サンドボックス"
       ],
       [
-        "Zero-copy JSON / CSV, Files, Env &amp; CLI",
-        "ゼロコピー JSON / CSV・ファイル・環境変数・CLI"
+        "Zero-copy JSON / CSV, Files, Process, Env &amp; CLI",
+        "ゼロコピー JSON / CSV・ファイル・サブプロセス・環境変数・CLI"
       ],
       [
-        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, env &amp; CLI args.",
-        "              RFC 8259 JSON パーサ・<code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV パーサ・<code class=\"font-mono text-ink-primary\">CsvWriter</code>、ケイパビリティ制御のストリーム <code class=\"font-mono text-ink-primary\">File</code>・ソート済み <code class=\"font-mono text-ink-primary\">DirList</code>・アトミック <code class=\"font-mono text-ink-primary\">fs_rename</code>・<code class=\"font-mono text-ink-primary\">FsDir</code>・パス/Glob・環境変数・CLI 引数。"
+        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, subprocesses (<code class=\"font-mono text-ink-primary\">ProcCmd</code>/<code class=\"font-mono text-ink-primary\">ProcResult</code>), env &amp; CLI args.",
+        "              RFC 8259 JSON パーサ・<code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV パーサ・<code class=\"font-mono text-ink-primary\">CsvWriter</code>、ケイパビリティ制御のストリーム <code class=\"font-mono text-ink-primary\">File</code>・ソート済み <code class=\"font-mono text-ink-primary\">DirList</code>・アトミック <code class=\"font-mono text-ink-primary\">fs_rename</code>・<code class=\"font-mono text-ink-primary\">FsDir</code>・パス/Glob・サブプロセス（<code class=\"font-mono text-ink-primary\">ProcCmd</code>/<code class=\"font-mono text-ink-primary\">ProcResult</code>）・環境変数・CLI 引数。"
       ],
       [
         "03 · MATH, STATS, CRYPTO &amp; TIMERS",

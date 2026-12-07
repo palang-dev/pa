@@ -110,7 +110,12 @@ pac run --mode prod hello.pa   # prod 模式（AOT LLVM -O2 优化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（19 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
+- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（20 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
+- **零 Python 自举编译器后端（`bootstrap/pac_mini.pa`，三代比特一致固定点）**：POSIX 平台下纯 Pa 构建默认启用（遇到 `.paw` 桥接自动回退 Python 后端，也可用 `--python-backend` 或 `PA_NATIVE=0` 切回）：
+  ```bash
+  pac init my_app && pac test my_app/main.pa
+  pac check hello.pa && pac build --mode prod hello.pa -o hello
+  ```
 - **安装内置 AI Skills 并运行结构化自愈检查**：
   ```bash
   pac skill --install claude     # 也支持：cursor, codex, copilot, antigravity
@@ -139,11 +144,13 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # 纯 Python LLVM IR (_ir/)、内置裁剪 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 故障/打印核心、pthread/Win32 线程池与内嵌 CPython .paw 桥接
 │   ├── runtime_interop.h                  # 双向零拷贝 Buffer Protocol、__array_interface__ v3 与 DLPack（PaBuffer/PaCSR）
-│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（19 个 .pa 模块 + runtime/std_*.c）
-│   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（20 个 .pa 模块 + runtime/std_*.c）
+│   ├── cli.py, native_backend.py          # `pac` CLI（build/run/check/test/sig/init/doctor/bundle/skill）与默认自举原生后端
+│   ├── doctor.py, skills_cmd.py           # 环境诊断、跨机打包与 AI Skill 安装器
 │   ├── lsp_server.py                      # 自动重载 LSP 服务（内联类型提示、悬停内存审计卡片）
 │   ├── pa/                                # Python 原地快车道（`from pa_lang import pa` + 0700 私有缓存）
 │   └── skills/                            # 随 wheel 打包分发的纯英文 SKILL.md 资产
+├── bootstrap/                             # 纯 Pa 自举编译器（`pac_mini.pa`，三代比特一致固定点）
 ├── scripts/                               # 裁剪 LLVM 构建脚本、wheel 体积守卫、官网/诊断页/多语言构建脚本
 ├── skills/                                # AI Skills 源码（pa-coder, pa-py, py-to-pa, cpp-to-pa, core_cheatsheet, rules/）
 ├── vscode-pa/                             # VS Code 扩展（TextMate 语法高亮、LSP 客户端、语法测试）
