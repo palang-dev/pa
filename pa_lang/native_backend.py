@@ -1,0 +1,327 @@
+"""Stage 5 Native Self-Hosted Backend bridge (`pac --native` / `PA_NATIVE=1`).
+
+Discovers or builds-and-caches the zero-Python self-hosted `pac_mini` compiler
+(`bootstrap/pac_mini.pa`) and routes pure-Pa `check`, `build`, `run`, `test`,
+`sig`, and `init` commands through it with automatic fallback to the Python
+backend whenever `.paw` CPython-bridge modules are detected.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+PKG_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PKG_DIR.parent
+BOOTSTRAP_DIR = REPO_ROOT / "bootstrap"
+PAC_MINI_PA = BOOTSTRAP_DIR / "pac_mini.pa"
+RUNTIME_CORE_C = PKG_DIR / "runtime_core.c"
+RUNTIME_STDLIB_C = PKG_DIR / "runtime_stdlib.c"
+STDLIB_DIR = PKG_DIR / "stdlib"
+
+_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+
+
+def _default_cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME")
+    if base:
+        return Path(base) / "pa-lang"
+    return Path.home() / ".cache" / "pa-lang"
+
+
+def _bootstrap_fingerprint() -> str:
+    h = hashlib.sha256()
+    for p in sorted(BOOTSTRAP_DIR.glob("*.pa")):
+        h.update(p.name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
+def ensure_ir2obj_helper(cache_dir: Path | None = None) -> Path:
+    """Ensure a tiny cached llvmlite IR->object helper exists when `clang` is not in PATH."""
+    cdir = cache_dir or _default_cache_dir()
+    cdir.mkdir(parents=True, exist_ok=True)
+    helper = cdir / "ir2obj.py"
+    script = (
+        f"#!{sys.executable}\n"
+        "import sys, llvmlite.binding as llvm\n"
+        "llvm.initialize_native_target()\n"
+        "llvm.initialize_native_asmprinter()\n"
+        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
+        "mod.verify()\n"
+        "tm = llvm.Target.from_default_triple().create_target_machine(opt=2, reloc='pic')\n"
+        "open(sys.argv[2], 'wb').write(tm.emit_object(mod))\n"
+    )
+    if not helper.is_file() or helper.read_text(encoding="utf-8") != script:
+        helper.write_text(script, encoding="utf-8")
+        helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
+    return helper
+
+
+def find_or_build_pac_mini(cache_dir: Path | None = None) -> Path | None:
+    """Return path to native `pac_mini` binary (from PA_NATIVE_BIN, cache, or on-demand build)."""
+    env_bin = os.environ.get("PA_NATIVE_BIN")
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    if not PAC_MINI_PA.is_file():
+        return None
+    cdir = cache_dir or _default_cache_dir()
+    cdir.mkdir(parents=True, exist_ok=True)
+    exe = ".exe" if sys.platform == "win32" else ""
+    fp = _bootstrap_fingerprint()
+    cached = cdir / f"pac_mini-{fp}{exe}"
+    if cached.is_file() and os.access(cached, os.X_OK):
+        return cached
+    from .build import compile_pa
+
+    tmp_out = cdir / f"pac_mini-{fp}.{os.getpid()}.tmp{exe}"
+    built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
+    os.replace(built, cached)
+    return cached
+
+
+def has_paw_dependency(pa_path: str, include_dirs: list[str] | None = None) -> bool:
+    """Return True if `pa_path` (or any local `.pa` import) imports a `.paw` Python bridge."""
+    visited: set[Path] = set()
+    dirs = [Path(d) for d in (include_dirs or [])]
+
+    def _walk(fp: Path) -> bool:
+        rp = fp.resolve()
+        if rp in visited or not rp.is_file():
+            return False
+        visited.add(rp)
+        try:
+            text = rp.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        search_dirs = [rp.parent, *dirs]
+        for m in _IMPORT_RE.finditer(text):
+            mod = m.group(1)
+            if mod == "libpa":
+                continue
+            for sd in search_dirs:
+                if (sd / f"{mod}.paw").is_file():
+                    return True
+                cand_pa = sd / f"{mod}.pa"
+                if cand_pa.is_file():
+                    if _walk(cand_pa):
+                        return True
+                    break
+        return False
+
+    return _walk(Path(pa_path))
+
+
+def _toolchain_args(cache_dir: Path | None = None) -> list[str]:
+    args = [
+        "--runtime",
+        str(RUNTIME_CORE_C),
+        "--stdlib-rt",
+        str(RUNTIME_STDLIB_C),
+        "--stdlib",
+        str(STDLIB_DIR),
+    ]
+    clang = shutil.which("clang")
+    if clang:
+        args += ["--clang", clang]
+    else:
+        args += ["--ir2obj", str(ensure_ir2obj_helper(cache_dir))]
+    return args
+
+
+def native_check(
+    files: list[str],
+    *,
+    fix: bool = False,
+    strict: bool = False,
+    ai_diagnostic: bool = False,
+    compact: bool = False,
+    pac_mini_bin: Path | None = None,
+) -> int | None:
+    """Run native `pac_mini check` on `.pa` files. Returns None if unavailable or `.paw` present."""
+    if any(f.endswith(".paw") for f in files):
+        return None
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+
+    all_diags: list[dict] = []
+    has_err = False
+    for f in files:
+        cmd = [str(bin_path), "check"]
+        if strict:
+            cmd.append("--strict")
+        if fix:
+            cmd.append("--fix")
+        cmd.append(f)
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:
+            rep = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            if res.stderr:
+                sys.stderr.write(res.stderr)
+            return res.returncode or 1
+        if rep.get("errors", 0) > 0:
+            has_err = True
+        if fix and rep.get("fixed", 0) > 0:
+            print(f"{f}: fixed {rep['fixed']} issue(s)", file=sys.stderr)
+        for d in rep.get("diagnostics", []):
+            entry = {
+                "file": rep.get("file", f),
+                "line": d["line"],
+                "col": d["col"],
+                "severity": d["severity"],
+                "code": d["code"],
+            }
+            all_diags.append(entry)
+
+    if ai_diagnostic or compact:
+        if compact:
+            print(json.dumps(all_diags, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(all_diags, ensure_ascii=False, indent=2))
+    else:
+        for d in all_diags:
+            print(f"{d['file']}:{d['line']}:{d['col']}: {d['severity']} {d['code']}")
+    return 1 if has_err else 0
+
+
+def native_build(
+    pa_path: str,
+    *,
+    out: str | None = None,
+    shared: bool = False,
+    abi3: bool = False,
+    emit_ir: bool = False,
+    mode: str = "dev",
+    include_dirs: list[str] | None = None,
+    strict: bool = False,
+    pac_mini_bin: Path | None = None,
+) -> tuple[int, str, str] | None:
+    """Compile `pa_path` via self-hosted `pac_mini`. Returns None to trigger Python fallback."""
+    if has_paw_dependency(pa_path, include_dirs):
+        return None
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+
+    out_path = out
+    if not out_path and not emit_ir:
+        stem = os.path.splitext(pa_path)[0]
+        if shared:
+            ext = ".dylib" if sys.platform == "darwin" else (".pyd" if sys.platform == "win32" else ".so")
+            out_path = stem + ext
+        else:
+            out_path = stem + (".exe" if sys.platform == "win32" else "")
+
+    cmd = [str(bin_path), "build", "--mode", mode]
+    if strict:
+        cmd.append("--strict")
+    if emit_ir:
+        cmd.append("--emit-ir")
+    if shared:
+        cmd.append("--shared")
+        if abi3:
+            cmd.append("--abi3")
+        py_inc = sysconfig.get_path("include")
+        if py_inc:
+            cmd += ["--py-include", py_inc]
+        cmd += ["--interop-inc", str(PKG_DIR)]
+    if include_dirs:
+        cmd += ["-I", include_dirs[0]]
+    cmd += _toolchain_args()
+    if out_path:
+        cmd += ["-o", out_path]
+    cmd.append(pa_path)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return res.returncode, (out_path or res.stdout), res.stderr
+
+
+def native_run(
+    pa_path: str,
+    *,
+    mode: str = "dev",
+    include_dirs: list[str] | None = None,
+    strict: bool = False,
+    prog_args: list[str] | None = None,
+    pac_mini_bin: Path | None = None,
+) -> int | None:
+    """Compile and execute `pa_path` via self-hosted `pac_mini`. Returns None for Python fallback."""
+    if has_paw_dependency(pa_path, include_dirs):
+        return None
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+    cmd = [str(bin_path), "run", "--mode", mode]
+    if strict:
+        cmd.append("--strict")
+    if include_dirs:
+        cmd += ["-I", include_dirs[0]]
+    cmd += _toolchain_args()
+    cmd.append(pa_path)
+    if prog_args:
+        cmd += ["--", *prog_args]
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def native_test(
+    pa_path: str,
+    *,
+    mode: str = "dev",
+    include_dirs: list[str] | None = None,
+    pac_mini_bin: Path | None = None,
+) -> int | None:
+    """Discover and run `test_*()` functions via self-hosted `pac_mini test`."""
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+    cmd = [str(bin_path), "test", "--mode", mode]
+    if include_dirs:
+        cmd += ["-I", include_dirs[0]]
+    cmd += _toolchain_args()
+    cmd.append(pa_path)
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def native_sig(
+    target: str,
+    *,
+    as_json: bool = False,
+    include_dirs: list[str] | None = None,
+    pac_mini_bin: Path | None = None,
+) -> int | None:
+    """Emit compact symbol signatures via self-hosted `pac_mini sig`."""
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+    cmd = [str(bin_path), "sig", "--stdlib", str(STDLIB_DIR)]
+    if as_json:
+        cmd.append("--json")
+    if include_dirs:
+        cmd += ["-I", include_dirs[0]]
+    cmd.append(target)
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def native_init(dir_path: str, *, pac_mini_bin: Path | None = None) -> int | None:
+    """Scaffold a starter Pa project via self-hosted `pac_mini init`."""
+    bin_path = pac_mini_bin or find_or_build_pac_mini()
+    if bin_path is None:
+        return None
+    res = subprocess.run([str(bin_path), "init", dir_path], check=False)
+    return res.returncode

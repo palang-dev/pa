@@ -1,22 +1,18 @@
-"""Stage 4b Bootstrap standalone zero-Python self-hosting compiler CLI (`pac_mini`).
+"""Stage 4c Bootstrap standalone zero-Python self-hosting compiler CLI (`pac_mini`).
 
-Compiles single-file, multi-module, @parallel, @export (--shared / --abi3), and all 20 libpa.* modules:
-  1. Multi-Module Loader (bootstrap/pa_loader.pa)
-  2. Lex + Parse (bootstrap/pa_lex.pa, bootstrap/pa_parse.pa)
-  3. Static Validation + AST Autofix (bootstrap/pa_validate.pa, bootstrap/pa_safety.pa, bootstrap/pa_autofix.pa)
-  4. Bidirectional Type Inference (bootstrap/pa_infer.pa)
-  5. LLVM IR + Math/SIMD + @parallel + 189-Primitive libpa.* + @export CPython/abi3 C-API Wrappers
-  6. Native Backend Invocation via libpa.process (clang or ir2obj + cc)
-
-Usage:
-    ./pac_mini check [--strict] [--fix] <input.pa>
-    ./pac_mini --emit-ir [-o out.ll] [-I dir] <input.pa>
-    ./pac_mini [--shared [--abi3] --py-include <inc>] <input.pa> -o <out> [--clang <path> | --ir2obj <path>]
-    ./pac_mini --bench <iters> <input.pa>
+Full `pac`-compatible CLI subcommands:
+    pac_mini build [--mode dev|prod] [--strict] [--emit-ir] [--shared [--abi3]] [-o out] [-I dir] <input.pa>
+    pac_mini run   [--mode dev|prod] [--strict] [-I dir] <input.pa> [-- args...]
+    pac_mini check [--strict] [--fix] <input.pa>
+    pac_mini test  [--mode dev|prod] [-I dir] <test_file.pa>
+    pac_mini sig   [--json] [-I dir] <file.pa | libpa.mod>
+    pac_mini init  [dir]
+    pac_mini --version
+    pac_mini --bench <iters> <input.pa>
 """
 
 from libpa.cli import cli_arg, cli_argc
-from libpa.io import fs_read_text, fs_write_text, write_stderr
+from libpa.io import fs_read_text, fs_remove, fs_write_text, write_stderr
 from libpa.json import (
     jw_begin_arr,
     jw_begin_obj,
@@ -38,17 +34,27 @@ from libpa.process import (
     proc_ok,
     proc_run,
     proc_stderr,
+    proc_stdout,
     proc_which,
 )
 from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_autofix import autofix_source
+from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_ex
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
 from pa_loader import load_program
 from pa_parse import parse_source
 from pa_validate import diag_code_str, validate_ast
+
+CMD_BUILD = 0
+CMD_CHECK = 1
+CMD_RUN = 2
+CMD_TEST = 3
+CMD_SIG = 4
+CMD_INIT = 5
+CMD_VERSION = 6
 
 
 @struct
@@ -67,9 +73,12 @@ class CliOpts:
     emit_ir: int32
     shared_mode: int32
     abi3: int32
-    check_mode: int32
+    cmd_kind: int32
     strict_mode: int32
     fix_mode: int32
+    mode_dev: int32
+    json_out: int32
+    prog_args_idx: int32
     bench_iters: int32
 
 
@@ -111,6 +120,31 @@ def _parse_flag_b(opts, a, val_idx) -> bool:
     if a == "--bench":
         opts.bench_iters = int32(str_parse_i64(cli_arg(val_idx)))
         return True
+    if a == "--mode":
+        opts.mode_dev = int32(1) if cli_arg(val_idx) == "dev" else int32(0)
+        return True
+    return False
+
+
+def _parse_subcmd(opts, a) -> bool:
+    if a == "build":
+        opts.cmd_kind = int32(CMD_BUILD)
+        return True
+    if a == "check":
+        opts.cmd_kind = int32(CMD_CHECK)
+        return True
+    if a == "run":
+        opts.cmd_kind = int32(CMD_RUN)
+        return True
+    if a == "test":
+        opts.cmd_kind = int32(CMD_TEST)
+        return True
+    if a == "sig":
+        opts.cmd_kind = int32(CMD_SIG)
+        return True
+    if a == "init":
+        opts.cmd_kind = int32(CMD_INIT)
+        return True
     return False
 
 
@@ -124,14 +158,17 @@ def _parse_bool_flag(opts, a) -> bool:
     if a == "--abi3":
         opts.abi3 = 1
         return True
-    if a == "check":
-        opts.check_mode = 1
-        return True
     if a == "--strict":
         opts.strict_mode = 1
         return True
     if a == "--fix":
         opts.fix_mode = 1
+        return True
+    if a == "--json":
+        opts.json_out = 1
+        return True
+    if a == "--version":
+        opts.cmd_kind = int32(CMD_VERSION)
         return True
     return False
 
@@ -152,14 +189,22 @@ def parse_opts(argc) -> CliOpts:
         emit_ir=0,
         shared_mode=0,
         abi3=0,
-        check_mode=0,
+        cmd_kind=int32(CMD_BUILD),
         strict_mode=0,
         fix_mode=0,
+        mode_dev=0,
+        json_out=0,
+        prog_args_idx=-1,
         bench_iters=0,
     )
     i = 1
+    if argc > 1 and _parse_subcmd(mut(opts), cli_arg(1)):
+        i = 2
     while i < argc:
         a = cli_arg(i)
+        if a == "--":
+            opts.prog_args_idx = int32(i + 1)
+            break
         if _parse_bool_flag(mut(opts), a):
             i = i + 1
             continue
@@ -248,10 +293,16 @@ def _append_shared_flags(cmd, opts, wrap_c) -> void:
     proc_arg(mut(cmd), wrap_c)
 
 
+def _mode_define(opts) -> str_view:
+    if int(opts.mode_dev) == 1:
+        return "-DPA_MODE_DEV=1"
+    return "-DPA_MODE_PROD=1"
+
+
 def link_with_clang(opts, clang_bin, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, uses_dl, out_path) -> int:
     cmd = proc_cmd(clang_bin)
     proc_arg(mut(cmd), "-O2")
-    proc_arg(mut(cmd), "-DPA_MODE_PROD=1")
+    proc_arg(mut(cmd), _mode_define(opts))
     proc_arg(mut(cmd), "-x")
     proc_arg(mut(cmd), "ir")
     proc_arg(mut(cmd), ll_path)
@@ -284,7 +335,7 @@ def link_with_ir2obj(opts, ir2obj_bin, cc_bin, ll_path, wrap_c, rt_path, stdlib_
 
     c2 = proc_cmd(cc_bin)
     proc_arg(mut(c2), "-O2")
-    proc_arg(mut(c2), "-DPA_MODE_PROD=1")
+    proc_arg(mut(c2), _mode_define(opts))
     _append_shared_flags(cmd=mut(c2), opts=opts, wrap_c=wrap_c)
     proc_arg(mut(c2), obj_path)
     proc_arg(mut(c2), rt_path)
@@ -472,10 +523,10 @@ def build_native(opts, out_path, ir, wrap_c, uses_stdlib, uses_dl) -> int:
     return 2
 
 
-def _compile_and_link(opts, in_path, inc_dir, stdlib_dir) -> int:
+def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     pctx = parse_source(loaded.merged_src)
-    vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=False)
+    vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=(int(opts.strict_mode) == 1))
     if emit_diag_errors(in_path, vctx) > 0:
         return 1
 
@@ -488,9 +539,6 @@ def _compile_and_link(opts, in_path, inc_dir, stdlib_dir) -> int:
             print(ir)
         return 0
 
-    out_path = "a.out"
-    if int(opts.out_idx) >= 0:
-        out_path = cli_arg(int(opts.out_idx))
     wrap_c = join_suffix(out_path, "_wrappers.c")
     if int(opts.shared_mode) == 1:
         py_mod = ""
@@ -514,27 +562,100 @@ def _compile_and_link(opts, in_path, inc_dir, stdlib_dir) -> int:
     )
 
 
-def main() -> int:
-    argc = cli_argc()
-    if argc < 2:
-        write_stderr("usage: pac_mini [check [--strict] [--fix]] [--emit-ir] [--shared [--abi3]] [--bench N] [-o out] <input.pa>\n")
-        return 2
-    opts = parse_opts(argc)
+def _exec_and_cleanup(bin_path, prog_args_idx, argc) -> int:
+    cmd = proc_cmd(bin_path)
+    if prog_args_idx >= 0:
+        for k in range(prog_args_idx, argc):
+            proc_arg(mut(cmd), cli_arg(k))
+    res = proc_run(cmd)
+    out = proc_stdout(res)
+    err = proc_stderr(res)
+    if len(out) > 0:
+        if int(out[len(out) - 1]) == 10:
+            print(out[0:len(out) - 1])
+        else:
+            print(out)
+    if len(err) > 0:
+        write_stderr(err)
+    ll_tmp = join_suffix(bin_path, ".ll")
+    obj_tmp = join_suffix(bin_path, ".o")
+    fs_remove(bin_path)
+    fs_remove(ll_tmp)
+    fs_remove(obj_tmp)
+    return proc_exit_code(res)
+
+
+def run_run_cmd(opts, in_path, inc_dir, stdlib_dir, argc) -> int:
+    tmp_bin = join_suffix(in_path, ".__pac_run")
+    rc = _compile_to_out(opts=opts, in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, out_path=tmp_bin)
+    if rc != 0:
+        return rc
+    return _exec_and_cleanup(bin_path=tmp_bin, prog_args_idx=int(opts.prog_args_idx), argc=argc)
+
+
+def run_test_cmd(opts, in_path, inc_dir, stdlib_dir) -> int:
+    src = fs_read_text(in_path)
+    pctx = parse_source(src)
+    cnt = [0]
+    hsrc = build_test_harness_src(src=src, pctx=pctx, out_cnt=mut(cnt))
+    if cnt[0] == 0:
+        print("Summary: 0 passed, 0 failed")
+        return 0
+    tmp_pa = join_suffix(in_path, ".__pac_test.pa")
+    tmp_bin = join_suffix(in_path, ".__pac_test")
+    fs_write_text(tmp_pa, hsrc)
+    rc = _compile_to_out(opts=opts, in_path=tmp_pa, inc_dir=inc_dir, stdlib_dir=stdlib_dir, out_path=tmp_bin)
+    fs_remove(tmp_pa)
+    if rc != 0:
+        return rc
+    return _exec_and_cleanup(bin_path=tmp_bin, prog_args_idx=-1, argc=0)
+
+
+def _opt_str(idx, fallback) -> str_view:
+    if idx >= 0:
+        return cli_arg(idx)
+    return fallback
+
+
+def _dispatch_cmd(opts, argc, inc_dir, stdlib_dir) -> int:
+    ck = int(opts.cmd_kind)
+    if ck == CMD_INIT:
+        return run_init_cmd(_opt_str(int(opts.in_idx), "."))
     if int(opts.in_idx) < 0:
         write_stderr("pac_mini: missing input .pa file\n")
         return 2
-
     in_path = cli_arg(int(opts.in_idx))
-    if int(opts.check_mode) == 1:
-        return run_check_cmd(in_path=in_path, strict=int(opts.strict_mode) == 1, do_fix=int(opts.fix_mode))
-
-    inc_dir = ""
-    if int(opts.inc_idx) >= 0:
-        inc_dir = cli_arg(int(opts.inc_idx))
-    stdlib_dir = "pa_lang/stdlib"
-    if int(opts.stdlib_dir_idx) >= 0:
-        stdlib_dir = cli_arg(int(opts.stdlib_dir_idx))
-
+    if ck == CMD_CHECK:
+        return run_check_cmd(in_path=in_path, strict=(int(opts.strict_mode) == 1), do_fix=int(opts.fix_mode))
+    if ck == CMD_SIG:
+        return run_sig_cmd(target=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, as_json=int(opts.json_out))
+    if ck == CMD_RUN:
+        return run_run_cmd(opts=opts, in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, argc=argc)
+    if ck == CMD_TEST:
+        return run_test_cmd(opts=opts, in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     if int(opts.bench_iters) > 0:
         return run_bench(in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, iters=int(opts.bench_iters))
-    return _compile_and_link(opts=opts, in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
+    return _compile_to_out(
+        opts=opts,
+        in_path=in_path,
+        inc_dir=inc_dir,
+        stdlib_dir=stdlib_dir,
+        out_path=_opt_str(int(opts.out_idx), "a.out"),
+    )
+
+
+def main() -> int:
+    argc = cli_argc()
+    if argc < 2:
+        write_stderr("usage: pac_mini [build|run|check|test|sig|init|--version] [options] <input.pa>\n")
+        return 2
+    opts = parse_opts(argc)
+    if int(opts.cmd_kind) == CMD_VERSION:
+        print("pac_mini 0.2.0 (self-hosted)")
+        return 0
+    return _dispatch_cmd(
+        opts=opts,
+        argc=argc,
+        inc_dir=_opt_str(int(opts.inc_idx), ""),
+        stdlib_dir=_opt_str(int(opts.stdlib_dir_idx), "pa_lang/stdlib"),
+    )

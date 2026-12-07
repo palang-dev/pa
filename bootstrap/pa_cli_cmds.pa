@@ -1,0 +1,281 @@
+"""Stage 4c Bootstrap CLI subcommands for `pac_mini`: `sig`, `init`, and `test` harness."""
+
+from libpa.io import fs_exists, fs_mkdir, fs_read_text, fs_write_text, write_stderr
+from libpa.json import jw_begin_arr, jw_begin_obj, jw_end_arr, jw_end_obj, jw_int_field, jw_new, jw_str_field, jw_view
+from libpa.path import path_join
+from libpa.string import sb_new, sb_push, sb_to_str, sb_view, str_starts_with
+from pa_ast import (
+    ND_ANN_ASSIGN,
+    ND_DECORATOR,
+    ND_FUNC_DEF,
+    ND_MODULE,
+    ND_NAME,
+    ND_STRUCT_DEF,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+)
+from pa_parse import parse_source
+
+
+def _ts(src, ctx, ti) -> str_view:
+    t = ctx.toks[ti]
+    s = int(t.start)
+    return src[s:s + int(t.length)]
+
+
+def _push_type_expr(src, ctx, nid, sb) -> void:
+    if nid < 0:
+        return
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        sb_push(mut(sb), _ts(src, ctx, int(nd.tok_idx)))
+        return
+    if tg == ND_SUBSCRIPT:
+        _push_type_expr(src=src, ctx=ctx, nid=int(nd.a), sb=mut(sb))
+        sb_push(mut(sb), "[")
+        inner = int(nd.b)
+        ind = ctx.nodes[inner]
+        if int(ind.tag) == ND_TUPLE:
+            ex = int(ind.extra_start)
+            for i in range(int(ind.extra_len)):
+                if i > 0:
+                    sb_push(mut(sb), ", ")
+                _push_type_expr(src=src, ctx=ctx, nid=int(ctx.extra[ex + i]), sb=mut(sb))
+        else:
+            _push_type_expr(src=src, ctx=ctx, nid=inner, sb=mut(sb))
+        sb_push(mut(sb), "]")
+
+
+def _is_exported_node(src, ctx, owner_nid) -> bool:
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_DECORATOR and int(nd.b) == owner_nid:
+            dexpr = ctx.nodes[int(nd.a)]
+            if int(dexpr.tag) == ND_NAME and _ts(src, ctx, int(dexpr.tok_idx)) == "export":
+                return True
+    return False
+
+
+def _format_struct_sig(src, ctx, sid, sb) -> void:
+    nd = ctx.nodes[sid]
+    sb_push(mut(sb), "struct ")
+    sb_push(mut(sb), _ts(src, ctx, int(nd.tok_idx)))
+    sb_push(mut(sb), "(")
+    ex = int(nd.extra_start)
+    first = 1
+    for j in range(int(nd.extra_len)):
+        cnd = ctx.nodes[int(ctx.extra[ex + j])]
+        if int(cnd.tag) != ND_ANN_ASSIGN:
+            continue
+        if first == 0:
+            sb_push(mut(sb), ", ")
+        first = 0
+        ft = ctx.nodes[int(cnd.a)]
+        sb_push(mut(sb), _ts(src, ctx, int(ft.tok_idx)))
+        sb_push(mut(sb), ": ")
+        _push_type_expr(src=src, ctx=ctx, nid=int(cnd.b), sb=mut(sb))
+    sb_push(mut(sb), ")")
+
+
+def _format_func_sig(src, ctx, sid, sb) -> void:
+    nd = ctx.nodes[sid]
+    if _is_exported_node(src, ctx, sid):
+        sb_push(mut(sb), "@export ")
+    sb_push(mut(sb), "def ")
+    sb_push(mut(sb), _ts(src, ctx, int(nd.tok_idx)))
+    sb_push(mut(sb), "(")
+    ex = int(nd.extra_start)
+    pcount = int(nd.a)
+    for j in range(pcount):
+        if j > 0:
+            sb_push(mut(sb), ", ")
+        pnd = ctx.nodes[int(ctx.extra[ex + j])]
+        sb_push(mut(sb), _ts(src, ctx, int(pnd.tok_idx)))
+        if int(pnd.a) >= 0:
+            sb_push(mut(sb), ": ")
+            _push_type_expr(src=src, ctx=ctx, nid=int(pnd.a), sb=mut(sb))
+    sb_push(mut(sb), ")")
+    if int(nd.b) >= 0:
+        sb_push(mut(sb), " -> ")
+        _push_type_expr(src=src, ctx=ctx, nid=int(nd.b), sb=mut(sb))
+
+
+def _resolve_sig_path(target, inc_dir, stdlib_dir) -> String:
+    if fs_exists(target):
+        sb = sb_new(len(target) + 1)
+        sb_push(mut(sb), target)
+        return sb_to_str(sb)
+    if str_starts_with(target, "libpa.") and len(stdlib_dir) > 0:
+        sub = target[6:len(target)]
+        sb = sb_new(len(sub) + 10)
+        sb_push(mut(sb), "libpa/")
+        sb_push(mut(sb), sub)
+        sb_push(mut(sb), ".pa")
+        cand = path_join(stdlib_dir, sb_view(sb))
+        if fs_exists(cand):
+            return cand
+    if len(inc_dir) > 0:
+        sb2 = sb_new(len(target) + 4)
+        sb_push(mut(sb2), target)
+        sb_push(mut(sb2), ".pa")
+        cand2 = path_join(inc_dir, sb_view(sb2))
+        if fs_exists(cand2):
+            return cand2
+    empty = sb_new(0)
+    return sb_to_str(empty)
+
+
+def _kind_str(tg) -> str_view:
+    if tg == ND_STRUCT_DEF:
+        return "struct"
+    return "func"
+
+
+def _emit_sig_json(src, pctx, mod) -> void:
+    jw = jw_new(512)
+    jw_begin_arr(mut(jw))
+    ex = int(mod.extra_start)
+    for i in range(int(mod.extra_len)):
+        sid = int(pctx.extra[ex + i])
+        nd = pctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg != ND_STRUCT_DEF and tg != ND_FUNC_DEF:
+            continue
+        sb = sb_new(128)
+        if tg == ND_STRUCT_DEF:
+            _format_struct_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+        else:
+            _format_func_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+        jw_begin_obj(mut(jw))
+        jw_str_field(mut(jw), "kind", _kind_str(tg))
+        jw_str_field(mut(jw), "name", _ts(src, pctx, int(nd.tok_idx)))
+        jw_str_field(mut(jw), "signature", sb_view(sb))
+        jw_int_field(mut(jw), "line", int(pctx.toks[int(nd.tok_idx)].line))
+        jw_end_obj(mut(jw))
+    jw_end_arr(mut(jw))
+    print(jw_view(jw))
+
+
+def run_sig_cmd(target, inc_dir, stdlib_dir, as_json) -> int:
+    """Emit compact one-line-per-symbol signatures for a .pa file or libpa.<mod>."""
+    path = _resolve_sig_path(target=target, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
+    if len(path) == 0:
+        write_stderr("pac_mini sig: module not found: ")
+        write_stderr(target)
+        write_stderr("\n")
+        return 1
+    src = fs_read_text(path)
+    pctx = parse_source(src)
+    if len(pctx.nodes) == 0:
+        return 0
+    mod = pctx.nodes[len(pctx.nodes) - 1]
+    if int(mod.tag) != ND_MODULE:
+        return 0
+    if as_json == 1:
+        _emit_sig_json(src=src, pctx=pctx, mod=mod)
+        return 0
+    ex = int(mod.extra_start)
+    for i in range(int(mod.extra_len)):
+        sid = int(pctx.extra[ex + i])
+        nd = pctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_STRUCT_DEF:
+            sb = sb_new(128)
+            _format_struct_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+            print(sb_view(sb))
+        elif tg == ND_FUNC_DEF:
+            sb = sb_new(128)
+            _format_func_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+            print(sb_view(sb))
+    return 0
+
+
+def run_init_cmd(dir_path) -> int:
+    """Scaffold a starter Pa project in `dir_path` without overwriting existing files."""
+    target = "."
+    if len(dir_path) > 0:
+        target = dir_path
+    if target != "." and not fs_exists(target):
+        fs_mkdir(target)
+    main_pa = path_join(target, "main.pa")
+    if not fs_exists(main_pa):
+        sb = sb_new(160)
+        sb_push(mut(sb), "def add(a, b) -> int:\n")
+        sb_push(mut(sb), "    return a + b\n\n")
+        sb_push(mut(sb), "def main() -> int:\n")
+        sb_push(mut(sb), '    print("Hello from Pa!", add(20, 22))\n')
+        sb_push(mut(sb), "    return 0\n")
+        fs_write_text(main_pa, sb_view(sb))
+        print("created", main_pa)
+    gi = path_join(target, ".gitignore")
+    if not fs_exists(gi):
+        fs_write_text(gi, "*.o\n*.ll\n*.so\n*_wrappers.c\na.out\n")
+        print("created", gi)
+    return 0
+
+
+def _test_fn_ret_kind(src, ctx, nd) -> int:
+    # 0 = void/unknown, 1 = int, 2 = bool
+    ra = int(nd.b)
+    if ra < 0:
+        return 0
+    rnd = ctx.nodes[ra]
+    if int(rnd.tag) != ND_NAME:
+        return 0
+    rnm = _ts(src, ctx, int(rnd.tok_idx))
+    if rnm == "int" or rnm == "int64" or rnm == "i64":
+        return 1
+    if rnm == "bool":
+        return 2
+    return 0
+
+
+def _push_test_call(sb, name, rk) -> void:
+    if rk == 1:
+        sb_push(mut(sb), "    if ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "() == 0:\n        passed = passed + 1\n        print(\"PASS ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "\")\n    else:\n        failed = failed + 1\n        print(\"FAIL ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "\")\n")
+    elif rk == 2:
+        sb_push(mut(sb), "    if ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "():\n        passed = passed + 1\n        print(\"PASS ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "\")\n    else:\n        failed = failed + 1\n        print(\"FAIL ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "\")\n")
+    else:
+        sb_push(mut(sb), "    ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "()\n    passed = passed + 1\n    print(\"PASS ")
+        sb_push(mut(sb), name)
+        sb_push(mut(sb), "\")\n")
+
+
+def build_test_harness_src(src, pctx, out_cnt) -> String:
+    """Append a synthetic main() runner for all 0-arg `def test_*()` functions in `src`."""
+    sb = sb_new(len(src) + 512)
+    sb_push(mut(sb), src)
+    sb_push(mut(sb), "\n\ndef main() -> int:\n    passed = 0\n    failed = 0\n")
+    cnt = 0
+    if len(pctx.nodes) > 0:
+        mod = pctx.nodes[len(pctx.nodes) - 1]
+        if int(mod.tag) == ND_MODULE:
+            ex = int(mod.extra_start)
+            for i in range(int(mod.extra_len)):
+                sid = int(pctx.extra[ex + i])
+                nd = pctx.nodes[sid]
+                if int(nd.tag) != ND_FUNC_DEF or int(nd.a) != 0:
+                    continue
+                nm = _ts(src, pctx, int(nd.tok_idx))
+                if str_starts_with(nm, "test_"):
+                    _push_test_call(sb=mut(sb), name=nm, rk=_test_fn_ret_kind(src, pctx, nd))
+                    cnt = cnt + 1
+    sb_push(mut(sb), '    print("Summary:", passed, "passed,", failed, "failed")\n')
+    sb_push(mut(sb), "    return 1 if failed > 0 else 0\n")
+    out_cnt[0] = cnt
+    return sb_to_str(sb)

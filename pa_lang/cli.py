@@ -26,9 +26,24 @@ def collect(paths: list) -> list:
     return out
 
 
+def _use_native(args) -> bool:
+    return bool(getattr(args, "native", False) or os.environ.get("PA_NATIVE") == "1")
+
+
 def cmd_check(args) -> int:
-    diags = []
     files = collect(args.paths)
+    if _use_native(args) and not args.allow_unsafe:
+        from .native_backend import native_check
+        rc = native_check(
+            files,
+            fix=args.fix,
+            strict=args.strict,
+            ai_diagnostic=args.ai_diagnostic,
+            compact=args.compact,
+        )
+        if rc is not None:
+            return rc
+    diags = []
     if args.fix:
         for f in files:
             applied = autofix_file(f, include_dirs=args.include or None)
@@ -67,6 +82,26 @@ def cmd_check(args) -> int:
 
 
 def cmd_build(args) -> int:
+    if _use_native(args) and not args.allow_unsafe and not args.bounds_check and not args.relocatable:
+        from .native_backend import native_build
+        nres = native_build(
+            args.file,
+            out=args.output,
+            shared=args.shared,
+            abi3=args.abi3,
+            emit_ir=args.emit_ir,
+            mode=args.mode,
+            include_dirs=args.include or None,
+            strict=args.strict,
+        )
+        if nres is not None:
+            rc, out_val, err_val = nres
+            if rc != 0:
+                if err_val:
+                    sys.stderr.write(err_val)
+                return rc
+            print(out_val, end="" if (args.emit_ir and out_val.endswith("\n")) else "\n")
+            return 0
     from .build import BuildError, compile_pa
     try:
         out = compile_pa(args.file, out=args.output, shared=args.shared, emit_ir=args.emit_ir, mode=args.mode,
@@ -92,6 +127,17 @@ def cmd_run(args) -> int:
     prog_args = list(args.prog_args or [])
     if prog_args and prog_args[0] == "--":
         prog_args = prog_args[1:]
+    if _use_native(args) and not args.allow_unsafe and not args.bounds_check:
+        from .native_backend import native_run
+        rc = native_run(
+            args.file,
+            mode=args.mode,
+            include_dirs=args.include or None,
+            strict=args.strict,
+            prog_args=prog_args,
+        )
+        if rc is not None:
+            return rc
     with tempfile.TemporaryDirectory(prefix="pac_run_") as tmp:
         out_bin = os.path.join(tmp, f"{stem}{exe_ext}")
         try:
@@ -148,12 +194,46 @@ def cmd_skill(args) -> int:
 
 
 def cmd_sig(args) -> int:
+    if _use_native(args):
+        from .native_backend import native_sig
+        rc = native_sig(args.target, as_json=args.json, include_dirs=args.include or None)
+        if rc is not None:
+            return rc
     from .sig_cmd import collect_signatures, format_signatures
     entries = collect_signatures(args.target, include_dirs=args.include or None)
     if not entries:
         print(f"error: no .pa or .paw module found for '{args.target}'", file=sys.stderr)
         return 1
     print(format_signatures(entries, as_json=args.json))
+    return 0
+
+
+def cmd_test(args) -> int:
+    from .native_backend import native_test
+    rc = native_test(args.file, mode=args.mode, include_dirs=args.include or None)
+    if rc is None:
+        print("error: self-hosted pac_mini backend unavailable for `pac test`", file=sys.stderr)
+        return 1
+    return rc
+
+
+def cmd_init(args) -> int:
+    from .native_backend import native_init
+    rc = native_init(args.dir)
+    if rc is not None:
+        return rc
+    target = args.dir or "."
+    os.makedirs(target, exist_ok=True)
+    main_pa = os.path.join(target, "main.pa")
+    if not os.path.exists(main_pa):
+        with open(main_pa, "w", encoding="utf-8") as f:
+            f.write('def add(a, b) -> int:\n    return a + b\n\ndef main() -> int:\n    print("Hello from Pa!", add(20, 22))\n    return 0\n')
+        print(f"created {main_pa}")
+    gi = os.path.join(target, ".gitignore")
+    if not os.path.exists(gi):
+        with open(gi, "w", encoding="utf-8") as f:
+            f.write("*.o\n*.ll\n*.so\n*_wrappers.c\na.out\n")
+        print(f"created {gi}")
     return 0
 
 
@@ -172,6 +252,7 @@ def main(argv=None) -> int:
     c.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     c.add_argument("--allow-unsafe", action="store_true", help="allow raw alloc/free pointers and audited unsafe .paw calls")
     c.add_argument("--strict", action="store_true", help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
+    c.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend")
     c.set_defaults(fn=cmd_check)
     b = sub.add_parser("build", help="compile a .pa file")
     b.add_argument("file")
@@ -192,6 +273,7 @@ def main(argv=None) -> int:
     b.add_argument("--abi3", action="store_true",
                    help="with --shared, target CPython Limited API (cp311-abi3, Py_LIMITED_API=0x030B0000)")
     b.add_argument("--emit-ir", action="store_true", help="print LLVM IR instead of linking")
+    b.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend (auto-falls back for .paw bridges)")
     b.set_defaults(fn=cmd_build)
     r = sub.add_parser("run", help="compile a .pa file to a temp dir, execute it, and clean up")
     r.add_argument("file")
@@ -204,6 +286,8 @@ def main(argv=None) -> int:
                    help="allow raw alloc/free pointers and audited unsafe .paw calls")
     r.add_argument("--strict", action="store_true",
                    help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
+    r.add_argument("--native", action="store_true",
+                   help="use the zero-Python self-hosted pac_mini backend (auto-falls back for .paw bridges)")
     r.add_argument("prog_args", nargs=argparse.REMAINDER, help="optional arguments forwarded after `--`")
     r.set_defaults(fn=cmd_run)
     d = sub.add_parser("doctor", help="diagnose the build environment, or why a built binary cannot start")
@@ -231,7 +315,16 @@ def main(argv=None) -> int:
     sg.add_argument("target", help=".pa/.paw file path, directory, or module name")
     sg.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
     sg.add_argument("--json", action="store_true", help="emit compact JSON symbol index")
+    sg.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend")
     sg.set_defaults(fn=cmd_sig)
+    ts = sub.add_parser("test", help="discover and run `def test_*()` functions in a .pa file")
+    ts.add_argument("file", help="path to .pa test file")
+    ts.add_argument("--mode", choices=("dev", "prod"), default="dev")
+    ts.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
+    ts.set_defaults(fn=cmd_test)
+    ini = sub.add_parser("init", help="scaffold a starter Pa project")
+    ini.add_argument("dir", nargs="?", default=".", help="target directory (default: current directory)")
+    ini.set_defaults(fn=cmd_init)
     args = ap.parse_args(argv)
     return args.fn(args)
 
