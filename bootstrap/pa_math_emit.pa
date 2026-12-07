@@ -7,7 +7,26 @@ from pa_ir import cg_coerce, cg_emit_br, cg_emit_cbr, cg_emit_lbl, cg_next_lbl, 
 
 def emit_math_decls(out) -> void:
     sb_push(mut(out), "declare void @pa_parallel_for(i64, i64, ptr, ptr)\n")
+    sb_push(mut(out), "declare void @pa_rt_fault(ptr, ptr, i64, ptr)\n")
+    sb_push(mut(out), "declare void @pa_rt_index_fault(i64, i64, i64, ptr)\n")
     sb_push(mut(out), "declare void @pa_print_u64(i64)\n")
+    sb_push(mut(out), "@.f_kind_z = private unnamed_addr constant [18 x i8] c\"ZeroDivisionError\\00\"\n")
+    sb_push(mut(out), "@.f_msg_z = private unnamed_addr constant [25 x i8] c\"integer division by zero\\00\"\n")
+    sb_push(mut(out), "@.f_kind_v = private unnamed_addr constant [11 x i8] c\"ValueError\\00\"\n")
+    sb_push(mut(out), "@.f_msg_len = private unnamed_addr constant [39 x i8] c\"dot/l2_sq require equal-length vectors\\00\"\n")
+    sb_push(mut(out), "@.f_msg_pow = private unnamed_addr constant [26 x i8] c\"negative integer exponent\\00\"\n")
+    sb_push(mut(out), "@.f_fn = private unnamed_addr constant [3 x i8] c\"pa\\00\"\n")
+    sb_push(mut(out), "define internal i64 @pa_ipow(i64 %base, i64 %exp) {\nentry:\n")
+    sb_push(mut(out), "  %neg = icmp slt i64 %exp, 0\n  br i1 %neg, label %err, label %init\nerr:\n")
+    sb_push(mut(out), "  call void @pa_rt_fault(ptr @.f_kind_v, ptr @.f_msg_pow, i64 0, ptr @.f_fn)\n  unreachable\ninit:\n")
+    sb_push(mut(out), "  %ra = alloca i64\n  %ba = alloca i64\n  %ea = alloca i64\n")
+    sb_push(mut(out), "  store i64 1, ptr %ra\n  store i64 %base, ptr %ba\n  store i64 %exp, ptr %ea\n  br label %loop\nloop:\n")
+    sb_push(mut(out), "  %e = load i64, ptr %ea\n  %done = icmp eq i64 %e, 0\n  br i1 %done, label %ret, label %body\nbody:\n")
+    sb_push(mut(out), "  %odd = and i64 %e, 1\n  %is_odd = icmp ne i64 %odd, 0\n  br i1 %is_odd, label %mulr, label %sq\nmulr:\n")
+    sb_push(mut(out), "  %r0 = load i64, ptr %ra\n  %b0 = load i64, ptr %ba\n  %r1 = mul i64 %r0, %b0\n  store i64 %r1, ptr %ra\n  br label %sq\nsq:\n")
+    sb_push(mut(out), "  %b1 = load i64, ptr %ba\n  %b2 = mul i64 %b1, %b1\n  store i64 %b2, ptr %ba\n")
+    sb_push(mut(out), "  %e2 = lshr i64 %e, 1\n  store i64 %e2, ptr %ea\n  br label %loop\nret:\n")
+    sb_push(mut(out), "  %rf = load i64, ptr %ra\n  ret i64 %rf\n}\n")
     sb_push(mut(out), "declare double @llvm.fabs.f64(double)\n")
     sb_push(mut(out), "declare double @llvm.sin.f64(double)\n")
     sb_push(mut(out), "declare double @llvm.cos.f64(double)\n")
@@ -278,10 +297,24 @@ def _emit_reduce_body(cg, is_dot, pa, ea, pb, eb, acc_ty, iv, acc_slot) -> void:
     sb_push(mut(cg.ir), "\n")
 
 
-def emit_vec_reduce(cg, is_dot, pa, na, ea, pb, eb) -> int:
+def emit_vec_reduce(cg, is_dot, pa, na, ea, pb, nb, eb) -> int:
     """Emit SIMD-vectorizable dot(a, b) or l2_sq(a, b) reduction over f32/f64 sequences."""
     acc_ty = TY_F32 if (ea == TY_F32 and eb == TY_F32) else TY_F64
     ty_s = _f_llvm(acc_ty)
+    eq_len = cg_next_reg(mut(cg))
+    l_ok = cg_next_lbl(mut(cg))
+    l_err = cg_next_lbl(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), eq_len)
+    sb_push(mut(cg.ir), " = icmp eq i64 ")
+    cg_push_reg(mut(cg), na)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), nb)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_cbr(mut(cg), eq_len, l_ok, l_err)
+    cg_emit_lbl(mut(cg), l_err)
+    sb_push(mut(cg.ir), "  call void @pa_rt_fault(ptr @.f_kind_v, ptr @.f_msg_len, i64 0, ptr @.f_fn)\n  unreachable\n")
+    cg_emit_lbl(mut(cg), l_ok)
     idx_slot = cg_next_reg(mut(cg))
     acc_slot = cg_next_reg(mut(cg))
     lc = cg_next_lbl(mut(cg))

@@ -352,6 +352,30 @@ def compile_pa(path: str, out: Optional[str] = None, shared: bool = False, emit_
     """
     if mode not in ("dev", "prod"):
         raise BuildError(f"unknown mode '{mode}' (use dev or prod)")
+    if (
+        os.environ.get("PA_NATIVE") == "1"
+        and not allow_unsafe
+        and not bounds_check
+        and not relocatable
+        and not emit_ir
+        and os.path.basename(path) != "pac_mini.pa"
+    ):
+        from .native_backend import native_build
+        nres = native_build(
+            path,
+            out=out,
+            shared=shared,
+            abi3=abi3,
+            emit_ir=False,
+            mode=mode,
+            include_dirs=include_dirs,
+            strict=strict,
+        )
+        if nres is not None:
+            rc, out_val, err_val = nres
+            if rc != 0:
+                raise BuildError(err_val.strip() or f"pac_mini failed with exit code {rc}")
+            return out_val
     with open(path, encoding="utf-8") as f:
         source = f.read()
     dirs = default_search_dirs(path) + list(include_dirs or [])

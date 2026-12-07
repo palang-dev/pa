@@ -389,14 +389,18 @@ def parse_atom(ctx) -> int:
         return add_node(ctx=mut(ctx), tag=ND_FLOAT, tok_idx=advance(mut(ctx)), a=0, b=0)
     if k == TK_STR:
         ti = advance(mut(ctx))
+        cnt = 1
         while peek(ctx) == TK_STR:
             advance(mut(ctx))
-        return add_node(ctx=mut(ctx), tag=ND_STR, tok_idx=ti, a=0, b=0)
+            cnt = cnt + 1
+        return add_node(ctx=mut(ctx), tag=ND_STR, tok_idx=ti, a=cnt, b=0)
     if k == TK_BYTES:
         ti = advance(mut(ctx))
+        cnt = 1
         while peek(ctx) == TK_BYTES:
             advance(mut(ctx))
-        return add_node(ctx=mut(ctx), tag=ND_BYTES, tok_idx=ti, a=0, b=0)
+            cnt = cnt + 1
+        return add_node(ctx=mut(ctx), tag=ND_BYTES, tok_idx=ti, a=cnt, b=0)
     return parse_atom_kw_or_group(mut(ctx))
 
 

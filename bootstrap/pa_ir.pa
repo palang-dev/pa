@@ -29,6 +29,7 @@ from pa_infer import (
     TY_U64,
     TY_U8,
     TY_VOID,
+    hex_digit_val,
     is_float_ty,
     is_handle_ty,
     is_int_ty,
@@ -60,6 +61,7 @@ class CgCtx:
     cur_param_count: int
     cur_ret_ty: int
     terminated: int
+    dev_mode: int
 
 
 def cg_next_reg(cg) -> int:
@@ -284,19 +286,38 @@ def _coerce_float_conv(cg, r, from_ty, to_ty) -> int:
     return out
 
 
-def cg_coerce(cg, r, from_ty, to_ty) -> int:
-    if from_ty == to_ty or to_ty == 0 or from_ty == 0:
-        return r
-    if (from_ty == TY_STRING or from_ty == TY_BYTES or is_vec_ty(from_ty)) and (to_ty == TY_STR or to_ty == TY_BYTES_VIEW or is_span_ty(to_ty)):
-        return _coerce_string_to_view(mut(cg), r)
-    if to_ty == TY_BOOL:
-        return _coerce_to_bool(mut(cg), r, from_ty)
-    if from_ty == TY_BOOL:
-        return _coerce_bool_to_num(mut(cg), r, to_ty)
-    if is_int_ty(from_ty) and is_int_ty(to_ty):
-        return _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
-    if is_float_ty(from_ty) and is_float_ty(to_ty):
-        return _coerce_float_conv(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
+def _coerce_view_to_string(cg, r) -> int:
+    p = cg_next_reg(mut(cg))
+    n = cg_next_reg(mut(cg))
+    slot = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), " = extractvalue %View ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), n)
+    sb_push(mut(cg.ir), " = extractvalue %View ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 1\n  ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), " = alloca %Vec\n  call void @pa_str_concat(ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), n)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), ", i64 0)\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = load %Vec, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    return res
+
+
+def _coerce_int_float_pair(cg, r, from_ty, to_ty) -> int:
     if is_int_ty(from_ty) and is_float_ty(to_ty):
         wide = _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=(TY_U64 if is_unsigned_ty(from_ty) else TY_I64))
         out = cg_next_reg(mut(cg))
@@ -312,21 +333,39 @@ def cg_coerce(cg, r, from_ty, to_ty) -> int:
         else:
             sb_push(mut(cg.ir), " to double\n")
         return out
-    if is_float_ty(from_ty) and is_int_ty(to_ty):
-        out = cg_next_reg(mut(cg))
-        sb_push(mut(cg.ir), "  ")
-        cg_push_reg(mut(cg), out)
-        if is_unsigned_ty(to_ty):
-            sb_push(mut(cg.ir), " = fptoui ")
-        else:
-            sb_push(mut(cg.ir), " = fptosi ")
-        if from_ty == TY_F32:
-            sb_push(mut(cg.ir), "float ")
-        else:
-            sb_push(mut(cg.ir), "double ")
-        cg_push_reg(mut(cg), r)
-        sb_push(mut(cg.ir), " to i64\n")
-        return out if (to_ty == TY_I64 or to_ty == TY_U64) else _coerce_int_width(cg=mut(cg), r=out, from_ty=TY_I64, to_ty=to_ty)
+    out = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), out)
+    if is_unsigned_ty(to_ty):
+        sb_push(mut(cg.ir), " = fptoui ")
+    else:
+        sb_push(mut(cg.ir), " = fptosi ")
+    if from_ty == TY_F32:
+        sb_push(mut(cg.ir), "float ")
+    else:
+        sb_push(mut(cg.ir), "double ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), " to i64\n")
+    return out if (to_ty == TY_I64 or to_ty == TY_U64) else _coerce_int_width(cg=mut(cg), r=out, from_ty=TY_I64, to_ty=to_ty)
+
+
+def cg_coerce(cg, r, from_ty, to_ty) -> int:
+    if from_ty == to_ty or to_ty == 0 or from_ty == 0:
+        return r
+    if (from_ty == TY_STRING or from_ty == TY_BYTES or is_vec_ty(from_ty)) and (to_ty == TY_STR or to_ty == TY_BYTES_VIEW or is_span_ty(to_ty)):
+        return _coerce_string_to_view(mut(cg), r)
+    if from_ty == TY_STR and to_ty == TY_STRING:
+        return _coerce_view_to_string(mut(cg), r)
+    if to_ty == TY_BOOL:
+        return _coerce_to_bool(mut(cg), r, from_ty)
+    if from_ty == TY_BOOL:
+        return _coerce_bool_to_num(mut(cg), r, to_ty)
+    if is_int_ty(from_ty) and is_int_ty(to_ty):
+        return _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
+    if is_float_ty(from_ty) and is_float_ty(to_ty):
+        return _coerce_float_conv(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
+    if (is_int_ty(from_ty) and is_float_ty(to_ty)) or (is_float_ty(from_ty) and is_int_ty(to_ty)):
+        return _coerce_int_float_pair(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
     return r
 
 
@@ -373,8 +412,8 @@ def _decode_escape_byte(c) -> int:
     return c
 
 
-def cg_intern_str_lit(cg, raw_text) -> int:
-    """Unescape Pa string body, intern into cg.globals as @.sN, return id (sets cg.str_count)."""
+def cg_intern_str_lit_ex(cg, raw_text, is_raw) -> int:
+    """Unescape Pa string/bytes body (supporting \\xHH and raw strings), intern into cg.globals."""
     sid = cg.str_count
     cg.str_count = sid + 1
     raw_bytes = [0] * 0
@@ -382,8 +421,16 @@ def cg_intern_str_lit(cg, raw_text) -> int:
     i = 0
     while i < n:
         c = int(raw_text[i])
-        if c == 92 and i + 1 < n:
-            raw_bytes.append(_decode_escape_byte(int(raw_text[i + 1])))
+        if (not is_raw) and c == 92 and i + 1 < n:
+            c1 = int(raw_text[i + 1])
+            if c1 == 120 and i + 3 < n:
+                hi = hex_digit_val(int(raw_text[i + 2]))
+                lo = hex_digit_val(int(raw_text[i + 3]))
+                if hi >= 0 and lo >= 0:
+                    raw_bytes.append((hi << 4) | lo)
+                    i = i + 4
+                    continue
+            raw_bytes.append(_decode_escape_byte(c1))
             i = i + 2
         else:
             raw_bytes.append(c)
@@ -403,17 +450,30 @@ def cg_intern_str_lit(cg, raw_text) -> int:
     return sid
 
 
-def cg_unescaped_len(raw_text) -> int:
+def cg_intern_str_lit(cg, raw_text) -> int:
+    return cg_intern_str_lit_ex(cg=mut(cg), raw_text=raw_text, is_raw=False)
+
+
+def cg_unescaped_len_ex(raw_text, is_raw) -> int:
+    if is_raw:
+        return len(raw_text)
     n = len(raw_text)
     cnt = 0
     i = 0
     while i < n:
         if int(raw_text[i]) == 92 and i + 1 < n:
-            i = i + 2
+            if int(raw_text[i + 1]) == 120 and i + 3 < n and hex_digit_val(int(raw_text[i + 2])) >= 0 and hex_digit_val(int(raw_text[i + 3])) >= 0:
+                i = i + 4
+            else:
+                i = i + 2
         else:
             i = i + 1
         cnt = cnt + 1
     return cnt
+
+
+def cg_unescaped_len(raw_text) -> int:
+    return cg_unescaped_len_ex(raw_text=raw_text, is_raw=False)
 
 
 def _handle_dtor_name(ty) -> str_view:

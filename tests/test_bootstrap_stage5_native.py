@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from pa_lang.build import compile_pa
-from pa_lang.native_backend import has_paw_dependency
+from pa_lang.native_backend import has_paw_dependency, needs_python_backend
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PAC_MINI_PA = REPO_ROOT / "bootstrap" / "pac_mini.pa"
@@ -323,3 +323,69 @@ def test_stage5_differential_parity_python_vs_selfhosted(
     assert run_nat.stdout == run_py.stdout, (
         f"Differential mismatch in {case_name}:\nPython: {run_py.stdout!r}\nNative: {run_nat.stdout!r}"
     )
+
+
+def test_stage5_corpus_parity_features_and_runtime_guards(
+    stage5_gen2_compiler: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Gen 2 pac_mini matches Python pac on b'\\xHH', 0x/u64, **, Vec deep-copy, Map key_at/val_at, 3-arg range, and dev bounds/div0 faults."""
+    gen2, _ = stage5_gen2_compiler
+    env = dict(os.environ)
+    env["PA_NATIVE_BIN"] = str(gen2)
+
+    src_pa = tmp_path / "corpus_features.pa"
+    src_pa.write_text(
+        "from libpa.map import map_int_int\n\n"
+        "K = 2 ** 10\n\n"
+        "def main() -> int:\n"
+        '    raw = b"\\x00\\x01\\xff"\n'
+        "    big = u64(0xFFFFFFFFFFFFFFF0)\n"
+        "    hi = (u64(1) << u64(63)) >> u64(63)\n"
+        "    x = 2\n"
+        "    x **= 5\n"
+        '    s = "ab"\n'
+        '    s += "cd"\n'
+        "    ch_sum = 0\n"
+        '    for ch in "abc":\n'
+        "        ch_sum += int(ch)\n"
+        "    a = [10, 20, 30]\n"
+        "    b = a\n"
+        "    b[0] = 99\n"
+        "    m = map_int_int()\n"
+        "    m.reserve(16)\n"
+        "    for i in range(0, 10, 2):\n"
+        "        m[i] = i * i\n"
+        "    m_sum = 0\n"
+        "    for j in range(len(m)):\n"
+        "        m_sum += m.key_at(j) + m.val_at(j)\n"
+        "    print(K, len(raw), int(raw[2]), big == u64(0xFFFFFFFFFFFFFFF0), hi, x, s[-3:], ch_sum, a[0], b[0], m_sum)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+
+    assert needs_python_backend(str(src_pa)) is False
+
+    bin_py = tmp_path / "corpus_py"
+    bin_nat = tmp_path / "corpus_nat"
+    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--mode", "dev", str(src_pa), "-o", str(bin_py)], check=True)
+    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--native", "--mode", "dev", str(src_pa), "-o", str(bin_nat)], env=env, check=True)
+    out_py = subprocess.run([str(bin_py)], capture_output=True, text=True, check=True).stdout
+    out_nat = subprocess.run([str(bin_nat)], capture_output=True, text=True, check=True).stdout
+    assert out_nat == out_py
+    assert out_nat.strip() == "1024 3 255 True 1 32 bcd 294 10 99 140"
+
+    # Runtime ZeroDivisionError and dev-mode IndexError faults exit cleanly with code 70 (no SIGFPE/SIGSEGV)
+    div0_pa = tmp_path / "div0.pa"
+    div0_pa.write_text("def f(d) -> int:\n    return 10 // d\n\ndef main() -> int:\n    return f(0)\n", encoding="utf-8")
+    div0_bin = tmp_path / "div0_nat"
+    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--native", "--mode", "dev", str(div0_pa), "-o", str(div0_bin)], env=env, check=True)
+    r_div0 = subprocess.run([str(div0_bin)], capture_output=True, text=True, check=False)
+    assert r_div0.returncode == 70 and "ZeroDivisionError" in r_div0.stderr
+
+    oob_pa = tmp_path / "oob.pa"
+    oob_pa.write_text("def main() -> int:\n    xs = [1, 2]\n    return xs[9]\n", encoding="utf-8")
+    oob_bin = tmp_path / "oob_nat"
+    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--native", "--mode", "dev", str(oob_pa), "-o", str(oob_bin)], env=env, check=True)
+    r_oob = subprocess.run([str(oob_bin)], capture_output=True, text=True, check=False)
+    assert r_oob.returncode == 70 and "IndexError" in r_oob.stderr
+

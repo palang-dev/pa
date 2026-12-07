@@ -4,16 +4,22 @@ from libpa.map import map_str_int
 from libpa.string import sb_push
 from pa_infer import (
     TY_BOOL,
+    TY_F32,
     TY_F64,
+    TY_I32,
     TY_I64,
     TY_MAP_INT_F64,
     TY_MAP_INT_INT,
     TY_MAP_STR_F64,
     TY_MAP_STR_INT,
     TY_MAP_STR_STR,
+    TY_U32,
     TY_U64,
     TY_U8,
+    is_span_ty,
+    is_vec_ty,
     map_key_is_str,
+    seq_elem_ty,
 )
 from pa_ir import cg_coerce, cg_next_reg, cg_push_reg, cg_str_ptr_len
 from pa_prim_table import prim_chunk, prim_chunk_count, prim_find
@@ -111,6 +117,12 @@ def _emit_map_and_dtor_decls(out) -> void:
     sb_push(mut(out), "declare void @pa_proc_res_free(ptr)\n")
     sb_push(mut(out), "declare void @pa_map_free(ptr)\n")
     sb_push(mut(out), "declare void @pa_map_clear(ptr)\n")
+    sb_push(mut(out), "declare void @pa_map_reserve(ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_map_key_at_str(ptr, ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_map_key_at_i64(ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare void @pa_map_val_at_str(ptr, ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_map_val_at_i64(ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare double @pa_map_val_at_f64(ptr, i64, i64, ptr)\n")
     sb_push(mut(out), "declare i64 @pa_map_len(ptr)\n")
     sb_push(mut(out), "declare void @pa_map_set_str_i64(ptr, ptr, i64, i64)\n")
     sb_push(mut(out), "declare void @pa_map_set_str_f64(ptr, ptr, i64, double)\n")
@@ -167,6 +179,21 @@ def emit_stdlib_decls(out) -> void:
     sb_push(mut(out), "  ret void\n}\n\n")
 
 
+def _span_elem_llvm(ty) -> str_view:
+    if not (is_vec_ty(ty) or is_span_ty(ty)):
+        return "i8"
+    el = seq_elem_ty(ty)
+    if el == TY_F64:
+        return "double"
+    if el == TY_F32:
+        return "float"
+    if el == TY_I32 or el == TY_U32:
+        return "i32"
+    if el == TY_U8 or el == TY_BOOL:
+        return "i8"
+    return "i64"
+
+
 def _emit_span_builtin(cg, regs, tys) -> int:
     pb = [0]
     nb = [0]
@@ -178,7 +205,9 @@ def _emit_span_builtin(cg, regs, tys) -> int:
     v1 = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), sp)
-    sb_push(mut(cg.ir), " = getelementptr inbounds i8, ptr ")
+    sb_push(mut(cg.ir), " = getelementptr inbounds ")
+    sb_push(mut(cg.ir), _span_elem_llvm(tys[0]))
+    sb_push(mut(cg.ir), ", ptr ")
     cg_push_reg(mut(cg), pb[0])
     sb_push(mut(cg.ir), ", i64 ")
     cg_push_reg(mut(cg), st_r)
@@ -501,12 +530,83 @@ def _emit_map_int_method(cg, recv_ty, m_r, meth, regs, tys) -> int:
     return res
 
 
+def _emit_map_at_method(cg, recv_ty, m_r, meth, idx_r) -> int:
+    if meth == "key_at":
+        if map_key_is_str(recv_ty):
+            slot = cg_next_reg(mut(cg))
+            res = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), slot)
+            sb_push(mut(cg.ir), " = alloca %View\n  call void @pa_map_key_at_str(ptr ")
+            cg_push_reg(mut(cg), slot)
+            sb_push(mut(cg.ir), ", ptr ")
+            cg_push_reg(mut(cg), m_r)
+            sb_push(mut(cg.ir), ", i64 ")
+            cg_push_reg(mut(cg), idx_r)
+            sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n  ")
+            cg_push_reg(mut(cg), res)
+            sb_push(mut(cg.ir), " = load %View, ptr ")
+            cg_push_reg(mut(cg), slot)
+            sb_push(mut(cg.ir), "\n")
+            return res
+        res = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), res)
+        sb_push(mut(cg.ir), " = call i64 @pa_map_key_at_i64(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), idx_r)
+        sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n")
+        return res
+    if recv_ty == TY_MAP_STR_STR:
+        slot = cg_next_reg(mut(cg))
+        res = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), " = alloca %View\n  call void @pa_map_val_at_str(ptr ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), idx_r)
+        sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n  ")
+        cg_push_reg(mut(cg), res)
+        sb_push(mut(cg.ir), " = load %View, ptr ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), "\n")
+        return res
+    is_f = recv_ty == TY_MAP_STR_F64 or recv_ty == TY_MAP_INT_F64
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), res)
+    if is_f:
+        sb_push(mut(cg.ir), " = call double @pa_map_val_at_f64(ptr ")
+    else:
+        sb_push(mut(cg.ir), " = call i64 @pa_map_val_at_i64(ptr ")
+    cg_push_reg(mut(cg), m_r)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), idx_r)
+    sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n")
+    return res
+
+
 def emit_map_method(cg, recv_ty, m_r, meth, regs, tys) -> int:
     if meth == "clear":
         sb_push(mut(cg.ir), "  call void @pa_map_clear(ptr ")
         cg_push_reg(mut(cg), m_r)
         sb_push(mut(cg.ir), ")\n")
         return 0
+    if meth == "reserve":
+        cap_r = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+        sb_push(mut(cg.ir), "  call void @pa_map_reserve(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), cap_r)
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if meth == "key_at" or meth == "val_at":
+        ir_ = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+        return _emit_map_at_method(cg=mut(cg), recv_ty=recv_ty, m_r=m_r, meth=meth, idx_r=ir_)
     if map_key_is_str(recv_ty):
         return _emit_map_str_method(cg=mut(cg), recv_ty=recv_ty, m_r=m_r, meth=meth, regs=regs, tys=tys)
     return _emit_map_int_method(cg=mut(cg), recv_ty=recv_ty, m_r=m_r, meth=meth, regs=regs, tys=tys)

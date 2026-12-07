@@ -8,6 +8,7 @@ backend whenever `.paw` CPython-bridge modules are detected.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -90,6 +91,89 @@ def find_or_build_pac_mini(cache_dir: Path | None = None) -> Path | None:
     built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
     os.replace(built, cached)
     return cached
+
+
+def _ast_needs_python_backend(tree: ast.AST, cur_dir: Path, search_dirs: list[Path]) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            # Qualified `import mod` (mod.fn() / namespace isolation / .paw)
+            return True
+        if isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                return True
+            mod = node.module or ""
+            if mod.startswith("libpa."):
+                continue
+            if "." in mod:
+                return True
+            found_pa = False
+            for sd in (cur_dir, *search_dirs):
+                if (sd / f"{mod}.paw").is_file():
+                    return True
+                if (sd / f"{mod}.pa").is_file():
+                    found_pa = True
+                    break
+            if not found_pa:
+                return True
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Tuple) for t in node.targets):
+                return True
+        elif isinstance(node, ast.For):
+            if isinstance(node.target, ast.Tuple):
+                return True
+            if isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Attribute):
+                if node.iter.func.attr in ("keys", "values", "items"):
+                    return True
+        elif isinstance(node, ast.Subscript):
+            if isinstance(node.slice, ast.Tuple):
+                return True
+            if isinstance(node.value, ast.Name) and node.value.id == "ptr":
+                return True
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in ("alloc", "free"):
+                return True
+    return False
+
+
+def needs_python_backend(pa_path: str, include_dirs: list[str] | None = None) -> bool:
+    """Return True if `pa_path` (or any local `.pa` import) uses Python-backend-only features."""
+    visited: set[Path] = set()
+    dirs = [Path(d) for d in (include_dirs or [])]
+    seen_funcs: dict[str, Path] = {}
+
+    def _walk(fp: Path) -> bool:
+        rp = fp.resolve()
+        if rp in visited or not rp.is_file():
+            return False
+        visited.add(rp)
+        try:
+            text = rp.read_text(encoding="utf-8")
+            tree = ast.parse(text, str(rp))
+        except (OSError, SyntaxError):
+            return False
+        if _ast_needs_python_backend(tree, rp.parent, dirs):
+            return True
+        # Detect cross-module top-level function name collisions (requires module mangling)
+        for stmt in tree.body:
+            if isinstance(stmt, ast.FunctionDef):
+                prev = seen_funcs.get(stmt.name)
+                if prev is not None and prev != rp:
+                    return True
+                seen_funcs[stmt.name] = rp
+        for stmt in tree.body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+                mod = stmt.module or ""
+                if mod.startswith("libpa."):
+                    continue
+                for sd in (rp.parent, *dirs):
+                    cand_pa = sd / f"{mod}.pa"
+                    if cand_pa.is_file():
+                        if _walk(cand_pa):
+                            return True
+                        break
+        return False
+
+    return _walk(Path(pa_path))
 
 
 def has_paw_dependency(pa_path: str, include_dirs: list[str] | None = None) -> bool:
@@ -211,7 +295,7 @@ def native_build(
     pac_mini_bin: Path | None = None,
 ) -> tuple[int, str, str] | None:
     """Compile `pa_path` via self-hosted `pac_mini`. Returns None to trigger Python fallback."""
-    if has_paw_dependency(pa_path, include_dirs):
+    if needs_python_backend(pa_path, include_dirs):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
@@ -259,7 +343,7 @@ def native_run(
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Compile and execute `pa_path` via self-hosted `pac_mini`. Returns None for Python fallback."""
-    if has_paw_dependency(pa_path, include_dirs):
+    if needs_python_backend(pa_path, include_dirs):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:

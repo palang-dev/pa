@@ -1,7 +1,7 @@
 """Stage 3 Bootstrap pure-Pa Opaque-Pointer LLVM IR Emitter (StrBuf backend)."""
 
 from libpa.map import map_str_int
-from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, sb_view, str_parse_i64
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, sb_view
 from pa_ast import (
     ND_ASSIGN,
     ND_ATTR,
@@ -10,6 +10,7 @@ from pa_ast import (
     ND_BOOL,
     ND_BOOLOP,
     ND_BREAK,
+    ND_BYTES,
     ND_CALL,
     ND_COMPARE,
     ND_CONTINUE,
@@ -31,6 +32,7 @@ from pa_ast import (
     TK_AMP,
     TK_CARET,
     TK_DSLASH,
+    TK_DSTAR,
     TK_EQEQ,
     TK_GE,
     TK_GT,
@@ -73,6 +75,7 @@ from pa_infer import (
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    parse_pa_int,
     seq_elem_ty,
     vec_elem_ty,
 )
@@ -86,6 +89,7 @@ from pa_ir import (
     cg_emit_lbl,
     cg_emit_sizeof,
     cg_intern_str_lit,
+    cg_intern_str_lit_ex,
     cg_is_agg,
     cg_next_lbl,
     cg_next_reg,
@@ -95,7 +99,7 @@ from pa_ir import (
     cg_push_ty,
     cg_push_ty_buf,
     cg_str_ptr_len,
-    cg_unescaped_len,
+    cg_unescaped_len_ex,
 )
 from pa_math_emit import emit_math_call, emit_math_decls, emit_vec_reduce
 from pa_stdlib_emit import emit_map_index_get, emit_map_method, emit_stdlib_call_ex, emit_stdlib_decls
@@ -481,17 +485,98 @@ def emit_vec_append(src, ctx, ic, cg, recv_nid, val_nid) -> void:
     sb_push(mut(cg.ir), "\n")
 
 
+def emit_vec_clear(src, ctx, ic, cg, recv_nid) -> void:
+    vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
+    p_len = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), p_len)
+    sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+    cg_push_reg(mut(cg), vp)
+    sb_push(mut(cg.ir), ", i32 0, i32 1\n  store i64 0, ptr ")
+    cg_push_reg(mut(cg), p_len)
+    sb_push(mut(cg.ir), "\n")
+
+
+def _emit_vec_clone(src, ic, cg, vr, vty) -> int:
+    el_ty = TY_U8 if (vty == TY_STRING or vty == TY_BYTES) else vec_elem_ty(vty)
+    es = cg_emit_sizeof(src=src, ic=ic, cg=mut(cg), ty=el_ty)
+    op = cg_next_reg(mut(cg))
+    ln = cg_next_reg(mut(cg))
+    cp = cg_next_reg(mut(cg))
+    b_cnt = cg_next_reg(mut(cg))
+    is_pos = cg_next_reg(mut(cg))
+    alloc_n = cg_next_reg(mut(cg))
+    np = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), op)
+    sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    cg_push_reg(mut(cg), vr)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    cg_push_reg(mut(cg), vr)
+    sb_push(mut(cg.ir), ", 1\n  ")
+    cg_push_reg(mut(cg), b_cnt)
+    sb_push(mut(cg.ir), " = mul i64 ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), es)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), is_pos)
+    sb_push(mut(cg.ir), " = icmp sgt i64 ")
+    cg_push_reg(mut(cg), b_cnt)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), alloc_n)
+    sb_push(mut(cg.ir), " = select i1 ")
+    cg_push_reg(mut(cg), is_pos)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), b_cnt)
+    sb_push(mut(cg.ir), ", i64 1\n  ")
+    cg_push_reg(mut(cg), np)
+    sb_push(mut(cg.ir), " = call ptr @pa_alloc_checked(i64 ")
+    cg_push_reg(mut(cg), alloc_n)
+    sb_push(mut(cg.ir), ", i64 1, i64 0, ptr @.s0)\n")
+    l_cp = cg_next_lbl(mut(cg))
+    l_dn = cg_next_lbl(mut(cg))
+    cg_emit_cbr(mut(cg), is_pos, l_cp, l_dn)
+    cg_emit_lbl(mut(cg), l_cp)
+    sb_push(mut(cg.ir), "  call ptr @memcpy(ptr ")
+    cg_push_reg(mut(cg), np)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), op)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), b_cnt)
+    sb_push(mut(cg.ir), ")\n")
+    cg_emit_br(mut(cg), l_dn)
+    cg_emit_lbl(mut(cg), l_dn)
+    v0 = cg_next_reg(mut(cg))
+    v1 = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), v0)
+    sb_push(mut(cg.ir), " = insertvalue %Vec undef, ptr ")
+    cg_push_reg(mut(cg), np)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), v1)
+    sb_push(mut(cg.ir), " = insertvalue %Vec ")
+    cg_push_reg(mut(cg), v0)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), ", 1\n  ")
+    cg_push_reg(mut(cg), cp)
+    sb_push(mut(cg.ir), " = insertvalue %Vec ")
+    cg_push_reg(mut(cg), v1)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), ", 2\n")
+    return cp
+
+
 def emit_vec_pop(src, ctx, ic, cg, recv_nid) -> int:
     vty = int(ic.expr_ty[recv_nid])
     el_ty = vec_elem_ty(vty)
     vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     p_len = cg_next_reg(mut(cg))
     n_r = cg_next_reg(mut(cg))
-    n1 = cg_next_reg(mut(cg))
-    dp_slot = cg_next_reg(mut(cg))
-    dp = cg_next_reg(mut(cg))
-    ep = cg_next_reg(mut(cg))
-    val = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), p_len)
     sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
@@ -500,7 +585,25 @@ def emit_vec_pop(src, ctx, ic, cg, recv_nid) -> int:
     cg_push_reg(mut(cg), n_r)
     sb_push(mut(cg.ir), " = load i64, ptr ")
     cg_push_reg(mut(cg), p_len)
-    sb_push(mut(cg.ir), "\n  ")
+    sb_push(mut(cg.ir), "\n")
+    is_e = cg_next_reg(mut(cg))
+    l_err = cg_next_lbl(mut(cg))
+    l_ok = cg_next_lbl(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), is_e)
+    sb_push(mut(cg.ir), " = icmp sle i64 ")
+    cg_push_reg(mut(cg), n_r)
+    sb_push(mut(cg.ir), ", 0\n")
+    cg_emit_cbr(mut(cg), is_e, l_err, l_ok)
+    cg_emit_lbl(mut(cg), l_err)
+    sb_push(mut(cg.ir), "  call void @pa_rt_index_fault(i64 0, i64 0, i64 0, ptr @.f_fn)\n  unreachable\n")
+    cg_emit_lbl(mut(cg), l_ok)
+    n1 = cg_next_reg(mut(cg))
+    dp_slot = cg_next_reg(mut(cg))
+    dp = cg_next_reg(mut(cg))
+    ep = cg_next_reg(mut(cg))
+    val = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), n1)
     sb_push(mut(cg.ir), " = sub i64 ")
     cg_push_reg(mut(cg), n_r)
@@ -534,12 +637,48 @@ def emit_vec_pop(src, ctx, ic, cg, recv_nid) -> int:
     return val
 
 
+def _emit_bounds_guard(cg, vp, vty, ir_) -> void:
+    lp = cg_next_reg(mut(cg))
+    ln = cg_next_reg(mut(cg))
+    oob = cg_next_reg(mut(cg))
+    l_err = cg_next_lbl(mut(cg))
+    l_ok = cg_next_lbl(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), lp)
+    if is_span_ty(vty):
+        sb_push(mut(cg.ir), " = getelementptr inbounds %View, ptr ")
+    else:
+        sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+    cg_push_reg(mut(cg), vp)
+    sb_push(mut(cg.ir), ", i32 0, i32 1\n  ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), " = load i64, ptr ")
+    cg_push_reg(mut(cg), lp)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), oob)
+    sb_push(mut(cg.ir), " = icmp uge i64 ")
+    cg_push_reg(mut(cg), ir_)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_cbr(mut(cg), oob, l_err, l_ok)
+    cg_emit_lbl(mut(cg), l_err)
+    sb_push(mut(cg.ir), "  call void @pa_rt_index_fault(i64 ")
+    cg_push_reg(mut(cg), ir_)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), ", i64 0, ptr @.f_fn)\n  unreachable\n")
+    cg_emit_lbl(mut(cg), l_ok)
+
+
 def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
     vty = int(ic.expr_ty[recv_nid])
     el_ty = seq_elem_ty(vty)
     vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     ir_ = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=idx_nid)
     ir_ = cg_coerce(cg=mut(cg), r=ir_, from_ty=int(ic.expr_ty[idx_nid]), to_ty=TY_I64)
+    if cg.dev_mode == 1:
+        _emit_bounds_guard(cg=mut(cg), vp=vp, vty=vty, ir_=ir_)
     dp_slot = cg_next_reg(mut(cg))
     dp = cg_next_reg(mut(cg))
     ep = cg_next_reg(mut(cg))
@@ -630,46 +769,63 @@ def _fcmp_pred(op_k) -> str_view:
     return "oge"
 
 
-def emit_binop(src, ctx, ic, cg, nid) -> int:
-    nd = ctx.nodes[nid]
-    op_k = int(ctx.toks[int(nd.tok_idx)].kind)
-    ty = int(ic.expr_ty[nid])
-    if is_vec_ty(ty) and op_k == TK_STAR:
-        return emit_vec_repeat(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
-    lr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
-    rr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
-    lt = int(ic.expr_ty[int(nd.a)])
-    rt = int(ic.expr_ty[int(nd.b)])
-    if op_k == TK_PLUS and (is_str_ty(lt) or is_str_ty(rt)):
-        p0 = [0]
-        n0 = [0]
-        p1 = [0]
-        n1 = [0]
-        cg_str_ptr_len(cg=mut(cg), r=lr, ty=lt, out_p_box=mut(p0), out_n_box=mut(n0))
-        cg_str_ptr_len(cg=mut(cg), r=rr, ty=rt, out_p_box=mut(p1), out_n_box=mut(n1))
-        slot = cg_next_reg(mut(cg))
-        res = cg_next_reg(mut(cg))
+def _uicmp_pred(op_k) -> str_view:
+    if op_k == TK_EQEQ:
+        return "eq"
+    if op_k == TK_NEQ:
+        return "ne"
+    if op_k == TK_LT:
+        return "ult"
+    if op_k == TK_LE:
+        return "ule"
+    if op_k == TK_GT:
+        return "ugt"
+    return "uge"
+
+
+def _emit_divzero_guard(cg, rr) -> void:
+    z = cg_next_reg(mut(cg))
+    l_err = cg_next_lbl(mut(cg))
+    l_ok = cg_next_lbl(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), z)
+    sb_push(mut(cg.ir), " = icmp eq i64 ")
+    cg_push_reg(mut(cg), rr)
+    sb_push(mut(cg.ir), ", 0\n")
+    cg_emit_cbr(mut(cg), z, l_err, l_ok)
+    cg_emit_lbl(mut(cg), l_err)
+    sb_push(mut(cg.ir), "  call void @pa_rt_fault(ptr @.f_kind_z, ptr @.f_msg_z, i64 0, ptr @.f_fn)\n  unreachable\n")
+    cg_emit_lbl(mut(cg), l_ok)
+
+
+def _emit_pow_op(cg, target_ty, lr, rr) -> int:
+    res = cg_next_reg(mut(cg))
+    if target_ty == TY_F64 or target_ty == TY_F32:
+        l64 = cg_coerce(cg=mut(cg), r=lr, from_ty=target_ty, to_ty=TY_F64)
+        r64 = cg_coerce(cg=mut(cg), r=rr, from_ty=target_ty, to_ty=TY_F64)
         sb_push(mut(cg.ir), "  ")
-        cg_push_reg(mut(cg), slot)
-        sb_push(mut(cg.ir), " = alloca %Vec\n  call void @pa_str_concat(ptr ")
-        cg_push_reg(mut(cg), slot)
-        sb_push(mut(cg.ir), ", ptr ")
-        cg_push_reg(mut(cg), p0[0])
-        sb_push(mut(cg.ir), ", i64 ")
-        cg_push_reg(mut(cg), n0[0])
-        sb_push(mut(cg.ir), ", ptr ")
-        cg_push_reg(mut(cg), p1[0])
-        sb_push(mut(cg.ir), ", i64 ")
-        cg_push_reg(mut(cg), n1[0])
-        sb_push(mut(cg.ir), ")\n  ")
         cg_push_reg(mut(cg), res)
-        sb_push(mut(cg.ir), " = load %Vec, ptr ")
-        cg_push_reg(mut(cg), slot)
-        sb_push(mut(cg.ir), "\n")
-        return res
-    target_ty = TY_F64 if (ty == TY_F64 or op_k == TK_SLASH) else (TY_F32 if ty == TY_F32 else (TY_U64 if ty == TY_U64 else TY_I64))
-    lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=target_ty)
-    rr = cg_coerce(cg=mut(cg), r=rr, from_ty=rt, to_ty=target_ty)
+        sb_push(mut(cg.ir), " = call double @llvm.pow.f64(double ")
+        cg_push_reg(mut(cg), l64)
+        sb_push(mut(cg.ir), ", double ")
+        cg_push_reg(mut(cg), r64)
+        sb_push(mut(cg.ir), ")\n")
+        return cg_coerce(cg=mut(cg), r=res, from_ty=TY_F64, to_ty=target_ty)
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = call i64 @pa_ipow(i64 ")
+    cg_push_reg(mut(cg), lr)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), rr)
+    sb_push(mut(cg.ir), ")\n")
+    return res
+
+
+def _emit_num_binop_core(cg, op_k, target_ty, lr, rr) -> int:
+    if op_k == TK_DSTAR:
+        return _emit_pow_op(cg=mut(cg), target_ty=target_ty, lr=lr, rr=rr)
+    if (target_ty == TY_I64 or target_ty == TY_U64) and (op_k == TK_DSLASH or op_k == TK_PERCENT):
+        _emit_divzero_guard(mut(cg), rr)
     res = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), res)
@@ -684,6 +840,8 @@ def emit_binop(src, ctx, ic, cg, nid) -> int:
         sb_push(mut(cg.ir), "udiv i64 ")
     elif target_ty == TY_U64 and op_k == TK_PERCENT:
         sb_push(mut(cg.ir), "urem i64 ")
+    elif target_ty == TY_U64 and op_k == TK_RSHIFT:
+        sb_push(mut(cg.ir), "lshr i64 ")
     else:
         sb_push(mut(cg.ir), _int_binop_mnem(op_k))
         sb_push(mut(cg.ir), " i64 ")
@@ -692,6 +850,53 @@ def emit_binop(src, ctx, ic, cg, nid) -> int:
     cg_push_reg(mut(cg), rr)
     sb_push(mut(cg.ir), "\n")
     return res
+
+
+def _emit_str_concat_regs(cg, lr, lt, rr, rt) -> int:
+    p0 = [0]
+    n0 = [0]
+    p1 = [0]
+    n1 = [0]
+    cg_str_ptr_len(cg=mut(cg), r=lr, ty=lt, out_p_box=mut(p0), out_n_box=mut(n0))
+    cg_str_ptr_len(cg=mut(cg), r=rr, ty=rt, out_p_box=mut(p1), out_n_box=mut(n1))
+    slot = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), " = alloca %Vec\n  call void @pa_str_concat(ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), p0[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), n0[0])
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), p1[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), n1[0])
+    sb_push(mut(cg.ir), ")\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = load %Vec, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    return res
+
+
+def emit_binop(src, ctx, ic, cg, nid) -> int:
+    nd = ctx.nodes[nid]
+    op_k = int(ctx.toks[int(nd.tok_idx)].kind)
+    ty = int(ic.expr_ty[nid])
+    if is_vec_ty(ty) and op_k == TK_STAR:
+        return emit_vec_repeat(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
+    lr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
+    rr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
+    lt = int(ic.expr_ty[int(nd.a)])
+    rt = int(ic.expr_ty[int(nd.b)])
+    if op_k == TK_PLUS and (is_str_ty(lt) or is_str_ty(rt)):
+        return _emit_str_concat_regs(cg=mut(cg), lr=lr, lt=lt, rr=rr, rt=rt)
+    target_ty = TY_F64 if (ty == TY_F64 or op_k == TK_SLASH) else (TY_F32 if ty == TY_F32 else (TY_U64 if (ty == TY_U64 or is_unsigned_ty(lt)) else TY_I64))
+    lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=target_ty)
+    rr = cg_coerce(cg=mut(cg), r=rr, from_ty=rt, to_ty=target_ty)
+    return _emit_num_binop_core(cg=mut(cg), op_k=op_k, target_ty=target_ty, lr=lr, rr=rr)
 
 
 def emit_compare(src, ctx, ic, cg, nid) -> int:
@@ -739,12 +944,17 @@ def emit_compare(src, ctx, ic, cg, nid) -> int:
         sb_push(mut(cg.ir), _fcmp_pred(op_k))
         sb_push(mut(cg.ir), " double ")
     else:
-        lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=TY_I64)
-        rr = cg_coerce(cg=mut(cg), r=rr, from_ty=rt, to_ty=TY_I64)
+        use_u = lt == TY_U64 or rt == TY_U64
+        ct = TY_U64 if use_u else TY_I64
+        lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=ct)
+        rr = cg_coerce(cg=mut(cg), r=rr, from_ty=rt, to_ty=ct)
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), res)
         sb_push(mut(cg.ir), " = icmp ")
-        sb_push(mut(cg.ir), _icmp_pred(op_k))
+        if use_u:
+            sb_push(mut(cg.ir), _uicmp_pred(op_k))
+        else:
+            sb_push(mut(cg.ir), _icmp_pred(op_k))
         sb_push(mut(cg.ir), " i64 ")
     cg_push_reg(mut(cg), lr)
     sb_push(mut(cg.ir), ", ")
@@ -882,6 +1092,8 @@ def emit_struct_ctor_clean(src, ctx, ic, cg, call_nid, st_id) -> int:
             continue
         vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=val_id)
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=int(ic.expr_ty[val_id]), to_ty=fty)
+        if (int(vnd.tag) == ND_NAME or int(vnd.tag) == ND_ATTR) and (is_vec_ty(fty) or fty == TY_STRING or fty == TY_BYTES):
+            vr = _emit_vec_clone(src=src, ic=ic, cg=mut(cg), vr=vr, vty=fty)
         fp = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), fp)
@@ -898,7 +1110,7 @@ def emit_struct_ctor_clean(src, ctx, ic, cg, call_nid, st_id) -> int:
         sb_push(mut(cg.ir), ", ptr ")
         cg_push_reg(mut(cg), fp)
         sb_push(mut(cg.ir), "\n")
-        if is_owned_ty(ic, fty) and int(vnd.tag) == ND_NAME:
+        if is_owned_ty(ic, fty) and (not is_vec_ty(fty)) and fty != TY_STRING and fty != TY_BYTES and int(vnd.tag) == ND_NAME:
             _null_moved_local(src=src, ic=ic, cg=mut(cg), nm=_cg_ts(src, ctx, int(vnd.tok_idx)), ty=fty)
     out = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
@@ -1100,7 +1312,7 @@ def _emit_builtin_math_or_stdlib(src, ctx, ic, cg, nid, cname) -> int:
                 if it_ == TY_BYTES or it_ == TY_STRING or is_vec_ty(it_):
                     is_mut_vec = True
                     mp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=inner_id)
-                    arg_regs.append(mp)
+                    arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=inner_id))
                     arg_tys.append(it_)
                     mut_ptrs.append(mp)
         if not is_mut_vec:
@@ -1129,7 +1341,7 @@ def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
         nb = [0]
         ea = _emit_seq_ptr_len(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]), out_p=mut(pa), out_n=mut(na))
         eb = _emit_seq_ptr_len(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex + 1]), out_p=mut(pb), out_n=mut(nb))
-        return emit_vec_reduce(cg=mut(cg), is_dot=(cname == "dot"), pa=pa[0], na=na[0], ea=ea, pb=pb[0], eb=eb)
+        return emit_vec_reduce(cg=mut(cg), is_dot=(cname == "dot"), pa=pa[0], na=na[0], ea=ea, pb=pb[0], nb=nb[0], eb=eb)
     dst = _cast_target_ty(cname)
     if dst >= 0:
         a0 = int(ctx.extra[ex])
@@ -1245,8 +1457,13 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
             return 0
         if meth == "pop":
             return emit_vec_pop(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
+        if meth == "clear":
+            emit_vec_clear(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
+            return 0
         return 0
     cname = _cg_ts(src, ctx, int(cal.tok_idx))
+    if cname == "dot" or cname == "l2_sq":
+        return emit_builtin_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
     if ic.struct_map.has(cname):
         return emit_struct_ctor_clean(src=src, ctx=ctx, ic=ic, cg=mut(cg), call_nid=nid, st_id=ic.struct_map[cname])
     if ic.fn_map.has(cname):
@@ -1313,7 +1530,7 @@ def emit_literal_expr(src, ctx, ic, cg, nid) -> int:
     tg = int(nd.tag)
     res = cg_next_reg(mut(cg))
     if tg == ND_INT:
-        v = str_parse_i64(_cg_ts(src, ctx, int(nd.tok_idx)))
+        v = parse_pa_int(_cg_ts(src, ctx, int(nd.tok_idx)))
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), res)
         sb_push(mut(cg.ir), " = add i64 0, ")
@@ -1335,11 +1552,23 @@ def emit_literal_expr(src, ctx, ic, cg, nid) -> int:
         sb_push_int(mut(cg.ir), int(nd.a))
         sb_push(mut(cg.ir), "\n")
         return res
-    # ND_STR
-    tok_s = _cg_ts(src, ctx, int(nd.tok_idx))
-    inner = _strip_str_quotes(tok_s)
-    sid = cg_intern_str_lit(mut(cg), inner)
-    ulen = cg_unescaped_len(inner)
+    # ND_STR or ND_BYTES (supports implicit adjacent string literal concatenation)
+    ti0 = int(nd.tok_idx)
+    cnt = int(nd.a) if int(nd.a) > 1 else 1
+    tok_s = _cg_ts(src, ctx, ti0)
+    is_raw = len(tok_s) >= 2 and (int(tok_s[0]) == 114 or int(tok_s[0]) == 82)
+    sid = 0
+    ulen = 0
+    if cnt == 1:
+        inner = _strip_str_quotes(tok_s)
+        sid = cg_intern_str_lit_ex(cg=mut(cg), raw_text=inner, is_raw=is_raw)
+        ulen = cg_unescaped_len_ex(raw_text=inner, is_raw=is_raw)
+    else:
+        cat_sb = sb_new(128)
+        for k in range(cnt):
+            sb_push(mut(cat_sb), _strip_str_quotes(_cg_ts(src, ctx, ti0 + k)))
+        sid = cg_intern_str_lit_ex(cg=mut(cg), raw_text=sb_view(cat_sb), is_raw=is_raw)
+        ulen = cg_unescaped_len_ex(raw_text=sb_view(cat_sb), is_raw=is_raw)
     r0 = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), r0)
@@ -1409,6 +1638,60 @@ def emit_ifexp(src, ctx, ic, cg, nid) -> int:
     return res
 
 
+def _clamp_slice_idx(cg, idx_r, len_r) -> int:
+    is_neg = cg_next_reg(mut(cg))
+    added = cg_next_reg(mut(cg))
+    adj = cg_next_reg(mut(cg))
+    lt0 = cg_next_reg(mut(cg))
+    c0 = cg_next_reg(mut(cg))
+    gtn = cg_next_reg(mut(cg))
+    c1 = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), is_neg)
+    sb_push(mut(cg.ir), " = icmp slt i64 ")
+    cg_push_reg(mut(cg), idx_r)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), added)
+    sb_push(mut(cg.ir), " = add i64 ")
+    cg_push_reg(mut(cg), idx_r)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), len_r)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), adj)
+    sb_push(mut(cg.ir), " = select i1 ")
+    cg_push_reg(mut(cg), is_neg)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), added)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), idx_r)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), lt0)
+    sb_push(mut(cg.ir), " = icmp slt i64 ")
+    cg_push_reg(mut(cg), adj)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), c0)
+    sb_push(mut(cg.ir), " = select i1 ")
+    cg_push_reg(mut(cg), lt0)
+    sb_push(mut(cg.ir), ", i64 0, i64 ")
+    cg_push_reg(mut(cg), adj)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), gtn)
+    sb_push(mut(cg.ir), " = icmp sgt i64 ")
+    cg_push_reg(mut(cg), c0)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), len_r)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), c1)
+    sb_push(mut(cg.ir), " = select i1 ")
+    cg_push_reg(mut(cg), gtn)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), len_r)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), c0)
+    sb_push(mut(cg.ir), "\n")
+    return c1
+
+
 def _emit_str_slice(src, ctx, ic, cg, recv_nid, sl_nid) -> int:
     sv = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     bt = int(ic.expr_ty[recv_nid])
@@ -1419,7 +1702,7 @@ def _emit_str_slice(src, ctx, ic, cg, recv_nid, sl_nid) -> int:
     lo_r = cg_next_reg(mut(cg))
     if int(snd.a) >= 0:
         lr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(snd.a))
-        lo_r = cg_coerce(cg=mut(cg), r=lr, from_ty=int(ic.expr_ty[int(snd.a)]), to_ty=TY_I64)
+        lo_r = _clamp_slice_idx(cg=mut(cg), idx_r=cg_coerce(cg=mut(cg), r=lr, from_ty=int(ic.expr_ty[int(snd.a)]), to_ty=TY_I64), len_r=nb[0])
     else:
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), lo_r)
@@ -1427,7 +1710,7 @@ def _emit_str_slice(src, ctx, ic, cg, recv_nid, sl_nid) -> int:
     hi_r = nb[0]
     if int(snd.b) >= 0:
         hr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(snd.b))
-        hi_r = cg_coerce(cg=mut(cg), r=hr, from_ty=int(ic.expr_ty[int(snd.b)]), to_ty=TY_I64)
+        hi_r = _clamp_slice_idx(cg=mut(cg), idx_r=cg_coerce(cg=mut(cg), r=hr, from_ty=int(ic.expr_ty[int(snd.b)]), to_ty=TY_I64), len_r=nb[0])
 
     sp = cg_next_reg(mut(cg))
     diff = cg_next_reg(mut(cg))
@@ -1518,7 +1801,7 @@ def _emit_subscript_expr(src, ctx, ic, cg, nid) -> int:
 def emit_expr(src, ctx, ic, cg, nid) -> int:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
-    if tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR:
+    if tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES:
         return emit_literal_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     if tg == ND_NAME:
         nm = _cg_ts(src, ctx, int(nd.tok_idx))
@@ -1586,6 +1869,9 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=dt)
         if si >= cg.cur_param_count and int(cg.var_is_ptr_param[si]) == 0 and is_owned_ty(ic, dt):
             cg_emit_free_slot(src=src, ic=ic, cg=mut(cg), si=si, ty=dt)
+        rhs_tg = int(ctx.nodes[int(nd.b)].tag)
+        if (rhs_tg == ND_NAME or rhs_tg == ND_ATTR) and (is_vec_ty(dt) or dt == TY_STRING or dt == TY_BYTES):
+            vr = _emit_vec_clone(src=src, ic=ic, cg=mut(cg), vr=vr, vty=dt)
         sb_push(mut(cg.ir), "  store ")
         cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=dt)
         sb_push(mut(cg.ir), " ")
@@ -1593,7 +1879,7 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         sb_push(mut(cg.ir), ", ptr ")
         cg_push_slot(mut(cg), si)
         sb_push(mut(cg.ir), "\n")
-        if is_owned_ty(ic, dt) and int(ctx.nodes[int(nd.b)].tag) == ND_NAME:
+        if is_owned_ty(ic, dt) and (not is_vec_ty(dt)) and dt != TY_STRING and dt != TY_BYTES and rhs_tg == ND_NAME:
             _null_moved_local(src=src, ic=ic, cg=mut(cg), nm=_cg_ts(src, ctx, int(ctx.nodes[int(nd.b)].tok_idx)), ty=dt)
     elif tg == ND_ATTR:
         fp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
@@ -1631,35 +1917,57 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         sb_push(mut(cg.ir), "\n")
 
 
+def _aug_op_kind(op_s) -> int:
+    if op_s == "+=":
+        return TK_PLUS
+    if op_s == "-=":
+        return TK_MINUS
+    if op_s == "*=":
+        return TK_STAR
+    if op_s == "/=":
+        return TK_SLASH
+    if op_s == "%=":
+        return TK_PERCENT
+    if op_s == "**=":
+        return TK_DSTAR
+    if op_s == "&=":
+        return TK_AMP
+    if op_s == "|=":
+        return TK_PIPE
+    if op_s == "^=":
+        return TK_CARET
+    if op_s == "<<=":
+        return TK_LSHIFT
+    if op_s == ">>=":
+        return TK_RSHIFT
+    return TK_DSLASH
+
+
 def emit_aug_assign(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
-    op_s = _cg_ts(src, ctx, int(nd.tok_idx))
-    op_k = TK_PLUS if op_s == "+=" else (TK_MINUS if op_s == "-=" else (TK_STAR if op_s == "*=" else TK_DSLASH))
+    op_k = _aug_op_kind(_cg_ts(src, ctx, int(nd.tok_idx)))
     lr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
     rr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
     lt = int(ic.expr_ty[int(nd.a)])
-    calc_ty = TY_F64 if lt == TY_F64 else (TY_F32 if lt == TY_F32 else TY_I64)
-    lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=calc_ty)
-    rr = cg_coerce(cg=mut(cg), r=rr, from_ty=int(ic.expr_ty[int(nd.b)]), to_ty=calc_ty)
-    res = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), res)
-    sb_push(mut(cg.ir), " = ")
-    if calc_ty == TY_F64:
-        sb_push(mut(cg.ir), _flt_binop_mnem(op_k))
-        sb_push(mut(cg.ir), " double ")
-    elif calc_ty == TY_F32:
-        sb_push(mut(cg.ir), _flt_binop_mnem(op_k))
-        sb_push(mut(cg.ir), " float ")
-    else:
-        sb_push(mut(cg.ir), _int_binop_mnem(op_k))
-        sb_push(mut(cg.ir), " i64 ")
-    cg_push_reg(mut(cg), lr)
-    sb_push(mut(cg.ir), ", ")
-    cg_push_reg(mut(cg), rr)
-    sb_push(mut(cg.ir), "\n")
-    res = cg_coerce(cg=mut(cg), r=res, from_ty=calc_ty, to_ty=lt)
+    rt = int(ic.expr_ty[int(nd.b)])
     tnd = ctx.nodes[int(nd.a)]
+    if op_k == TK_PLUS and is_str_ty(lt):
+        cat = _emit_str_concat_regs(cg=mut(cg), lr=lr, lt=lt, rr=rr, rt=rt)
+        if int(tnd.tag) == ND_NAME:
+            si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+            if lt == TY_STRING:
+                cg_emit_free_slot(src=src, ic=ic, cg=mut(cg), si=si, ty=TY_STRING)
+            sb_push(mut(cg.ir), "  store %Vec ")
+            cg_push_reg(mut(cg), cat)
+            sb_push(mut(cg.ir), ", ptr ")
+            cg_push_slot(mut(cg), si)
+            sb_push(mut(cg.ir), "\n")
+        return
+    calc_ty = TY_F64 if (lt == TY_F64 or op_k == TK_SLASH) else (TY_F32 if lt == TY_F32 else (TY_U64 if is_unsigned_ty(lt) else TY_I64))
+    lr = cg_coerce(cg=mut(cg), r=lr, from_ty=lt, to_ty=calc_ty)
+    rr = cg_coerce(cg=mut(cg), r=rr, from_ty=rt, to_ty=calc_ty)
+    res = _emit_num_binop_core(cg=mut(cg), op_k=op_k, target_ty=calc_ty, lr=lr, rr=rr)
+    res = cg_coerce(cg=mut(cg), r=res, from_ty=calc_ty, to_ty=lt)
     if int(tnd.tag) == ND_NAME:
         si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
         sb_push(mut(cg.ir), "  store ")
@@ -1731,6 +2039,48 @@ def emit_while_stmt(src, ctx, ic, cg, nid) -> void:
     cg_emit_lbl(mut(cg), le)
 
 
+def _emit_range_cond(cg, iv, stop_r, step_r) -> int:
+    cmp = cg_next_reg(mut(cg))
+    if step_r == 0:
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), cmp)
+        sb_push(mut(cg.ir), " = icmp slt i64 ")
+        cg_push_reg(mut(cg), iv)
+        sb_push(mut(cg.ir), ", ")
+        cg_push_reg(mut(cg), stop_r)
+        sb_push(mut(cg.ir), "\n")
+        return cmp
+    is_pos = cg_next_reg(mut(cg))
+    clt = cg_next_reg(mut(cg))
+    cgt = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), is_pos)
+    sb_push(mut(cg.ir), " = icmp sgt i64 ")
+    cg_push_reg(mut(cg), step_r)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), clt)
+    sb_push(mut(cg.ir), " = icmp slt i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), stop_r)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), cgt)
+    sb_push(mut(cg.ir), " = icmp sgt i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg.ir), stop_r)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), cmp)
+    sb_push(mut(cg.ir), " = select i1 ")
+    cg_push_reg(mut(cg), is_pos)
+    sb_push(mut(cg.ir), ", i1 ")
+    cg_push_reg(mut(cg), clt)
+    sb_push(mut(cg.ir), ", i1 ")
+    cg_push_reg(mut(cg), cgt)
+    sb_push(mut(cg.ir), "\n")
+    return cmp
+
+
 def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tnd = ctx.nodes[int(nd.a)]
@@ -1740,6 +2090,7 @@ def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     cn = int(call_nd.extra_len)
 
     start_r = cg_next_reg(mut(cg))
+    step_r = 0
     if cn == 1:
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), start_r)
@@ -1751,6 +2102,9 @@ def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
         start_r = cg_coerce(cg=mut(cg), r=start_r, from_ty=int(ic.expr_ty[int(ctx.extra[cex])]), to_ty=TY_I64)
         stop_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[cex + 1]))
         stop_r = cg_coerce(cg=mut(cg), r=stop_r, from_ty=int(ic.expr_ty[int(ctx.extra[cex + 1])]), to_ty=TY_I64)
+        if cn >= 3:
+            step_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[cex + 2]))
+            step_r = cg_coerce(cg=mut(cg), r=step_r, from_ty=int(ic.expr_ty[int(ctx.extra[cex + 2])]), to_ty=TY_I64)
 
     sb_push(mut(cg.ir), "  store i64 ")
     cg_push_reg(mut(cg), start_r)
@@ -1765,18 +2119,12 @@ def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     cg_emit_br(mut(cg), lc)
     cg_emit_lbl(mut(cg), lc)
     iv = cg_next_reg(mut(cg))
-    cmp = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), iv)
     sb_push(mut(cg.ir), " = load i64, ptr ")
     cg_push_slot(mut(cg), si)
-    sb_push(mut(cg.ir), "\n  ")
-    cg_push_reg(mut(cg), cmp)
-    sb_push(mut(cg.ir), " = icmp slt i64 ")
-    cg_push_reg(mut(cg), iv)
-    sb_push(mut(cg.ir), ", ")
-    cg_push_reg(mut(cg), stop_r)
     sb_push(mut(cg.ir), "\n")
+    cmp = _emit_range_cond(cg=mut(cg), iv=iv, stop_r=stop_r, step_r=step_r)
     cg_emit_cbr(mut(cg), cmp, lb, le)
 
     cg_emit_lbl(mut(cg), lb)
@@ -1798,7 +2146,12 @@ def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     cg_push_reg(mut(cg), nxt)
     sb_push(mut(cg.ir), " = add i64 ")
     cg_push_reg(mut(cg), iv2)
-    sb_push(mut(cg.ir), ", 1\n  store i64 ")
+    if step_r != 0:
+        sb_push(mut(cg.ir), ", ")
+        cg_push_reg(mut(cg), step_r)
+        sb_push(mut(cg.ir), "\n  store i64 ")
+    else:
+        sb_push(mut(cg.ir), ", 1\n  store i64 ")
     cg_push_reg(mut(cg), nxt)
     sb_push(mut(cg.ir), ", ptr ")
     cg_push_slot(mut(cg), si)
@@ -1828,19 +2181,16 @@ def _emit_for_vec_step(cg, idx_slot, ls, lc, le) -> void:
     cg_emit_lbl(mut(cg), le)
 
 
-def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
-    nd = ctx.nodes[nid]
-    tnd = ctx.nodes[int(nd.a)]
-    si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
-    vty = int(ic.expr_ty[int(nd.b)])
-    el_ty = seq_elem_ty(vty)
-    vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
-
+def _emit_for_seq_hdr(src, ctx, ic, cg, seq_nid, vty, out_dp, out_stop) -> void:
+    if is_str_ty(vty):
+        sv = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=seq_nid)
+        cg_str_ptr_len(cg=mut(cg), r=sv, ty=vty, out_p_box=mut(out_dp), out_n_box=mut(out_stop))
+        return
+    vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=seq_nid)
     p_dp = cg_next_reg(mut(cg))
     dp = cg_next_reg(mut(cg))
     p_len = cg_next_reg(mut(cg))
     stop_r = cg_next_reg(mut(cg))
-    idx_slot = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), p_dp)
     if is_span_ty(vty):
@@ -1863,7 +2213,24 @@ def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
     cg_push_reg(mut(cg), stop_r)
     sb_push(mut(cg.ir), " = load i64, ptr ")
     cg_push_reg(mut(cg), p_len)
-    sb_push(mut(cg.ir), "\n  ")
+    sb_push(mut(cg.ir), "\n")
+    out_dp[0] = dp
+    out_stop[0] = stop_r
+
+
+def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
+    nd = ctx.nodes[nid]
+    tnd = ctx.nodes[int(nd.a)]
+    si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+    vty = int(ic.expr_ty[int(nd.b)])
+    el_ty = TY_U8 if is_str_ty(vty) else seq_elem_ty(vty)
+    dp_b = [0]
+    st_b = [0]
+    _emit_for_seq_hdr(src=src, ctx=ctx, ic=ic, cg=mut(cg), seq_nid=int(nd.b), vty=vty, out_dp=mut(dp_b), out_stop=mut(st_b))
+    dp = dp_b[0]
+    stop_r = st_b[0]
+    idx_slot = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), idx_slot)
     sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
     cg_push_reg(mut(cg), idx_slot)
@@ -2448,7 +2815,7 @@ def emit_abi_wrapper(src, ic, cg, fn_idx) -> void:
         sb_push(mut(cg.ir), "\n}\n")
 
 
-def emit_llvm_ir_ex(src, ctx, ic, shared_mode) -> String:
+def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
     """Emit complete opaque-pointer LLVM IR text for the module via StrBuf."""
     cg = CgCtx(
         ir=sb_new(8192),
@@ -2467,6 +2834,7 @@ def emit_llvm_ir_ex(src, ctx, ic, shared_mode) -> String:
         cur_param_count=0,
         cur_ret_ty=TY_VOID,
         terminated=0,
+        dev_mode=dev_mode,
     )
     cg_intern_str_lit(mut(cg), "pac_mini")
 
@@ -2512,5 +2880,9 @@ def emit_llvm_ir_ex(src, ctx, ic, shared_mode) -> String:
     return sb_to_str(out)
 
 
+def emit_llvm_ir_ex(src, ctx, ic, shared_mode) -> String:
+    return emit_llvm_ir_mode(src=src, ctx=ctx, ic=ic, shared_mode=shared_mode, dev_mode=0)
+
+
 def emit_llvm_ir(src, ctx, ic) -> String:
-    return emit_llvm_ir_ex(src=src, ctx=ctx, ic=ic, shared_mode=0)
+    return emit_llvm_ir_mode(src=src, ctx=ctx, ic=ic, shared_mode=0, dev_mode=0)

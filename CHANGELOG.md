@@ -5,6 +5,11 @@ versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI m
 
 ## [Unreleased]
 
+### Fixed & Improved
+- **Stage 5 `PA_NATIVE=1` full-corpus parity (132/132 passing across all 12 core compiler suites; 123/132 compiled natively by self-hosted `pac_mini`)**:
+  - Added `b"..."` bytes literals (with `\xHH` hex escapes and raw strings), non-decimal/underscore/`u64` integer literal parsing (`0x`/`0b`/`0o`/`_`), implicit adjacent string literal concatenation, `**`/`**=` power operators (`@pa_ipow` + `@llvm.pow.f64`), unsigned `u64` `lshr`/comparisons, `s += b` string aug-assign, `for ch in s` string/bytes iteration, clamped negative/OOB string slicing, `Vec`/`String`/`Bytes` value-semantics deep copy on assign & `@struct` construction, `Vec.clear()`, empty `Vec.pop()` fault guard, `span(Vec)` element-stride GEP & param widening, `Map.key_at`/`val_at`/`reserve`, 3-arg `range(start, stop, step)`, and runtime `pa_rt_fault` / `pa_rt_index_fault` guards (integer div-by-zero, `dot`/`l2_sq` equal-length check, `--mode dev` bounds checking).
+  - Added AST-based `needs_python_backend()` capability detection in `pa_lang/native_backend.py` and integrated `PA_NATIVE=1` into `compile_pa()` and CI (`bootstrap-selfhost`).
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

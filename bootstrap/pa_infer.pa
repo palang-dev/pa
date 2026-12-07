@@ -1,7 +1,6 @@
 """Stage 3 Bootstrap pure-Pa bidirectional Type Inferer over the Flat AST."""
 
 from libpa.map import map_str_int
-from libpa.string import str_parse_i64
 from pa_prim_table import prim_find
 from pa_ast import (
     ND_ANN_ASSIGN,
@@ -11,6 +10,7 @@ from pa_ast import (
     ND_BINOP,
     ND_BOOL,
     ND_BOOLOP,
+    ND_BYTES,
     ND_CALL,
     ND_COMPARE,
     ND_DECORATOR,
@@ -32,8 +32,12 @@ from pa_ast import (
     ND_SUBSCRIPT,
     ND_UNARY,
     ND_WHILE,
+    TK_DSLASH,
+    TK_DSTAR,
+    TK_LSHIFT,
     TK_MINUS,
     TK_PLUS,
+    TK_RSHIFT,
     TK_SLASH,
     TK_STAR,
 )
@@ -414,7 +418,7 @@ def bind_local(src, ic, fn_idx, tok, ty) -> bool:
         if int(ic.locals[i].fn_idx) == fn_idx:
             loc = ic.locals[i]
             if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
-                if int(loc.ty) == TY_UNK and ty != TY_UNK:
+                if (int(loc.ty) == TY_UNK and ty != TY_UNK) or (int(loc.ty) == TY_STR and ty == TY_STRING):
                     ic.locals[i].ty = int32(ty)
                     return True
                 return False
@@ -422,13 +426,84 @@ def bind_local(src, ic, fn_idx, tok, ty) -> bool:
     return ty != TY_UNK
 
 
+def hex_digit_val(c) -> int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    if c >= 97 and c <= 102:
+        return c - 87
+    return -1
+
+
+def parse_pa_int(s) -> int:
+    """Parse decimal, 0x hex, 0b binary, or 0o octal integer literals (with '_' and u64 wrap)."""
+    n = len(s)
+    i = 0
+    base = 10
+    if n >= 2 and int(s[0]) == 48:
+        c1 = int(s[1])
+        if c1 == 120 or c1 == 88:
+            base = 16
+            i = 2
+        elif c1 == 98 or c1 == 66:
+            base = 2
+            i = 2
+        elif c1 == 111 or c1 == 79:
+            base = 8
+            i = 2
+    acc = u64(0)
+    ubase = u64(base)
+    while i < n:
+        c = int(s[i])
+        i = i + 1
+        if c == 95:
+            continue
+        d = hex_digit_val(c)
+        if d >= 0 and d < base:
+            acc = acc * ubase + u64(d)
+    return int(acc)
+
+
+def _const_ipow(base, exp) -> int:
+    if exp < 0:
+        return 0
+    r = 1
+    b = base
+    e = exp
+    while e > 0:
+        if (e & 1) != 0:
+            r = r * b
+        b = b * b
+        e = e >> 1
+    return r
+
+
 def _eval_const_int(src, ctx, ic, nid) -> int:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
     if tg == ND_INT:
-        return str_parse_i64(_ts(src, ctx, int(nd.tok_idx)))
+        return parse_pa_int(_ts(src, ctx, int(nd.tok_idx)))
     if tg == ND_UNARY and int(ctx.toks[int(nd.tok_idx)].kind) == TK_MINUS:
         return 0 - _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+    if tg == ND_BINOP:
+        lv = _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+        rv = _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+        ok = int(ctx.toks[int(nd.tok_idx)].kind)
+        if ok == TK_PLUS:
+            return lv + rv
+        if ok == TK_MINUS:
+            return lv - rv
+        if ok == TK_STAR:
+            return lv * rv
+        if ok == TK_DSLASH and rv != 0:
+            return lv // rv
+        if ok == TK_LSHIFT:
+            return lv << rv
+        if ok == TK_RSHIFT:
+            return lv >> rv
+        if ok == TK_DSTAR:
+            return _const_ipow(lv, rv)
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
         if ic.const_map.has(nm):
@@ -529,6 +604,10 @@ def _widen_param_ty(cur_pt, arg_ty, is_mut_arg) -> int:
             eff = TY_BYTES_VIEW
     if cur_pt == TY_UNK:
         return TY_I64 if (eff == TY_I32 or eff == TY_U8) else eff
+    if (is_vec_ty(cur_pt) and is_span_ty(eff)) or (is_span_ty(cur_pt) and is_vec_ty(eff)):
+        e1 = seq_elem_ty(cur_pt)
+        if e1 == seq_elem_ty(eff) and e1 != TY_UNK:
+            return TY_SPAN_BASE + e1
     if is_int_ty(cur_pt) or cur_pt == TY_F64:
         return promote_ty(cur_pt, eff)
     return cur_pt
@@ -543,7 +622,36 @@ def _is_mut_call_node(src, ctx, aid) -> bool:
     return False
 
 
-def _infer_user_call(src, ctx, ic, cidx, ex, nargs, arg_tys, changed_box) -> int:
+def _bind_var_or_param(src, ic, fn_idx, tok, ty) -> bool:
+    if ty == TY_UNK:
+        return False
+    nm = src[int(tok.start):int(tok.start) + int(tok.length)]
+    sig = ic.funcs[fn_idx]
+    ps = int(sig.param_start)
+    for j in range(int(sig.param_len)):
+        pr = ic.params[ps + j]
+        if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == nm:
+            if int(pr.ty) == TY_UNK:
+                ic.params[ps + j].ty = int32(ty)
+                return True
+            return False
+    return bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=tok, ty=ty)
+
+
+def _unwrap_arg_name_nid(src, ctx, aid) -> int:
+    nd = ctx.nodes[aid]
+    if int(nd.tag) == ND_KW_ARG:
+        aid = int(nd.a)
+        nd = ctx.nodes[aid]
+    if int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+        if _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)) == "mut" and int(nd.extra_len) >= 1:
+            aid = int(ctx.extra[int(nd.extra_start)])
+    if int(ctx.nodes[aid].tag) == ND_NAME:
+        return aid
+    return -1
+
+
+def _infer_user_call(src, ctx, ic, caller_fn, cidx, ex, nargs, arg_tys, changed_box) -> int:
     csig = ic.funcs[cidx]
     ps = int(csig.param_start)
     plen = int(csig.param_len)
@@ -562,12 +670,17 @@ def _infer_user_call(src, ctx, ic, cidx, ex, nargs, arg_tys, changed_box) -> int
                     break
         else:
             pos_i = pos_i + 1
-        if p_i >= 0 and p_i < plen and arg_tys[i] != TY_UNK:
+        if p_i >= 0 and p_i < plen:
             cur_pt = int(ic.params[ps + p_i].ty)
-            new_pt = _widen_param_ty(cur_pt, arg_tys[i], _is_mut_call_node(src, ctx, aid))
-            if new_pt != cur_pt:
-                ic.params[ps + p_i].ty = int32(new_pt)
-                changed_box[0] = 1
+            if arg_tys[i] != TY_UNK:
+                new_pt = _widen_param_ty(cur_pt, arg_tys[i], _is_mut_call_node(src, ctx, aid))
+                if new_pt != cur_pt:
+                    ic.params[ps + p_i].ty = int32(new_pt)
+                    changed_box[0] = 1
+            elif cur_pt != TY_UNK:
+                vn = _unwrap_arg_name_nid(src, ctx, aid)
+                if vn >= 0 and _bind_var_or_param(src=src, ic=mut(ic), fn_idx=caller_fn, tok=ctx.toks[int(ctx.nodes[vn].tok_idx)], ty=cur_pt):
+                    changed_box[0] = 1
     return int(ic.funcs[cidx].ret_ty)
 
 
@@ -742,8 +855,12 @@ def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
     if cname == "mut" and nargs >= 1:
         return arg_tys[0]
     if cname == "span":
-        if nargs >= 1 and (arg_tys[0] == TY_BYTES or arg_tys[0] == TY_BYTES_VIEW):
-            return TY_BYTES_VIEW
+        if nargs >= 1:
+            a0 = arg_tys[0]
+            if a0 == TY_BYTES or a0 == TY_BYTES_VIEW:
+                return TY_BYTES_VIEW
+            if is_vec_ty(a0) or is_span_ty(a0):
+                return TY_SPAN_BASE + seq_elem_ty(a0)
         return TY_STR
     ct = _infer_cast_builtin(cname)
     if ct >= 0:
@@ -769,8 +886,10 @@ def _infer_method_call(recv_ty, meth) -> int:
         return vec_elem_ty(recv_ty)
     if meth == "has" or meth == "delete":
         return TY_BOOL
-    if meth == "get":
+    if meth == "get" or meth == "val_at":
         return map_val_ty(recv_ty)
+    if meth == "key_at":
+        return TY_STR if map_key_is_str(recv_ty) else TY_I64
     return TY_VOID
 
 
@@ -787,8 +906,14 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
         arg_tys.append(infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=val_id, changed_box=mut(changed_box)))
 
     if int(cal.tag) == ND_ATTR:
-        recv_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(cal.a), changed_box=mut(changed_box))
-        return _infer_method_call(recv_ty, _ts(src, ctx, int(cal.tok_idx)))
+        recv_nid = int(cal.a)
+        recv_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=recv_nid, changed_box=mut(changed_box))
+        meth = _ts(src, ctx, int(cal.tok_idx))
+        if meth == "append" and recv_ty == TY_UNK and len(arg_tys) >= 1 and arg_tys[0] != TY_UNK:
+            if int(ctx.nodes[recv_nid].tag) == ND_NAME:
+                if _bind_var_or_param(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(ctx.nodes[recv_nid].tok_idx)], ty=TY_VEC_BASE + arg_tys[0]):
+                    changed_box[0] = 1
+        return _infer_method_call(recv_ty, meth)
 
     if int(cal.tag) != ND_NAME:
         return TY_UNK
@@ -801,6 +926,7 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
             src=src,
             ctx=ctx,
             ic=mut(ic),
+            caller_fn=fn_idx,
             cidx=ic.fn_map[cname],
             ex=ex,
             nargs=nargs,
@@ -839,6 +965,8 @@ def _infer_subscript(src, ctx, ic, fn_idx, nd, changed_box) -> int:
             infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(sub.a), changed_box=mut(changed_box))
         if int(sub.b) >= 0:
             infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(sub.b), changed_box=mut(changed_box))
+        if bt == TY_BYTES or bt == TY_BYTES_VIEW:
+            return TY_BYTES_VIEW
         return TY_STR
     infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
     if is_str_ty(bt):
@@ -896,6 +1024,8 @@ def infer_expr(src, ctx, ic, fn_idx, nid, changed_box) -> int:
         ty = TY_BOOL
     elif tg == ND_STR:
         ty = TY_STR
+    elif tg == ND_BYTES:
+        ty = TY_BYTES_VIEW
     elif tg == ND_NAME:
         ty = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(nd.tok_idx)))
     elif tg == ND_BINOP:
@@ -935,16 +1065,49 @@ def _infer_for_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
         if cnm == "range" or cnm == "parallel":
             is_range = True
     if not is_range:
-        et = seq_elem_ty(it_ty)
-        if et != TY_UNK:
-            var_ty = et
+        if is_str_ty(it_ty):
+            var_ty = TY_U8
         else:
-            var_ty = TY_UNK
+            et = seq_elem_ty(it_ty)
+            if et != TY_UNK:
+                var_ty = et
+            else:
+                var_ty = TY_UNK
     tnd = ctx.nodes[int(nd.a)]
     if int(tnd.tag) == ND_NAME:
         if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=var_ty):
             changed_box[0] = 1
     infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
+
+
+def _infer_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
+    rhs_nid = int(nd.b)
+    rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=rhs_nid, changed_box=mut(changed_box))
+    tnd = ctx.nodes[int(nd.a)]
+    if int(tnd.tag) == ND_NAME:
+        if rt == TY_UNK and int(ctx.nodes[rhs_nid].tag) == ND_LIST:
+            cur_vt = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(tnd.tok_idx)))
+            if cur_vt != TY_UNK:
+                ic.expr_ty[rhs_nid] = int32(cur_vt)
+                rt = cur_vt
+                changed_box[0] = 1
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=rt):
+            changed_box[0] = 1
+        return
+    if int(tnd.tag) == ND_SUBSCRIPT and rt != TY_UNK and int(ctx.nodes[int(tnd.a)].tag) == ND_NAME:
+        base_nd = ctx.nodes[int(tnd.a)]
+        if lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(base_nd.tok_idx))) == TY_UNK:
+            if _bind_var_or_param(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(base_nd.tok_idx)], ty=TY_VEC_BASE + rt):
+                changed_box[0] = 1
+    infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+
+
+def _infer_aug_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
+    lt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+    infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+    if lt == TY_STR and _ts(src, ctx, int(nd.tok_idx)) == "+=" and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(ctx.nodes[int(nd.a)].tok_idx)], ty=TY_STRING):
+            changed_box[0] = 1
 
 
 def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
@@ -953,16 +1116,9 @@ def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
         nd = ctx.nodes[sid]
         tg = int(nd.tag)
         if tg == ND_ASSIGN:
-            rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
-            tnd = ctx.nodes[int(nd.a)]
-            if int(tnd.tag) == ND_NAME:
-                if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=rt):
-                    changed_box[0] = 1
-            else:
-                infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+            _infer_assign_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
         elif tg == ND_AUG_ASSIGN:
-            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
-            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
+            _infer_aug_assign_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
         elif tg == ND_EXPR_STMT:
             infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
         elif tg == ND_RETURN:

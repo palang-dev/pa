@@ -41,7 +41,7 @@ from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_autofix import autofix_source
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
-from pa_codegen import emit_llvm_ir, emit_llvm_ir_ex
+from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
 from pa_loader import load_program
@@ -531,7 +531,7 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)
-    ir = emit_llvm_ir_ex(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode))
+    ir = emit_llvm_ir_mode(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode), dev_mode=int(opts.mode_dev))
     if int(opts.emit_ir) == 1:
         if int(opts.out_idx) >= 0:
             fs_write_text(cli_arg(int(opts.out_idx)), ir)
