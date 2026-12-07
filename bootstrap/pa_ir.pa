@@ -1,0 +1,437 @@
+"""Stage 3 Bootstrap low-level LLVM IR helpers, type emission, coercions, and RAII cleanup."""
+
+from libpa.string import sb_push, sb_push_byte, sb_push_int
+from pa_infer import (
+    TY_BOOL,
+    TY_F64,
+    TY_I32,
+    TY_I64,
+    TY_JW,
+    TY_MAP_INT_INT,
+    TY_MAP_STR_INT,
+    TY_PROC_CMD,
+    TY_PROC_RES,
+    TY_SB,
+    TY_STR,
+    TY_STRING,
+    TY_STRUCT_BASE,
+    TY_U8,
+    TY_VOID,
+    is_handle_ty,
+    is_int_ty,
+    is_str_ty,
+    is_struct_ty,
+    is_vec_ty,
+    struct_has_owned,
+)
+
+
+@struct
+class CgCtx:
+    ir: StrBuf
+    globals: StrBuf
+    str_count: int
+    reg: int
+    lbl: int
+    var_map: Map[str_view, int]
+    var_ty: Vec[int32]
+    var_is_ptr_param: Vec[int32]
+    loop_cont: Vec[int32]
+    loop_end: Vec[int32]
+    cur_fn_idx: int
+    cur_param_count: int
+    cur_ret_ty: int
+    terminated: int
+
+
+def cg_next_reg(cg) -> int:
+    r = cg.reg
+    cg.reg = r + 1
+    return r
+
+
+def cg_next_lbl(cg) -> int:
+    l = cg.lbl
+    cg.lbl = l + 1
+    return l
+
+
+def cg_push_reg(cg, r) -> void:
+    sb_push(mut(cg.ir), "%t")
+    sb_push_int(mut(cg.ir), r)
+
+
+def cg_push_slot(cg, si) -> void:
+    sb_push(mut(cg.ir), "%v")
+    sb_push_int(mut(cg.ir), si)
+
+
+def cg_emit_lbl(cg, lbl) -> void:
+    sb_push(mut(cg.ir), "L")
+    sb_push_int(mut(cg.ir), lbl)
+    sb_push(mut(cg.ir), ":\n")
+    cg.terminated = 0
+
+
+def cg_emit_br(cg, lbl) -> void:
+    if cg.terminated == 0:
+        sb_push(mut(cg.ir), "  br label %L")
+        sb_push_int(mut(cg.ir), lbl)
+        sb_push(mut(cg.ir), "\n")
+        cg.terminated = 1
+
+
+def cg_emit_cbr(cg, cond_r, lt, lf) -> void:
+    sb_push(mut(cg.ir), "  br i1 ")
+    cg_push_reg(mut(cg), cond_r)
+    sb_push(mut(cg.ir), ", label %L")
+    sb_push_int(mut(cg.ir), lt)
+    sb_push(mut(cg.ir), ", label %L")
+    sb_push_int(mut(cg.ir), lf)
+    sb_push(mut(cg.ir), "\n")
+    cg.terminated = 1
+
+
+def cg_is_agg(ty) -> bool:
+    return is_vec_ty(ty) or is_struct_ty(ty) or ty == TY_STRING
+
+
+def cg_push_ty_buf(src, ic, buf, ty) -> void:
+    if ty == TY_I64:
+        sb_push(mut(buf), "i64")
+    elif ty == TY_I32:
+        sb_push(mut(buf), "i32")
+    elif ty == TY_U8:
+        sb_push(mut(buf), "i8")
+    elif ty == TY_F64:
+        sb_push(mut(buf), "double")
+    elif ty == TY_BOOL:
+        sb_push(mut(buf), "i1")
+    elif ty == TY_VOID:
+        sb_push(mut(buf), "void")
+    elif ty == TY_STR:
+        sb_push(mut(buf), "%View")
+    elif ty == TY_STRING or is_vec_ty(ty):
+        sb_push(mut(buf), "%Vec")
+    elif is_handle_ty(ty):
+        sb_push(mut(buf), "ptr")
+    elif is_struct_ty(ty):
+        sd = ic.structs[ty - TY_STRUCT_BASE]
+        sb_push(mut(buf), "%struct.")
+        sb_push(mut(buf), src[int(sd.name_start):int(sd.name_start) + int(sd.name_len)])
+    else:
+        sb_push(mut(buf), "i64")
+
+
+def cg_push_ty(src, ic, cg, ty) -> void:
+    cg_push_ty_buf(src=src, ic=ic, buf=mut(cg.ir), ty=ty)
+
+
+def cg_push_param_ty(src, ic, cg, ty) -> void:
+    if cg_is_agg(ty):
+        sb_push(mut(cg.ir), "ptr")
+    else:
+        cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
+
+
+def cg_emit_sizeof(src, ic, cg, ty) -> int:
+    sz = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), sz)
+    sb_push(mut(cg.ir), " = ptrtoint ptr getelementptr (")
+    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
+    sb_push(mut(cg.ir), ", ptr null, i32 1) to i64\n")
+    return sz
+
+
+def _coerce_int_width(cg, r, from_ty, to_ty) -> int:
+    out = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), out)
+    if from_ty == TY_I64 and to_ty == TY_I32:
+        sb_push(mut(cg.ir), " = trunc i64 ")
+    elif from_ty == TY_I64 and to_ty == TY_U8:
+        sb_push(mut(cg.ir), " = trunc i64 ")
+    elif from_ty == TY_I32 and to_ty == TY_U8:
+        sb_push(mut(cg.ir), " = trunc i32 ")
+    elif from_ty == TY_I32 and to_ty == TY_I64:
+        sb_push(mut(cg.ir), " = sext i32 ")
+    elif from_ty == TY_U8 and to_ty == TY_I64:
+        sb_push(mut(cg.ir), " = zext i8 ")
+    else:
+        sb_push(mut(cg.ir), " = zext i8 ")
+    cg_push_reg(mut(cg), r)
+    if to_ty == TY_I64:
+        sb_push(mut(cg.ir), " to i64\n")
+    elif to_ty == TY_I32:
+        sb_push(mut(cg.ir), " to i32\n")
+    else:
+        sb_push(mut(cg.ir), " to i8\n")
+    return out
+
+
+def _coerce_to_bool(cg, r, from_ty) -> int:
+    out = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), out)
+    if from_ty == TY_F64:
+        sb_push(mut(cg.ir), " = fcmp one double ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), ", 0.0\n")
+    elif from_ty == TY_I32:
+        sb_push(mut(cg.ir), " = icmp ne i32 ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), ", 0\n")
+    elif from_ty == TY_U8:
+        sb_push(mut(cg.ir), " = icmp ne i8 ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), ", 0\n")
+    else:
+        sb_push(mut(cg.ir), " = icmp ne i64 ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), ", 0\n")
+    return out
+
+
+def _coerce_string_to_view(cg, r) -> int:
+    p = cg_next_reg(mut(cg))
+    n = cg_next_reg(mut(cg))
+    v0 = cg_next_reg(mut(cg))
+    v1 = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), n)
+    sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 1\n  ")
+    cg_push_reg(mut(cg), v0)
+    sb_push(mut(cg.ir), " = insertvalue %View undef, ptr ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), v1)
+    sb_push(mut(cg.ir), " = insertvalue %View ")
+    cg_push_reg(mut(cg), v0)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), n)
+    sb_push(mut(cg.ir), ", 1\n")
+    return v1
+
+
+def _coerce_bool_to_num(cg, r, to_ty) -> int:
+    z = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), z)
+    sb_push(mut(cg.ir), " = zext i1 ")
+    cg_push_reg(mut(cg), r)
+    if to_ty == TY_I32:
+        sb_push(mut(cg.ir), " to i32\n")
+        return z
+    if to_ty == TY_U8:
+        sb_push(mut(cg.ir), " to i8\n")
+        return z
+    sb_push(mut(cg.ir), " to i64\n")
+    if to_ty == TY_F64:
+        return cg_coerce(cg=mut(cg), r=z, from_ty=TY_I64, to_ty=TY_F64)
+    return z
+
+
+def cg_coerce(cg, r, from_ty, to_ty) -> int:
+    if from_ty == to_ty or to_ty == 0 or from_ty == 0:
+        return r
+    if from_ty == TY_STRING and to_ty == TY_STR:
+        return _coerce_string_to_view(mut(cg), r)
+    if to_ty == TY_BOOL:
+        return _coerce_to_bool(mut(cg), r, from_ty)
+    if from_ty == TY_BOOL:
+        return _coerce_bool_to_num(mut(cg), r, to_ty)
+    if is_int_ty(from_ty) and is_int_ty(to_ty):
+        return _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
+    if is_int_ty(from_ty) and to_ty == TY_F64:
+        i64_r = r if from_ty == TY_I64 else _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=TY_I64)
+        out = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), out)
+        sb_push(mut(cg.ir), " = sitofp i64 ")
+        cg_push_reg(mut(cg), i64_r)
+        sb_push(mut(cg.ir), " to double\n")
+        return out
+    if from_ty == TY_F64 and is_int_ty(to_ty):
+        out = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), out)
+        sb_push(mut(cg.ir), " = fptosi double ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " to i64\n")
+        return out if to_ty == TY_I64 else _coerce_int_width(cg=mut(cg), r=out, from_ty=TY_I64, to_ty=to_ty)
+    return r
+
+
+def cg_str_ptr_len(cg, r, ty, out_p_box, out_n_box) -> void:
+    """Extract (ptr, i64) regs from a TY_STR (%View) or TY_STRING (%Vec) SSA value."""
+    p = cg_next_reg(mut(cg))
+    n = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), p)
+    if ty == TY_STRING:
+        sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    else:
+        sb_push(mut(cg.ir), " = extractvalue %View ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), n)
+    if ty == TY_STRING:
+        sb_push(mut(cg.ir), " = extractvalue %Vec ")
+    else:
+        sb_push(mut(cg.ir), " = extractvalue %View ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), ", 1\n")
+    out_p_box[0] = p
+    out_n_box[0] = n
+
+
+def _push_hex_escape(buf, b) -> void:
+    hex_chars = "0123456789ABCDEF"
+    sb_push(mut(buf), "\\")
+    sb_push_byte(mut(buf), hex_chars[(b >> 4) & 15])
+    sb_push_byte(mut(buf), hex_chars[b & 15])
+
+
+def _decode_escape_byte(c) -> int:
+    if c == 110:
+        return 10
+    if c == 116:
+        return 9
+    if c == 114:
+        return 13
+    if c == 48:
+        return 0
+    return c
+
+
+def cg_intern_str_lit(cg, raw_text) -> int:
+    """Unescape Pa string body, intern into cg.globals as @.sN, return id (sets cg.str_count)."""
+    sid = cg.str_count
+    cg.str_count = sid + 1
+    raw_bytes = [0] * 0
+    n = len(raw_text)
+    i = 0
+    while i < n:
+        c = int(raw_text[i])
+        if c == 92 and i + 1 < n:
+            raw_bytes.append(_decode_escape_byte(int(raw_text[i + 1])))
+            i = i + 2
+        else:
+            raw_bytes.append(c)
+            i = i + 1
+    blen = len(raw_bytes)
+    sb_push(mut(cg.globals), "@.s")
+    sb_push_int(mut(cg.globals), sid)
+    sb_push(mut(cg.globals), " = private unnamed_addr constant [")
+    sb_push_int(mut(cg.globals), blen + 1)
+    sb_push(mut(cg.globals), " x i8] c\"")
+    for b in raw_bytes:
+        if b < 32 or b >= 127 or b == 34 or b == 92:
+            _push_hex_escape(mut(cg.globals), b)
+        else:
+            sb_push_byte(mut(cg.globals), u8(b))
+    sb_push(mut(cg.globals), "\\00\"\n")
+    return sid
+
+
+def cg_unescaped_len(raw_text) -> int:
+    n = len(raw_text)
+    cnt = 0
+    i = 0
+    while i < n:
+        if int(raw_text[i]) == 92 and i + 1 < n:
+            i = i + 2
+        else:
+            i = i + 1
+        cnt = cnt + 1
+    return cnt
+
+
+def _handle_dtor_name(ty) -> str_view:
+    if ty == TY_JW:
+        return "@pa_jw_free"
+    if ty == TY_SB:
+        return "@pa_sb_free"
+    if ty == TY_MAP_STR_INT or ty == TY_MAP_INT_INT:
+        return "@pa_map_free"
+    if ty == TY_PROC_CMD:
+        return "@pa_proc_cmd_free"
+    return "@pa_proc_res_free"
+
+
+def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
+    """Emit deterministic RAII cleanup for an owned value stored at LLVM ptr `%t<ptr_reg>`."""
+    if is_vec_ty(ty) or ty == TY_STRING:
+        dp_slot = cg_next_reg(mut(cg))
+        dp = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), dp_slot)
+        sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+        cg_push_reg(mut(cg), ptr_reg)
+        sb_push(mut(cg.ir), ", i32 0, i32 0\n  ")
+        cg_push_reg(mut(cg), dp)
+        sb_push(mut(cg.ir), " = load ptr, ptr ")
+        cg_push_reg(mut(cg), dp_slot)
+        sb_push(mut(cg.ir), "\n  call void @free(ptr ")
+        cg_push_reg(mut(cg), dp)
+        sb_push(mut(cg.ir), ")\n")
+        return
+    if is_handle_ty(ty):
+        hp = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), hp)
+        sb_push(mut(cg.ir), " = load ptr, ptr ")
+        cg_push_reg(mut(cg), ptr_reg)
+        sb_push(mut(cg.ir), "\n  call void ")
+        sb_push(mut(cg.ir), _handle_dtor_name(ty))
+        sb_push(mut(cg.ir), "(ptr ")
+        cg_push_reg(mut(cg), hp)
+        sb_push(mut(cg.ir), ")\n")
+        return
+    if is_struct_ty(ty):
+        st_id = ty - TY_STRUCT_BASE
+        if not struct_has_owned(ic, st_id):
+            return
+        sd = ic.structs[st_id]
+        fs = int(sd.field_start)
+        for j in range(int(sd.field_len)):
+            ft = int(ic.fields[fs + j].ty)
+            if is_vec_ty(ft) or ft == TY_STRING or is_handle_ty(ft) or (is_struct_ty(ft) and struct_has_owned(ic, ft - TY_STRUCT_BASE)):
+                fp = cg_next_reg(mut(cg))
+                sb_push(mut(cg.ir), "  ")
+                cg_push_reg(mut(cg), fp)
+                sb_push(mut(cg.ir), " = getelementptr inbounds ")
+                cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
+                sb_push(mut(cg.ir), ", ptr ")
+                cg_push_reg(mut(cg), ptr_reg)
+                sb_push(mut(cg.ir), ", i32 0, i32 ")
+                sb_push_int(mut(cg.ir), j)
+                sb_push(mut(cg.ir), "\n")
+                cg_emit_free_ptr(src=src, ic=ic, cg=mut(cg), ptr_reg=fp, ty=ft)
+
+
+def cg_emit_free_slot(src, ic, cg, si, ty) -> void:
+    """Emit RAII cleanup for local slot `%v<si>` of type `ty`."""
+    if not (is_vec_ty(ty) or ty == TY_STRING or is_handle_ty(ty) or (is_struct_ty(ty) and struct_has_owned(ic, ty - TY_STRUCT_BASE))):
+        return
+    p = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), p)
+    sb_push(mut(cg.ir), " = getelementptr i8, ptr ")
+    cg_push_slot(mut(cg), si)
+    sb_push(mut(cg.ir), ", i64 0\n")
+    cg_emit_free_ptr(src=src, ic=ic, cg=mut(cg), ptr_reg=p, ty=ty)
+
+
+def cg_emit_free_locals(src, ic, cg, skip_slot) -> void:
+    for si in range(cg.cur_param_count, len(cg.var_ty)):
+        if si == skip_slot or int(cg.var_is_ptr_param[si]) != 0:
+            continue
+        cg_emit_free_slot(src=src, ic=ic, cg=mut(cg), si=si, ty=int(cg.var_ty[si]))

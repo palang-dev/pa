@@ -1,0 +1,636 @@
+"""Stage 3 Bootstrap C runtime bindings emitter for libpa.* stdlib modules."""
+
+from libpa.string import sb_push
+from pa_infer import (
+    TY_BOOL,
+    TY_F64,
+    TY_I64,
+    TY_MAP_INT_INT,
+    TY_MAP_STR_INT,
+    TY_STR,
+    TY_U8,
+)
+from pa_ir import cg_coerce, cg_next_reg, cg_push_reg, cg_str_ptr_len
+
+
+def emit_stdlib_decls(out) -> void:
+    sb_push(mut(out), "declare i32 @memcmp(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare ptr @memcpy(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_bytes_rfind(ptr, i64, ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_cli_argc()\n")
+    sb_push(mut(out), "declare void @pa_cli_arg(ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_fs_read_text(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_fs_write_bytes(ptr, i64, ptr, i64)\n")
+    sb_push(mut(out), "declare i32 @pa_fs_exists(ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_io_write_stderr(ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_time_now_ns()\n")
+    sb_push(mut(out), "declare i64 @pa_str_parse_i64(ptr, i64, i64, i64)\n")
+    sb_push(mut(out), "declare ptr @pa_jw_new(i64)\n")
+    sb_push(mut(out), "declare void @pa_jw_free(ptr)\n")
+    sb_push(mut(out), "declare void @pa_jw_begin_obj(ptr)\n")
+    sb_push(mut(out), "declare void @pa_jw_end_obj(ptr)\n")
+    sb_push(mut(out), "declare void @pa_jw_begin_arr(ptr)\n")
+    sb_push(mut(out), "declare void @pa_jw_end_arr(ptr)\n")
+    sb_push(mut(out), "declare void @pa_jw_key(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_jw_str(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_jw_i64(ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_jw_f64(ptr, double)\n")
+    sb_push(mut(out), "declare void @pa_jw_bool(ptr, i32)\n")
+    sb_push(mut(out), "declare void @pa_jw_view(ptr, ptr)\n")
+    sb_push(mut(out), "declare ptr @pa_sb_new(i64)\n")
+    sb_push(mut(out), "declare void @pa_sb_free(ptr)\n")
+    sb_push(mut(out), "declare void @pa_sb_push(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_sb_push_byte(ptr, i8)\n")
+    sb_push(mut(out), "declare void @pa_sb_push_i64(ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_sb_view(ptr, ptr)\n")
+    sb_push(mut(out), "declare void @pa_sb_to_str(ptr, ptr)\n")
+    sb_push(mut(out), "declare ptr @pa_map_new_str_i64()\n")
+    sb_push(mut(out), "declare ptr @pa_map_new_i64_i64()\n")
+    sb_push(mut(out), "declare void @pa_map_free(ptr)\n")
+    sb_push(mut(out), "declare void @pa_map_clear(ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_map_len(ptr)\n")
+    sb_push(mut(out), "declare void @pa_map_set_str_i64(ptr, ptr, i64, i64)\n")
+    sb_push(mut(out), "declare void @pa_map_set_i64_i64(ptr, i64, i64)\n")
+    sb_push(mut(out), "declare i32 @pa_map_has_str(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare i32 @pa_map_has_i64(ptr, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_map_get_str_i64_or(ptr, ptr, i64, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_map_get_i64_i64_or(ptr, i64, i64)\n")
+    sb_push(mut(out), "declare i64 @pa_map_get_str_i64_checked(ptr, ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_map_get_i64_i64_checked(ptr, i64, i64, ptr)\n")
+    sb_push(mut(out), "declare ptr @pa_proc_cmd_new(ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_proc_cmd_arg(ptr, ptr, i64)\n")
+    sb_push(mut(out), "declare void @pa_proc_cmd_free(ptr)\n")
+    sb_push(mut(out), "declare ptr @pa_proc_run(ptr)\n")
+    sb_push(mut(out), "declare void @pa_proc_res_free(ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_proc_ok(ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_proc_exit_code(ptr)\n")
+    sb_push(mut(out), "declare i64 @pa_proc_timed_out(ptr)\n")
+    sb_push(mut(out), "declare void @pa_proc_stdout(ptr, ptr)\n")
+    sb_push(mut(out), "declare void @pa_proc_stderr(ptr, ptr)\n")
+    sb_push(mut(out), "declare void @pa_proc_error(ptr, ptr)\n")
+    sb_push(mut(out), "declare void @pa_proc_which(ptr, ptr, i64)\n\n")
+    # Built-in string equality helper (zero runtime dependency)
+    sb_push(mut(out), "define internal i1 @pa_str_eq(ptr %p1, i64 %n1, ptr %p2, i64 %n2) {\n")
+    sb_push(mut(out), "entry:\n  %eq_n = icmp eq i64 %n1, %n2\n  br i1 %eq_n, label %chk, label %ret_f\n")
+    sb_push(mut(out), "chk:\n  %is0 = icmp eq i64 %n1, 0\n  br i1 %is0, label %ret_t, label %cmp\n")
+    sb_push(mut(out), "cmp:\n  %mc = call i32 @memcmp(ptr %p1, ptr %p2, i64 %n1)\n  %ok = icmp eq i32 %mc, 0\n  ret i1 %ok\n")
+    sb_push(mut(out), "ret_t:\n  ret i1 1\nret_f:\n  ret i1 0\n}\n\n")
+    sb_push(mut(out), "define internal void @pa_str_concat(ptr %out, ptr %p1, i64 %n1, ptr %p2, i64 %n2) {\n")
+    sb_push(mut(out), "entry:\n  %tot = add i64 %n1, %n2\n  %tot1 = add i64 %tot, 1\n")
+    sb_push(mut(out), "  %buf = call ptr @pa_alloc_checked(i64 %tot1, i64 1, i64 0, ptr @.s0)\n")
+    sb_push(mut(out), "  %h1 = icmp sgt i64 %n1, 0\n  br i1 %h1, label %cp1, label %chk2\n")
+    sb_push(mut(out), "cp1:\n  call ptr @memcpy(ptr %buf, ptr %p1, i64 %n1)\n  br label %chk2\n")
+    sb_push(mut(out), "chk2:\n  %h2 = icmp sgt i64 %n2, 0\n  br i1 %h2, label %cp2, label %done\n")
+    sb_push(mut(out), "cp2:\n  %d2 = getelementptr inbounds i8, ptr %buf, i64 %n1\n")
+    sb_push(mut(out), "  call ptr @memcpy(ptr %d2, ptr %p2, i64 %n2)\n  br label %done\n")
+    sb_push(mut(out), "done:\n  %ep = getelementptr inbounds i8, ptr %buf, i64 %tot\n  store i8 0, ptr %ep\n")
+    sb_push(mut(out), "  %f0 = getelementptr inbounds %Vec, ptr %out, i32 0, i32 0\n  store ptr %buf, ptr %f0\n")
+    sb_push(mut(out), "  %f1 = getelementptr inbounds %Vec, ptr %out, i32 0, i32 1\n  store i64 %tot, ptr %f1\n")
+    sb_push(mut(out), "  %f2 = getelementptr inbounds %Vec, ptr %out, i32 0, i32 2\n  store i64 %tot, ptr %f2\n")
+    sb_push(mut(out), "  ret void\n}\n\n")
+
+
+def _emit_out_view_1(cg, cfn, arg_r, arg_llvm_ty) -> int:
+    slot = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), " = alloca %View\n  call void @")
+    sb_push(mut(cg.ir), cfn)
+    sb_push(mut(cg.ir), "(ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), ", ")
+    sb_push(mut(cg.ir), arg_llvm_ty)
+    sb_push(mut(cg.ir), " ")
+    cg_push_reg(mut(cg), arg_r)
+    sb_push(mut(cg.ir), ")\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = load %View, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    return res
+
+
+def _emit_out_str_from_view(cg, cfn, v_r, v_ty) -> int:
+    pb = [0]
+    nb = [0]
+    cg_str_ptr_len(cg=mut(cg), r=v_r, ty=v_ty, out_p_box=mut(pb), out_n_box=mut(nb))
+    slot = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), " = alloca %Vec\n  call void @")
+    sb_push(mut(cg.ir), cfn)
+    sb_push(mut(cg.ir), "(ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), pb[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), nb[0])
+    sb_push(mut(cg.ir), ")\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = load %Vec, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    return res
+
+
+def _emit_jw_key_val(cg, h_r, k_r, k_ty, val_kind, v_r, v_ty) -> int:
+    kp = [0]
+    kn = [0]
+    cg_str_ptr_len(cg=mut(cg), r=k_r, ty=k_ty, out_p_box=mut(kp), out_n_box=mut(kn))
+    sb_push(mut(cg.ir), "  call void @pa_jw_key(ptr ")
+    cg_push_reg(mut(cg), h_r)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), kp[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), kn[0])
+    sb_push(mut(cg.ir), ")\n")
+    if val_kind == 0:
+        vp = [0]
+        vn = [0]
+        cg_str_ptr_len(cg=mut(cg), r=v_r, ty=v_ty, out_p_box=mut(vp), out_n_box=mut(vn))
+        sb_push(mut(cg.ir), "  call void @pa_jw_str(ptr ")
+        cg_push_reg(mut(cg), h_r)
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), vp[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), vn[0])
+        sb_push(mut(cg.ir), ")\n")
+    elif val_kind == 1:
+        vr = cg_coerce(cg=mut(cg), r=v_r, from_ty=v_ty, to_ty=TY_I64)
+        sb_push(mut(cg.ir), "  call void @pa_jw_i64(ptr ")
+        cg_push_reg(mut(cg), h_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), vr)
+        sb_push(mut(cg.ir), ")\n")
+    elif val_kind == 2:
+        vr = cg_coerce(cg=mut(cg), r=v_r, from_ty=v_ty, to_ty=TY_F64)
+        sb_push(mut(cg.ir), "  call void @pa_jw_f64(ptr ")
+        cg_push_reg(mut(cg), h_r)
+        sb_push(mut(cg.ir), ", double ")
+        cg_push_reg(mut(cg), vr)
+        sb_push(mut(cg.ir), ")\n")
+    else:
+        br = cg_coerce(cg=mut(cg), r=v_r, from_ty=v_ty, to_ty=TY_BOOL)
+        z = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), z)
+        sb_push(mut(cg.ir), " = zext i1 ")
+        cg_push_reg(mut(cg), br)
+        sb_push(mut(cg.ir), " to i32\n  call void @pa_jw_bool(ptr ")
+        cg_push_reg(mut(cg), h_r)
+        sb_push(mut(cg.ir), ", i32 ")
+        cg_push_reg(mut(cg), z)
+        sb_push(mut(cg.ir), ")\n")
+    return 0
+
+
+def _emit_stdlib_cli_io_time(cg, cname, regs, tys) -> int:
+    if cname == "cli_argc":
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_cli_argc()\n")
+        return r
+    if cname == "cli_arg":
+        i64_r = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+        return _emit_out_view_1(cg=mut(cg), cfn="pa_cli_arg", arg_r=i64_r, arg_llvm_ty="i64")
+    if cname == "now_ns":
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_time_now_ns()\n")
+        return r
+    if cname == "fs_read_text":
+        return _emit_out_str_from_view(cg=mut(cg), cfn="pa_fs_read_text", v_r=regs[0], v_ty=tys[0])
+    if cname == "fs_write_text":
+        p0 = [0]
+        n0 = [0]
+        p1 = [0]
+        n1 = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(p0), out_n_box=mut(n0))
+        cg_str_ptr_len(cg=mut(cg), r=regs[1], ty=tys[1], out_p_box=mut(p1), out_n_box=mut(n1))
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_fs_write_bytes(ptr ")
+        cg_push_reg(mut(cg), p0[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), n0[0])
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), p1[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), n1[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "fs_exists":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        r32 = cg_next_reg(mut(cg))
+        b = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r32)
+        sb_push(mut(cg.ir), " = call i32 @pa_fs_exists(ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n  ")
+        cg_push_reg(mut(cg), b)
+        sb_push(mut(cg.ir), " = icmp ne i32 ")
+        cg_push_reg(mut(cg), r32)
+        sb_push(mut(cg.ir), ", 0\n")
+        return b
+    if cname == "write_stderr":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_io_write_stderr(ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "str_parse_i64":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_str_parse_i64(ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ", i64 0, i64 0)\n")
+        return r
+    return -1
+
+
+def _emit_stdlib_jw(cg, cname, regs, tys) -> int:
+    if cname == "jw_new":
+        cap = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call ptr @pa_jw_new(i64 ")
+        cg_push_reg(mut(cg), cap)
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "jw_begin_obj" or cname == "jw_end_obj" or cname == "jw_begin_arr" or cname == "jw_end_arr":
+        sb_push(mut(cg.ir), "  call void @pa_")
+        sb_push(mut(cg.ir), cname)
+        sb_push(mut(cg.ir), "(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "jw_key":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[1], ty=tys[1], out_p_box=mut(pb), out_n_box=mut(nb))
+        sb_push(mut(cg.ir), "  call void @pa_jw_key(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "jw_str_field":
+        return _emit_jw_key_val(cg=mut(cg), h_r=regs[0], k_r=regs[1], k_ty=tys[1], val_kind=0, v_r=regs[2], v_ty=tys[2])
+    if cname == "jw_int_field":
+        return _emit_jw_key_val(cg=mut(cg), h_r=regs[0], k_r=regs[1], k_ty=tys[1], val_kind=1, v_r=regs[2], v_ty=tys[2])
+    if cname == "jw_float_field":
+        return _emit_jw_key_val(cg=mut(cg), h_r=regs[0], k_r=regs[1], k_ty=tys[1], val_kind=2, v_r=regs[2], v_ty=tys[2])
+    if cname == "jw_bool_field":
+        return _emit_jw_key_val(cg=mut(cg), h_r=regs[0], k_r=regs[1], k_ty=tys[1], val_kind=3, v_r=regs[2], v_ty=tys[2])
+    if cname == "jw_view":
+        return _emit_out_view_1(cg=mut(cg), cfn="pa_jw_view", arg_r=regs[0], arg_llvm_ty="ptr")
+    return -1
+
+
+def _emit_stdlib_bytes_span(cg, cname, regs, tys) -> int:
+    if cname == "__pa_bytes_rfind":
+        p0 = [0]
+        n0 = [0]
+        p1 = [0]
+        n1 = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(p0), out_n_box=mut(n0))
+        cg_str_ptr_len(cg=mut(cg), r=regs[1], ty=tys[1], out_p_box=mut(p1), out_n_box=mut(n1))
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_bytes_rfind(ptr ")
+        cg_push_reg(mut(cg), p0[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), n0[0])
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), p1[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), n1[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "span":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        st_r = cg_coerce(cg=mut(cg), r=regs[1], from_ty=tys[1], to_ty=TY_I64)
+        ln_r = cg_coerce(cg=mut(cg), r=regs[2], from_ty=tys[2], to_ty=TY_I64)
+        sp = cg_next_reg(mut(cg))
+        v0 = cg_next_reg(mut(cg))
+        v1 = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), sp)
+        sb_push(mut(cg.ir), " = getelementptr inbounds i8, ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), st_r)
+        sb_push(mut(cg.ir), "\n  ")
+        cg_push_reg(mut(cg), v0)
+        sb_push(mut(cg.ir), " = insertvalue %View undef, ptr ")
+        cg_push_reg(mut(cg), sp)
+        sb_push(mut(cg.ir), ", 0\n  ")
+        cg_push_reg(mut(cg), v1)
+        sb_push(mut(cg.ir), " = insertvalue %View ")
+        cg_push_reg(mut(cg), v0)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), ln_r)
+        sb_push(mut(cg.ir), ", 1\n")
+        return v1
+    return -1
+
+
+def _emit_stdlib_sb_map(cg, cname, regs, tys) -> int:
+    bs = _emit_stdlib_bytes_span(cg=mut(cg), cname=cname, regs=regs, tys=tys)
+    if bs >= 0:
+        return bs
+    if cname == "sb_new" or cname == "__pa_sb_new":
+        cap = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call ptr @pa_sb_new(i64 ")
+        cg_push_reg(mut(cg), cap)
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "sb_push" or cname == "__pa_sb_push":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[1], ty=tys[1], out_p_box=mut(pb), out_n_box=mut(nb))
+        sb_push(mut(cg.ir), "  call void @pa_sb_push(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "sb_push_byte" or cname == "__pa_sb_push_byte":
+        br = cg_coerce(cg=mut(cg), r=regs[1], from_ty=tys[1], to_ty=TY_U8)
+        sb_push(mut(cg.ir), "  call void @pa_sb_push_byte(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ", i8 ")
+        cg_push_reg(mut(cg), br)
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "sb_push_int":
+        ir = cg_coerce(cg=mut(cg), r=regs[1], from_ty=tys[1], to_ty=TY_I64)
+        sb_push(mut(cg.ir), "  call void @pa_sb_push_i64(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), ir)
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "sb_view":
+        return _emit_out_view_1(cg=mut(cg), cfn="pa_sb_view", arg_r=regs[0], arg_llvm_ty="ptr")
+    if cname == "sb_to_str" or cname == "__pa_sb_to_str":
+        slot = cg_next_reg(mut(cg))
+        res = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), " = alloca %Vec\n  call void @pa_sb_to_str(ptr ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ")\n  ")
+        cg_push_reg(mut(cg), res)
+        sb_push(mut(cg.ir), " = load %Vec, ptr ")
+        cg_push_reg(mut(cg), slot)
+        sb_push(mut(cg.ir), "\n")
+        return res
+    if cname == "map_str_int" or cname == "map_int_int":
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        if cname == "map_str_int":
+            sb_push(mut(cg.ir), " = call ptr @pa_map_new_str_i64()\n")
+        else:
+            sb_push(mut(cg.ir), " = call ptr @pa_map_new_i64_i64()\n")
+        return r
+    return -1
+
+
+def _emit_stdlib_proc(cg, cname, regs, tys) -> int:
+    if cname == "proc_cmd":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call ptr @pa_proc_cmd_new(ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "proc_arg":
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[1], ty=tys[1], out_p_box=mut(pb), out_n_box=mut(nb))
+        sb_push(mut(cg.ir), "  call void @pa_proc_cmd_arg(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if cname == "proc_run":
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call ptr @pa_proc_run(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "proc_ok" or cname == "proc_timed_out":
+        r64 = cg_next_reg(mut(cg))
+        b = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r64)
+        sb_push(mut(cg.ir), " = call i64 @pa_")
+        sb_push(mut(cg.ir), cname)
+        sb_push(mut(cg.ir), "(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ")\n  ")
+        cg_push_reg(mut(cg), b)
+        sb_push(mut(cg.ir), " = icmp ne i64 ")
+        cg_push_reg(mut(cg), r64)
+        sb_push(mut(cg.ir), ", 0\n")
+        return b
+    if cname == "proc_exit_code":
+        r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " = call i64 @pa_proc_exit_code(ptr ")
+        cg_push_reg(mut(cg), regs[0])
+        sb_push(mut(cg.ir), ")\n")
+        return r
+    if cname == "proc_stdout" or cname == "proc_stderr" or cname == "proc_error":
+        cfn = "pa_proc_stdout"
+        if cname == "proc_stderr":
+            cfn = "pa_proc_stderr"
+        elif cname == "proc_error":
+            cfn = "pa_proc_error"
+        return _emit_out_view_1(cg=mut(cg), cfn=cfn, arg_r=regs[0], arg_llvm_ty="ptr")
+    if cname == "proc_which":
+        return _emit_out_str_from_view(cg=mut(cg), cfn="pa_proc_which", v_r=regs[0], v_ty=tys[0])
+    return -1
+
+
+def emit_stdlib_call(cg, cname, regs, tys) -> int:
+    r = _emit_stdlib_cli_io_time(cg=mut(cg), cname=cname, regs=regs, tys=tys)
+    if r >= 0:
+        return r
+    r = _emit_stdlib_jw(cg=mut(cg), cname=cname, regs=regs, tys=tys)
+    if r >= 0:
+        return r
+    r = _emit_stdlib_sb_map(cg=mut(cg), cname=cname, regs=regs, tys=tys)
+    if r >= 0:
+        return r
+    return _emit_stdlib_proc(cg=mut(cg), cname=cname, regs=regs, tys=tys)
+
+
+def emit_map_method(cg, recv_ty, m_r, meth, regs, tys) -> int:
+    if meth == "clear":
+        sb_push(mut(cg.ir), "  call void @pa_map_clear(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    if recv_ty == TY_MAP_STR_INT:
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=regs[0], ty=tys[0], out_p_box=mut(pb), out_n_box=mut(nb))
+        if meth == "has":
+            r32 = cg_next_reg(mut(cg))
+            b = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), r32)
+            sb_push(mut(cg.ir), " = call i32 @pa_map_has_str(ptr ")
+            cg_push_reg(mut(cg), m_r)
+            sb_push(mut(cg.ir), ", ptr ")
+            cg_push_reg(mut(cg), pb[0])
+            sb_push(mut(cg.ir), ", i64 ")
+            cg_push_reg(mut(cg), nb[0])
+            sb_push(mut(cg.ir), ")\n  ")
+            cg_push_reg(mut(cg), b)
+            sb_push(mut(cg.ir), " = icmp ne i32 ")
+            cg_push_reg(mut(cg), r32)
+            sb_push(mut(cg.ir), ", 0\n")
+            return b
+        vr = cg_coerce(cg=mut(cg), r=regs[1], from_ty=tys[1], to_ty=TY_I64)
+        if meth == "set":
+            sb_push(mut(cg.ir), "  call void @pa_map_set_str_i64(ptr ")
+            cg_push_reg(mut(cg), m_r)
+            sb_push(mut(cg.ir), ", ptr ")
+            cg_push_reg(mut(cg), pb[0])
+            sb_push(mut(cg.ir), ", i64 ")
+            cg_push_reg(mut(cg), nb[0])
+            sb_push(mut(cg.ir), ", i64 ")
+            cg_push_reg(mut(cg), vr)
+            sb_push(mut(cg.ir), ")\n")
+            return 0
+        res = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), res)
+        sb_push(mut(cg.ir), " = call i64 @pa_map_get_str_i64_or(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), vr)
+        sb_push(mut(cg.ir), ")\n")
+        return res
+
+    # TY_MAP_INT_INT
+    kr = cg_coerce(cg=mut(cg), r=regs[0], from_ty=tys[0], to_ty=TY_I64)
+    if meth == "has":
+        r32 = cg_next_reg(mut(cg))
+        b = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), r32)
+        sb_push(mut(cg.ir), " = call i32 @pa_map_has_i64(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), kr)
+        sb_push(mut(cg.ir), ")\n  ")
+        cg_push_reg(mut(cg), b)
+        sb_push(mut(cg.ir), " = icmp ne i32 ")
+        cg_push_reg(mut(cg), r32)
+        sb_push(mut(cg.ir), ", 0\n")
+        return b
+    vr = cg_coerce(cg=mut(cg), r=regs[1], from_ty=tys[1], to_ty=TY_I64)
+    if meth == "set":
+        sb_push(mut(cg.ir), "  call void @pa_map_set_i64_i64(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), kr)
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), vr)
+        sb_push(mut(cg.ir), ")\n")
+        return 0
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = call i64 @pa_map_get_i64_i64_or(ptr ")
+    cg_push_reg(mut(cg), m_r)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), kr)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), vr)
+    sb_push(mut(cg.ir), ")\n")
+    return res
+
+
+def emit_map_index_get(cg, recv_ty, m_r, k_r, k_ty) -> int:
+    res = cg_next_reg(mut(cg))
+    if recv_ty == TY_MAP_STR_INT:
+        pb = [0]
+        nb = [0]
+        cg_str_ptr_len(cg=mut(cg), r=k_r, ty=k_ty, out_p_box=mut(pb), out_n_box=mut(nb))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), res)
+        sb_push(mut(cg.ir), " = call i64 @pa_map_get_str_i64_checked(ptr ")
+        cg_push_reg(mut(cg), m_r)
+        sb_push(mut(cg.ir), ", ptr ")
+        cg_push_reg(mut(cg), pb[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), nb[0])
+        sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n")
+        return res
+    kr = cg_coerce(cg=mut(cg), r=k_r, from_ty=k_ty, to_ty=TY_I64)
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = call i64 @pa_map_get_i64_i64_checked(ptr ")
+    cg_push_reg(mut(cg), m_r)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), kr)
+    sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n")
+    return res

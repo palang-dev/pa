@@ -1,0 +1,122 @@
+"""Stage 3 Bootstrap pure-Pa multi-module loader (DFS topological source merge)."""
+
+from libpa.io import fs_exists, fs_read_text
+from libpa.map import map_str_int
+from libpa.path import path_dirname, path_join
+from libpa.string import sb_new, sb_push, sb_to_str
+from pa_ast import ND_IMPORT_FROM, TK_DOT, TK_IDENT
+from pa_parse import parse_source
+
+
+@struct
+class LoadedProgram:
+    merged_src: String
+    uses_stdlib: int
+    mod_count: int
+
+
+@struct
+class LoadState:
+    merged: StrBuf
+    visited: Map[str_view, int]
+    uses_stdlib: int
+    mod_count: int
+
+
+def _tok_text(src, ctx, ti) -> str_view:
+    t = ctx.toks[ti]
+    s = int(t.start)
+    return src[s:s + int(t.length)]
+
+
+def _join_pa_path(dir_path, mod_name) -> String:
+    sb = sb_new(len(dir_path) + len(mod_name) + 8)
+    if len(dir_path) > 0:
+        sb_push(mut(sb), dir_path)
+        sb_push(mut(sb), "/")
+    sb_push(mut(sb), mod_name)
+    sb_push(mut(sb), ".pa")
+    return sb_to_str(sb)
+
+
+def _resolve_local_mod(cur_dir, inc_dir, mod_name) -> String:
+    cand1 = _join_pa_path(cur_dir, mod_name)
+    if fs_exists(cand1):
+        return cand1
+    if len(inc_dir) > 0:
+        cand2 = _join_pa_path(inc_dir, mod_name)
+        if fs_exists(cand2):
+            return cand2
+    empty = sb_new(0)
+    return sb_to_str(empty)
+
+
+def _handle_libpa_import(src, pctx, mod_ti, inc_dir, stdlib_dir, st) -> void:
+    st.uses_stdlib = 1
+    if mod_ti + 2 >= len(pctx.toks) or len(stdlib_dir) == 0:
+        return
+    if int(pctx.toks[mod_ti + 1].kind) != TK_DOT or int(pctx.toks[mod_ti + 2].kind) != TK_IDENT:
+        return
+    if _tok_text(src, pctx, mod_ti + 2) == "path":
+        pp = path_join(stdlib_dir, "libpa/path.pa")
+        if fs_exists(pp):
+            _load_mod_dfs(file_path=pp, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+
+
+def _handle_import_node(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, st) -> void:
+    mod_ti = int(nd.a)
+    if mod_ti < 0:
+        return
+    mname = _tok_text(src, pctx, mod_ti)
+    if mname == "libpa":
+        _handle_libpa_import(src=src, pctx=pctx, mod_ti=mod_ti, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+        return
+    dep_path = _resolve_local_mod(cur_dir=cur_dir, inc_dir=inc_dir, mod_name=mname)
+    if len(dep_path) > 0:
+        _load_mod_dfs(file_path=dep_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+
+
+def _load_mod_dfs(file_path, inc_dir, stdlib_dir, st) -> void:
+    if st.visited.has(file_path):
+        return
+    st.visited.set(file_path, 1)
+    src = fs_read_text(file_path)
+    pctx = parse_source(src)
+    cur_dir = path_dirname(file_path)
+
+    if len(pctx.nodes) > 0:
+        mnd = pctx.nodes[len(pctx.nodes) - 1]
+        ex = int(mnd.extra_start)
+        for i in range(int(mnd.extra_len)):
+            sid = int(pctx.extra[ex + i])
+            nd = pctx.nodes[sid]
+            if int(nd.tag) == ND_IMPORT_FROM:
+                _handle_import_node(
+                    src=src,
+                    pctx=pctx,
+                    nd=nd,
+                    cur_dir=cur_dir,
+                    inc_dir=inc_dir,
+                    stdlib_dir=stdlib_dir,
+                    st=mut(st),
+                )
+
+    sb_push(mut(st.merged), src)
+    sb_push(mut(st.merged), "\n")
+    st.mod_count = st.mod_count + 1
+
+
+def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
+    """Recursively load entry_path and all local .pa dependencies in topological order."""
+    st = LoadState(
+        merged=sb_new(8192),
+        visited=map_str_int(),
+        uses_stdlib=0,
+        mod_count=0,
+    )
+    _load_mod_dfs(file_path=entry_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+    return LoadedProgram(
+        merged_src=sb_to_str(st.merged),
+        uses_stdlib=st.uses_stdlib,
+        mod_count=st.mod_count,
+    )
