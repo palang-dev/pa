@@ -245,3 +245,73 @@ def test_tinyc99_mini_clang_zero_toolchain(pac_mini_bin: Path, tmp_path: Path):
 
     r = subprocess.run([str(c_bin)], capture_output=True, text=True, check=True)
     assert r.stdout == "hello from tiny-c99!\n142\n105\n720\n"
+
+
+def test_pa_tables_luts_and_arena_symtab(pac_mini_bin: Path, tmp_path: Path):
+    """Verify static .rodata LUTs and O(1) generation-stamped Arena SymTab."""
+    src = textwrap.dedent(
+        """\
+        from pa_tables import (
+            lut_c_punct,
+            lut_hex_val,
+            lut_is_aug_op,
+            lut_is_ident_start,
+            lut_pa_punct,
+            lut_x64_arg_reg,
+            lut_x64_f64_cc,
+            lut_x64_int_cc,
+            sym_clear,
+            sym_get,
+            sym_get_or,
+            sym_has,
+            sym_new,
+            sym_set,
+        )
+        from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
+
+        def main() -> int:
+            # Verify static LUTs
+            print(lut_hex_val(48), lut_hex_val(65), lut_hex_val(102))
+            print(lut_pa_punct(40), lut_pa_punct(43), lut_c_punct(33), lut_c_punct(123))
+            print(lut_x64_arg_reg(0), lut_x64_arg_reg(4), lut_x64_int_cc(45), lut_x64_f64_cc(45))
+            print(lut_is_ident_start(95), lut_is_aug_op(43), lut_is_aug_op(65))
+
+            # Verify SymTab insert, overwrite, grow (16 -> 256+), O(1) generation clear
+            st = sym_new(16)
+            for i in range(120):
+                sb = sb_new(16)
+                sb_push(mut(sb), "sym_")
+                sb_push_int(mut(sb), i)
+                k = sb_to_str(sb)
+                sym_set(mut(st), k, i * 3 + 1)
+            sym_set(mut(st), "sym_42", 9999)
+            print(st.count, sym_has(st, "sym_0"), sym_get(st, "sym_42"), sym_get(st, "sym_119"), sym_get_or(st, "nope", -7))
+
+            # O(1) generation-stamped clear + reuse
+            sym_clear(mut(st))
+            print(st.count, sym_has(st, "sym_42"), st.gen)
+            sym_set(mut(st), "sym_42", 77)
+            print(st.count, sym_get(st, "sym_42"))
+            return 0
+        """
+    )
+    pa_file = tmp_path / "tables_test.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "run", "-I", str(ROOT / "bootstrap"), str(pa_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"tables test failed:\n{res.stderr}"
+    lines = res.stdout.strip().splitlines()
+    assert lines == [
+        "0 10 15",
+        "10 30 28 12",
+        "7 8 12 2",
+        "True True False",
+        "120 True 9999 358 -7",
+        "0 False 2",
+        "1 77",
+    ]
+

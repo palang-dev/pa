@@ -68,6 +68,14 @@ from pa_ast import (
     TK_TILDE,
     Token,
 )
+from pa_tables import (
+    lut_is_aug_op,
+    lut_is_digit,
+    lut_is_ident_cont,
+    lut_is_ident_start,
+    lut_is_str_pfx,
+    lut_pa_punct,
+)
 
 
 @struct
@@ -93,23 +101,19 @@ class LexCtx:
 
 
 def is_ident_start(c) -> bool:
-    if c >= 97 and c <= 122:
-        return True
-    if c >= 65 and c <= 90:
-        return True
-    return c == 95 or c >= 128
+    return lut_is_ident_start(c)
 
 
 def is_ident_cont(c) -> bool:
-    return is_ident_start(c) or (c >= 48 and c <= 57)
+    return lut_is_ident_cont(c)
 
 
 def is_digit(c) -> bool:
-    return c >= 48 and c <= 57
+    return lut_is_digit(c)
 
 
 def is_str_pfx(c) -> bool:
-    return c == 114 or c == 82 or c == 98 or c == 66 or c == 117 or c == 85 or c == 102 or c == 70
+    return lut_is_str_pfx(c)
 
 
 def is_b_pfx(c) -> bool:
@@ -244,62 +248,6 @@ def scan_number(src, pos, toks, line, col) -> int:
     return cur
 
 
-def punct_kind_a(c) -> int:
-    if c == 40:
-        return TK_LPAREN
-    if c == 41:
-        return TK_RPAREN
-    if c == 91:
-        return TK_LBRACK
-    if c == 93:
-        return TK_RBRACK
-    if c == 123:
-        return TK_LBRACE
-    if c == 125:
-        return TK_RBRACE
-    if c == 58:
-        return TK_COLON
-    if c == 44:
-        return TK_COMMA
-    if c == 46:
-        return TK_DOT
-    return TK_SEMI
-
-
-def punct_kind_b(c) -> int:
-    if c == 64:
-        return TK_AT
-    if c == 61:
-        return TK_EQ
-    if c == 43:
-        return TK_PLUS
-    if c == 45:
-        return TK_MINUS
-    if c == 42:
-        return TK_STAR
-    if c == 47:
-        return TK_SLASH
-    if c == 37:
-        return TK_PERCENT
-    if c == 38:
-        return TK_AMP
-    if c == 124:
-        return TK_PIPE
-    return punct_kind_c(c)
-
-
-def punct_kind_c(c) -> int:
-    if c == 94:
-        return TK_CARET
-    if c == 126:
-        return TK_TILDE
-    if c == 60:
-        return TK_LT
-    if c == 62:
-        return TK_GT
-    return punct_kind_a(c)
-
-
 def scan_double_op(c, nxt, nxt2) -> OpTok:
     if c == 42 and nxt == 42:
         return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_DSTAR, adv=3 if nxt2 == 61 else 2)
@@ -325,7 +273,7 @@ def scan_eq_op(c, nxt) -> OpTok:
         return OpTok(kind=TK_LE, adv=2)
     if c == 62:
         return OpTok(kind=TK_GE, adv=2)
-    if c == 43 or c == 45 or c == 42 or c == 47 or c == 37 or c == 38 or c == 124 or c == 94:
+    if lut_is_aug_op(c):
         return OpTok(kind=TK_AUG_EQ, adv=2)
     return OpTok(kind=0, adv=0)
 
@@ -341,7 +289,7 @@ def scan_op(src, pos) -> OpTok:
     eq = scan_eq_op(c, nxt)
     if eq.adv > 0:
         return eq
-    return OpTok(kind=punct_kind_b(c), adv=1)
+    return OpTok(kind=lut_pa_punct(c), adv=1)
 
 
 def check_str_pfx(src, pos) -> int:

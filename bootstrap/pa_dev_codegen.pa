@@ -5,8 +5,17 @@ Directly lowers `pa_infer.pa`'s typed Flat AST into x86-64 machine code via
 Zero external toolchain (`clang`, `gcc`, `lld`, `llvmlite`, or `libc`) required.
 """
 
-from libpa.map import map_str_int
 from libpa.string import str_parse_f64
+from pa_tables import (
+    SymTab,
+    lut_x64_f64_cc,
+    lut_x64_int_cc,
+    sym_clear,
+    sym_get,
+    sym_has,
+    sym_new,
+    sym_set,
+)
 from pa_ast import (
     KW_AND,
     KW_NOT,
@@ -135,8 +144,8 @@ from pa_x64_asm import (
 @struct
 class DevCg:
     buf: X64Buf
-    var_off: Map[str_view, int]
-    var_ty: Map[str_view, int]
+    var_off: SymTab
+    var_ty: SymTab
     next_off: int
     loop_cont: Vec[int]
     loop_end: Vec[int]
@@ -188,7 +197,7 @@ def _is_fast_call(src, ctx, ic, nd) -> bool:
         cnm = _ts(src, ctx, int(cal.tok_idx))
         if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut":
             return True
-        return ic.fn_map.has(cnm) and int(nd.extra_len) <= 6
+        return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 6
     if int(cal.tag) == ND_ATTR:
         meth = _ts(src, ctx, int(cal.tok_idx))
         return meth == "append" or meth == "pop"
@@ -197,7 +206,7 @@ def _is_fast_call(src, ctx, ic, nd) -> bool:
 
 def can_dev_fast_compile(src, ctx, ic, uses_stdlib) -> int:
     """Return 1 if the program is supported by the zero-toolchain x86-64 fast dev backend."""
-    if uses_stdlib != 0 or len(ic.structs) > 0 or not ic.fn_map.has("main"):
+    if uses_stdlib != 0 or len(ic.structs) > 0 or not sym_has(ic.fn_map, "main"):
         return 0
     for fi in range(len(ic.funcs)):
         sig = ic.funcs[fi]
@@ -223,13 +232,13 @@ def can_dev_fast_compile(src, ctx, ic, uses_stdlib) -> int:
 
 
 def _alloc_slot(dcg, name, ty) -> int:
-    if dcg.var_off.has(name):
-        return dcg.var_off[name]
+    if sym_has(dcg.var_off, name):
+        return sym_get(dcg.var_off, name)
     sz = 16 if ty == TY_STR else 8
     dcg.next_off = dcg.next_off + sz
     off = 0 - dcg.next_off
-    dcg.var_off.set(name, off)
-    dcg.var_ty.set(name, ty)
+    sym_set(mut(dcg.var_off), name, off)
+    sym_set(mut(dcg.var_ty), name, ty)
     return off
 
 
@@ -272,33 +281,11 @@ def _coerce_rax(b, from_ty, to_ty) -> void:
 
 def _emit_int_cmp(b, opk) -> void:
     x64_cmp_rr(mut(b), RAX, RCX)
-    cc = CC_E
-    if opk == TK_NEQ:
-        cc = CC_NE
-    elif opk == TK_LT:
-        cc = CC_L
-    elif opk == TK_LE:
-        cc = CC_LE
-    elif opk == TK_GT:
-        cc = CC_G
-    elif opk == TK_GE:
-        cc = CC_GE
-    x64_setcc_rax(mut(b), cc)
+    x64_setcc_rax(mut(b), lut_x64_int_cc(opk))
 
 
 def _emit_f64_cmp(b, opk) -> void:
-    cc = CC_E
-    if opk == TK_NEQ:
-        cc = CC_NE
-    elif opk == TK_LT:
-        cc = CC_B
-    elif opk == TK_LE:
-        cc = CC_BE
-    elif opk == TK_GT:
-        cc = CC_A
-    elif opk == TK_GE:
-        cc = CC_AE
-    x64_sse_cmp(mut(b), cc)
+    x64_sse_cmp(mut(b), lut_x64_f64_cc(opk))
 
 
 def _emit_int_binop(b, opk) -> void:
@@ -639,12 +626,12 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
         return
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
-        if not dcg.var_off.has(nm) and ic.const_map.has(nm):
-            x64_mov_ri(mut(dcg.buf), RAX, ic.const_map[nm])
+        if not sym_has(dcg.var_off, nm) and sym_has(ic.const_map, nm):
+            x64_mov_ri(mut(dcg.buf), RAX, sym_get(ic.const_map, nm))
             return
-        off = dcg.var_off[nm]
+        off = sym_get(dcg.var_off, nm)
         x64_load_mem64(mut(dcg.buf), RAX, RBP, off)
-        if dcg.var_ty[nm] == TY_STR:
+        if sym_get(dcg.var_ty, nm) == TY_STR:
             x64_load_mem64(mut(dcg.buf), RDX, RBP, off + 8)
         return
     if tg == ND_LIST:
@@ -664,14 +651,14 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
     tnd = ctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
         nm = _ts(src, ctx, int(tnd.tok_idx))
-        vt = dcg.var_ty[nm]
+        vt = sym_get(dcg.var_ty, nm)
         if vt == TY_STR:
-            off = dcg.var_off[nm]
+            off = sym_get(dcg.var_off, nm)
             x64_store_mem64(mut(dcg.buf), RBP, off, RAX)
             x64_store_mem64(mut(dcg.buf), RBP, off + 8, RDX)
             return
         _coerce_rax(mut(dcg.buf), rty, vt)
-        x64_store_mem64(mut(dcg.buf), RBP, dcg.var_off[nm], RAX)
+        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, nm), RAX)
         return
     if int(tnd.tag) == ND_SUBSCRIPT:
         x64_push(mut(dcg.buf), RAX)
@@ -741,7 +728,7 @@ def _emit_dev_for_range(src, ctx, ic, dcg, nd) -> void:
     it_nd = ctx.nodes[int(nd.b)]
     nargs = int(it_nd.extra_len)
     ex = int(it_nd.extra_start)
-    v_off = dcg.var_off[_ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))]
+    v_off = sym_get(dcg.var_off, _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)))
     stop_off = _alloc_anon_slot(mut(dcg))
     step_off = _alloc_anon_slot(mut(dcg))
     if nargs == 1:
@@ -795,7 +782,7 @@ def _emit_dev_for_range(src, ctx, ic, dcg, nd) -> void:
 
 
 def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
-    v_off = dcg.var_off[_ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))]
+    v_off = sym_get(dcg.var_off, _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)))
     hdr_off = _alloc_anon_slot(mut(dcg))
     idx_off = _alloc_anon_slot(mut(dcg))
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
@@ -907,9 +894,9 @@ def _emit_dev_elif(src, ctx, ic, dcg, if_nid) -> void:
 def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sig = ic.funcs[fi]
     fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
-    dcg.buf.fn_offs.set(fnm, len(dcg.buf.code))
-    dcg.var_off.clear()
-    dcg.var_ty.clear()
+    sym_set(mut(dcg.buf.fn_offs), fnm, len(dcg.buf.code))
+    sym_clear(mut(dcg.var_off))
+    sym_clear(mut(dcg.var_ty))
     dcg.next_off = 0
     dcg.cur_ret_ty = int(sig.ret_ty)
     dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
@@ -930,7 +917,7 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     for j in range(pcount):
         pr = ic.params[ps + j]
         pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
-        x64_store_mem64(mut(dcg.buf), RBP, dcg.var_off[pnm], x64_arg_reg(j))
+        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, pnm), x64_arg_reg(j))
     fnd = ctx.nodes[int(sig.node_id)]
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount)
     x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
@@ -941,8 +928,8 @@ def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
     """Compile typed Flat AST directly to a standalone Linux x86-64 ELF64 binary."""
     dcg = DevCg(
         buf=x64_new(),
-        var_off=map_str_int(),
-        var_ty=map_str_int(),
+        var_off=sym_new(32),
+        var_ty=sym_new(32),
         next_off=0,
         loop_cont=[],
         loop_end=[],

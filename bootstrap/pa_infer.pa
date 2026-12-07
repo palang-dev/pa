@@ -1,7 +1,7 @@
 """Stage 3 Bootstrap pure-Pa bidirectional Type Inferer over the Flat AST."""
 
-from libpa.map import map_str_int
 from pa_prim_table import prim_find
+from pa_tables import SymTab, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -131,13 +131,13 @@ class InferCtx:
     expr_ty: Vec[int32]
     structs: Vec[StructDef]
     fields: Vec[FieldDef]
-    struct_map: Map[str_view, int]
+    struct_map: SymTab
     funcs: Vec[FnSig]
     params: Vec[VarSlot]
     locals: Vec[VarSlot]
-    fn_map: Map[str_view, int]
-    const_map: Map[str_view, int]
-    const_f64_tok: Map[str_view, int]
+    fn_map: SymTab
+    const_map: SymTab
+    const_f64_tok: SymTab
 
 
 def _ts(src, ctx, tok_idx) -> str_view:
@@ -333,8 +333,9 @@ def _parse_ann_name(ic, nm) -> int:
     ht = _parse_ann_handle(nm)
     if ht != TY_UNK:
         return ht
-    if ic.struct_map.has(nm):
-        return TY_STRUCT_BASE + ic.struct_map[nm]
+    sid = sym_get_or(ic.struct_map, nm, -1)
+    if sid >= 0:
+        return TY_STRUCT_BASE + sid
     return TY_UNK
 
 
@@ -402,9 +403,9 @@ def lookup_var_ty(src, ic, fn_idx, vname) -> int:
         if int(loc.fn_idx) == fn_idx:
             if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
                 return int(loc.ty)
-    if ic.const_map.has(vname):
+    if sym_has(ic.const_map, vname):
         return TY_I64
-    if ic.const_f64_tok.has(vname):
+    if sym_has(ic.const_f64_tok, vname):
         return TY_F64
     return TY_UNK
 
@@ -510,8 +511,8 @@ def _eval_const_int(src, ctx, ic, nid) -> int:
             return _const_ipow(lv, rv)
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
-        if ic.const_map.has(nm):
-            return ic.const_map[nm]
+        if sym_has(ic.const_map, nm):
+            return sym_get(ic.const_map, nm)
     return 0
 
 
@@ -528,17 +529,17 @@ def _collect_consts_and_struct_names(src, ctx, ic, mod) -> void:
                 rnd = ctx.nodes[int(nd.b)]
                 rtg = int(rnd.tag)
                 if rtg == ND_FLOAT:
-                    ic.const_f64_tok.set(nm, int(rnd.tok_idx) + 1)
+                    sym_set(mut(ic.const_f64_tok), nm, int(rnd.tok_idx) + 1)
                 elif rtg == ND_UNARY and int(ctx.toks[int(rnd.tok_idx)].kind) == TK_MINUS and int(ctx.nodes[int(rnd.a)].tag) == ND_FLOAT:
-                    ic.const_f64_tok.set(nm, 0 - (int(ctx.nodes[int(rnd.a)].tok_idx) + 1))
+                    sym_set(mut(ic.const_f64_tok), nm, 0 - (int(ctx.nodes[int(rnd.a)].tok_idx) + 1))
                 else:
                     val = _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
-                    ic.const_map.set(nm, val)
+                    sym_set(mut(ic.const_map), nm, val)
         elif tg == ND_STRUCT_DEF:
             t = ctx.toks[int(nd.tok_idx)]
             nm = src[int(t.start):int(t.start) + int(t.length)]
             st_id = len(ic.structs)
-            ic.struct_map.set(nm, st_id)
+            sym_set(mut(ic.struct_map), nm, st_id)
             ic.structs.append(StructDef(node_id=int32(sid), name_start=t.start, name_len=t.length, field_start=int32(0), field_len=int32(0)))
 
 
@@ -572,10 +573,10 @@ def collect_sigs(src, ctx, ic) -> void:
         if int(nd.tag) == ND_FUNC_DEF:
             t = ctx.toks[int(nd.tok_idx)]
             nm = src[int(t.start):int(t.start) + int(t.length)]
-            if ic.fn_map.has(nm):
+            if sym_has(ic.fn_map, nm):
                 continue
             fidx = len(ic.funcs)
-            ic.fn_map.set(nm, fidx)
+            sym_set(mut(ic.fn_map), nm, fidx)
             pstart = len(ic.params)
             fex = int(nd.extra_start)
             for j in range(int(nd.a)):
@@ -887,8 +888,9 @@ def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
     pt = _infer_prim_ret_ty(cname)
     if pt >= 0:
         return pt
-    if ic.struct_map.has(cname):
-        return TY_STRUCT_BASE + ic.struct_map[cname]
+    sid = sym_get_or(ic.struct_map, cname, -1)
+    if sid >= 0:
+        return TY_STRUCT_BASE + sid
     return -1
 
 
@@ -932,13 +934,14 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
     bty = _infer_builtin_call(ic=ic, cname=cname, nargs=nargs, arg_tys=arg_tys)
     if bty >= 0:
         return bty
-    if ic.fn_map.has(cname):
+    cidx = sym_get_or(ic.fn_map, cname, -1)
+    if cidx >= 0:
         return _infer_user_call(
             src=src,
             ctx=ctx,
             ic=mut(ic),
             caller_fn=fn_idx,
-            cidx=ic.fn_map[cname],
+            cidx=cidx,
             ex=ex,
             nargs=nargs,
             arg_tys=arg_tys,
@@ -1229,13 +1232,13 @@ def infer_module(src, ctx) -> InferCtx:
         expr_ty=[],
         structs=[],
         fields=[],
-        struct_map=map_str_int(),
+        struct_map=sym_new(128),
         funcs=[],
         params=[],
         locals=[],
-        fn_map=map_str_int(),
-        const_map=map_str_int(),
-        const_f64_tok=map_str_int(),
+        fn_map=sym_new(2048),
+        const_map=sym_new(512),
+        const_f64_tok=sym_new(32),
     )
     for _ in range(len(ctx.nodes)):
         ic.expr_ty.append(int32(TY_UNK))

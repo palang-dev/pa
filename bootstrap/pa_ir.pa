@@ -1,6 +1,7 @@
 """Stage 3 Bootstrap low-level LLVM IR helpers, type emission, coercions, and RAII cleanup."""
 
 from libpa.string import sb_push, sb_push_byte, sb_push_int
+from pa_tables import SymTab
 from pa_infer import (
     TY_ARENA,
     TY_BOOL,
@@ -55,7 +56,7 @@ class CgCtx:
     par_count: int
     reg: int
     lbl: int
-    var_map: Map[str_view, int]
+    var_map: SymTab
     var_ty: Vec[int32]
     var_is_ptr_param: Vec[int32]
     loop_cont: Vec[int32]

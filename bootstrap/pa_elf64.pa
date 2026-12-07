@@ -7,6 +7,7 @@ external assembler, linker, clang, gcc, or libc dependency.
 from libpa.io import fs_write_bytes, write_stderr
 from libpa.process import proc_arg, proc_cmd, proc_exit_code, proc_run
 from libpa.string import sb_new, sb_push_byte, sb_view
+from pa_tables import sym_get, sym_has, sym_set
 from pa_x64_asm import (
     CC_AE,
     CC_E,
@@ -95,13 +96,13 @@ def _emit_udiv_r10(b) -> void:
 
 def _emit_rt_write_and_print_i64(b) -> void:
     # __rt_write(fd=rdi, ptr=rsi, len=rdx)
-    b.fn_offs.set("__rt_write", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_write", len(b.code))
     x64_mov_ri(mut(b), RAX, 1)
     x64_syscall(mut(b))
     x64_u8(mut(b), 0xC3)
 
     # __rt_print_i64(val=rdi)
-    b.fn_offs.set("__rt_print_i64", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_print_i64", len(b.code))
     x64_prologue(mut(b), 48)
     x64_mov_rr(mut(b), RAX, RDI)
     x64_mov_rr(mut(b), R8, RBP)
@@ -144,7 +145,7 @@ def _emit_rt_print_helpers(b) -> void:
     tr_off = x64_add_rodata_raw(mut(b), "True")
     fa_off = x64_add_rodata_raw(mut(b), "False")
 
-    b.fn_offs.set("__rt_print_space", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_print_space", len(b.code))
     x64_mov_ri(mut(b), RDI, 1)
     x64_mov_ro_addr(mut(b), RSI, sp_off)
     x64_mov_ri(mut(b), RDX, 1)
@@ -152,7 +153,7 @@ def _emit_rt_print_helpers(b) -> void:
     x64_syscall(mut(b))
     x64_u8(mut(b), 0xC3)
 
-    b.fn_offs.set("__rt_print_nl", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_print_nl", len(b.code))
     x64_mov_ri(mut(b), RDI, 1)
     x64_mov_ro_addr(mut(b), RSI, nl_off)
     x64_mov_ri(mut(b), RDX, 1)
@@ -160,7 +161,7 @@ def _emit_rt_print_helpers(b) -> void:
     x64_syscall(mut(b))
     x64_u8(mut(b), 0xC3)
 
-    b.fn_offs.set("__rt_print_bool", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_print_bool", len(b.code))
     lbl_f = x64_new_lbl(mut(b))
     lbl_go = x64_new_lbl(mut(b))
     x64_test_rr(mut(b), RDI, RDI)
@@ -180,7 +181,7 @@ def _emit_rt_print_helpers(b) -> void:
 
 def _emit_rt_print_cstr(b) -> void:
     # puts(ptr=rdi): writes NUL-terminated string + '\n'
-    b.fn_offs.set("puts", len(b.code))
+    sym_set(mut(b.fn_offs), "puts", len(b.code))
     x64_prologue(mut(b), 16)
     x64_mov_rr(mut(b), RSI, RDI)
     x64_mov_ri(mut(b), RDX, 0)
@@ -203,7 +204,7 @@ def _emit_rt_print_cstr(b) -> void:
     x64_epilogue(mut(b))
 
     # putchar(ch=rdi)
-    b.fn_offs.set("putchar", len(b.code))
+    sym_set(mut(b.fn_offs), "putchar", len(b.code))
     x64_prologue(mut(b), 16)
     x64_store_mem8(mut(b), RBP, -8, RDI)
     x64_lea_disp(mut(b), RSI, RBP, -8)
@@ -219,7 +220,7 @@ def _emit_rt_print_f64(b) -> void:
     # __rt_print_f64(bits=rdi): prints [-]int.frac (6 decimal places, trims trailing 0s leaving >=1)
     dot_off = x64_add_rodata_raw(mut(b), ".")
     neg_off = x64_add_rodata_raw(mut(b), "-")
-    b.fn_offs.set("__rt_print_f64", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_print_f64", len(b.code))
     x64_prologue(mut(b), 48)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     lbl_pos = x64_new_lbl(mut(b))
@@ -295,8 +296,8 @@ def _emit_rt_print_f64(b) -> void:
 
 def _emit_rt_alloc_and_faults(b) -> void:
     # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): bump allocator via Linux SYS_mmap(9)
-    b.fn_offs.set("__rt_alloc", len(b.code))
-    b.fn_offs.set("malloc", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_alloc", len(b.code))
+    sym_set(mut(b.fn_offs), "malloc", len(b.code))
     x64_prologue(mut(b), 16)
     x64_add_ri(mut(b), RDI, 7)
     x64_mov_ri(mut(b), RCX, -8)
@@ -347,7 +348,7 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_epilogue(mut(b))
 
     # free(ptr=rdi): no-op for dev bump allocator
-    b.fn_offs.set("free", len(b.code))
+    sym_set(mut(b.fn_offs), "free", len(b.code))
     x64_u8(mut(b), 0xC3)
 
     # Fault handlers -> stderr + exit 70
@@ -356,7 +357,7 @@ def _emit_rt_alloc_and_faults(b) -> void:
     d_off = x64_add_rodata_raw(mut(b), div_msg)
     o_off = x64_add_rodata_raw(mut(b), oob_msg)
 
-    b.fn_offs.set("__rt_fault_div0", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_fault_div0", len(b.code))
     x64_mov_ri(mut(b), RDI, 2)
     x64_mov_ro_addr(mut(b), RSI, d_off)
     x64_mov_ri(mut(b), RDX, len(div_msg))
@@ -366,7 +367,7 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_mov_ri(mut(b), RAX, 231)
     x64_syscall(mut(b))
 
-    b.fn_offs.set("__rt_fault_oob", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_fault_oob", len(b.code))
     x64_mov_ri(mut(b), RDI, 2)
     x64_mov_ro_addr(mut(b), RSI, o_off)
     x64_mov_ri(mut(b), RDX, len(oob_msg))
@@ -379,7 +380,7 @@ def _emit_rt_alloc_and_faults(b) -> void:
 
 def _emit_rt_vec_helpers(b) -> void:
     # __rt_vec_push(hdr_ptr=rdi, val=rsi): hdr = {ptr@0, len@8, cap@16}
-    b.fn_offs.set("__rt_vec_push", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_vec_push", len(b.code))
     x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_store_mem64(mut(b), RBP, -16, RSI)
@@ -443,7 +444,7 @@ def _emit_rt_vec_helpers(b) -> void:
 
 def _emit_rt_vec_clone(b) -> void:
     # __rt_vec_clone(src_hdr=rdi) -> rax = deep-copied Vec header
-    b.fn_offs.set("__rt_vec_clone", len(b.code))
+    sym_set(mut(b.fn_offs), "__rt_vec_clone", len(b.code))
     x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_load_mem64(mut(b), R8, RDI, 8)
@@ -519,12 +520,12 @@ def _patch_all_fixups(b, rodata_vaddr, data_vaddr) -> int:
         ns = b.call_fix_name_s[i]
         nn = b.call_fix_name_n[i]
         nm = span(ro_str, ns, nn)
-        if not b.fn_offs.has(nm):
+        if not sym_has(b.fn_offs, nm):
             write_stderr("pa_elf64: undefined symbol: ")
             write_stderr(nm)
             write_stderr("\n")
             return 1
-        target = b.fn_offs[nm]
+        target = sym_get(b.fn_offs, nm)
         x64_patch_u32(mut(b), at, target - (at + 4))
     return 0
 

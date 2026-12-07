@@ -7,9 +7,9 @@ with zero external C compiler or libc.
 """
 
 from libpa.io import write_stderr
-from libpa.map import map_str_int
 from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
+from pa_tables import SymTab, sym_clear, sym_get, sym_has, sym_new, sym_set
 from pa_tinyc_lex import (
     CTK_AMP,
     CTK_ANDAND,
@@ -118,20 +118,20 @@ CTY_PTR_BASE = 10000
 @struct
 class TinyCCtx:
     toks: Vec[CTok]
-    defines: Map[str_view, int]
+    defines: SymTab
     pos: int
     buf: X64Buf
-    struct_ids: Map[str_view, int]
+    struct_ids: SymTab
     struct_sizes: Vec[int]
-    field_off: Map[str_view, int]
-    field_ty: Map[str_view, int]
-    typedefs: Map[str_view, int]
-    glob_off: Map[str_view, int]
-    glob_ty: Map[str_view, int]
+    field_off: SymTab
+    field_ty: SymTab
+    typedefs: SymTab
+    glob_off: SymTab
+    glob_ty: SymTab
     next_glob: int
-    loc_off: Map[str_view, int]
-    loc_ty: Map[str_view, int]
-    loc_is_arr: Map[str_view, int]
+    loc_off: SymTab
+    loc_ty: SymTab
+    loc_is_arr: SymTab
     next_loc: int
     epilogue_lbl: int
     loop_cont: Vec[int]
@@ -215,15 +215,15 @@ def _is_type_start(src, tc) -> bool:
         return True
     if s == "int8_t" or s == "uint8_t" or s == "int32_t" or s == "uint32_t" or s == "int64_t" or s == "uint64_t" or s == "size_t":
         return True
-    return tc.typedefs.has(s)
+    return sym_has(tc.typedefs, s)
 
 
 def _parse_struct_body(src, tc, sname) -> int:
     sid = len(tc.struct_sizes)
-    if tc.struct_ids.has(sname):
-        sid = tc.struct_ids[sname]
+    if sym_has(tc.struct_ids, sname):
+        sid = sym_get(tc.struct_ids, sname)
     else:
-        tc.struct_ids.set(sname, sid)
+        sym_set(mut(tc.struct_ids), sname, sid)
         tc.struct_sizes.append(0)
     off = 0
     while _pk(tc) != CTK_RBRACE and _pk(tc) != CTK_EOF:
@@ -238,8 +238,8 @@ def _parse_struct_body(src, tc, sname) -> int:
         align = 8 if fsz >= 8 else (4 if fsz == 4 else 1)
         off = ((off + align - 1) // align) * align
         fk = _field_key(sid, fnm)
-        tc.field_off.set(fk, off)
-        tc.field_ty.set(fk, fty)
+        sym_set(mut(tc.field_off), fk, off)
+        sym_set(mut(tc.field_ty), fk, fty)
         off = off + fsz * cnt
     _match(mut(tc), CTK_RBRACE)
     tc.struct_sizes[sid] = ((off + 7) // 8) * 8
@@ -263,9 +263,9 @@ def _parse_base_ident_type(src, tc) -> int:
         while _match_kw(src, mut(tc), "long") or _match_kw(src, mut(tc), "int"):
             continue
         return CTY_I64
-    if tc.typedefs.has(s):
+    if sym_has(tc.typedefs, s):
         _adv(mut(tc))
-        return tc.typedefs[s]
+        return sym_get(tc.typedefs, s)
     return CTY_I64
 
 
@@ -279,8 +279,8 @@ def _parse_type(src, tc) -> int:
             sname = _ct(src, tc, _adv(mut(tc)))
         if _match(mut(tc), CTK_LBRACE):
             base = _parse_struct_body(src=src, tc=mut(tc), sname=sname)
-        elif tc.struct_ids.has(sname):
-            base = CTY_STRUCT_BASE + tc.struct_ids[sname]
+        elif sym_has(tc.struct_ids, sname):
+            base = CTY_STRUCT_BASE + sym_get(tc.struct_ids, sname)
     elif _pk(tc) == CTK_IDENT:
         base = _parse_base_ident_type(src=src, tc=mut(tc))
     while _match(mut(tc), CTK_STAR):
@@ -385,21 +385,21 @@ def _emit_c_primary(src, tc, want_addr) -> int:
             return CTY_I64
         if _pk(tc) == CTK_LPAREN:
             return _emit_c_call(src=src, tc=mut(tc), fnm=nm)
-        if tc.defines.has(nm):
-            x64_mov_ri(mut(tc.buf), RAX, tc.defines[nm])
+        if sym_has(tc.defines, nm):
+            x64_mov_ri(mut(tc.buf), RAX, sym_get(tc.defines, nm))
             return CTY_I64
-        if tc.loc_off.has(nm):
-            ty = tc.loc_ty[nm]
-            x64_lea_disp(mut(tc.buf), RAX, RBP, tc.loc_off[nm])
-            if want_addr == 0 and tc.loc_is_arr[nm] == 0:
+        if sym_has(tc.loc_off, nm):
+            ty = sym_get(tc.loc_ty, nm)
+            x64_lea_disp(mut(tc.buf), RAX, RBP, sym_get(tc.loc_off, nm))
+            if want_addr == 0 and sym_get(tc.loc_is_arr, nm) == 0:
                 if ty >= CTY_PTR_BASE:
                     x64_load_mem64(mut(tc.buf), RAX, RAX, 0)
                 elif ty < CTY_STRUCT_BASE:
                     _emit_load_typed(mut(tc.buf), ty)
             return ty
-        if tc.glob_off.has(nm):
-            ty = tc.glob_ty[nm]
-            x64_mov_data_addr(mut(tc.buf), RAX, tc.glob_off[nm])
+        if sym_has(tc.glob_off, nm):
+            ty = sym_get(tc.glob_ty, nm)
+            x64_mov_data_addr(mut(tc.buf), RAX, sym_get(tc.glob_off, nm))
             if want_addr == 0:
                 _emit_load_typed(mut(tc.buf), ty)
             return ty
@@ -408,7 +408,7 @@ def _emit_c_primary(src, tc, want_addr) -> int:
 
 def _emit_c_postfix(src, tc, want_addr) -> int:
     head_is_arr = 0
-    if _pk(tc) == CTK_IDENT and tc.loc_is_arr.has(_cur_s(src, tc)) and tc.loc_is_arr[_cur_s(src, tc)] == 1:
+    if _pk(tc) == CTK_IDENT and sym_get(tc.loc_is_arr, _cur_s(src, tc)) == 1:
         head_is_arr = 1
     head_addr = 1 if (want_addr == 1 or _needs_lval_head(tc)) else 0
     base_ty = _emit_c_primary(src=src, tc=mut(tc), want_addr=head_addr)
@@ -451,10 +451,10 @@ def _emit_c_field_access(src, tc, ty, is_addr, is_arrow) -> int:
     fnm = _ct(src, tc, _adv(mut(tc)))
     st_ty = _cty_pointee(ty) if (is_arrow == 1 and _cty_is_ptr(ty)) else ty
     fk = _field_key(st_ty - CTY_STRUCT_BASE, fnm)
-    foff = tc.field_off[fk]
+    foff = sym_get(tc.field_off, fk)
     if foff > 0:
         x64_add_ri(mut(tc.buf), RAX, foff)
-    return tc.field_ty[fk]
+    return sym_get(tc.field_ty, fk)
 
 
 def _emit_c_postfix_tail(src, tc, cur_ty, init_addr, want_addr) -> int:
@@ -696,9 +696,9 @@ def _emit_c_local_decl(src, tc) -> void:
     aligned = ((sz + 7) // 8) * 8
     tc.next_loc = tc.next_loc + aligned
     off = 0 - tc.next_loc
-    tc.loc_off.set(vnm, off)
-    tc.loc_ty.set(vnm, vty)
-    tc.loc_is_arr.set(vnm, is_arr)
+    sym_set(mut(tc.loc_off), vnm, off)
+    sym_set(mut(tc.loc_ty), vnm, vty)
+    sym_set(mut(tc.loc_is_arr), vnm, is_arr)
     if _match(mut(tc), CTK_EQ):
         tc_emit_assign(src=src, tc=mut(tc))
         x64_lea_disp(mut(tc.buf), RCX, RBP, off)
@@ -812,7 +812,7 @@ def _parse_c_toplevel(src, tc) -> void:
     if _match_kw(src, mut(tc), "typedef"):
         ty = _parse_type(src=src, tc=mut(tc))
         alias = _ct(src, tc, _adv(mut(tc)))
-        tc.typedefs.set(alias, ty)
+        sym_set(mut(tc.typedefs), alias, ty)
         _match(mut(tc), CTK_SEMI)
         return
     ty = _parse_type(src=src, tc=mut(tc))
@@ -834,10 +834,10 @@ def _parse_c_toplevel(src, tc) -> void:
         _match(mut(tc), CTK_RPAREN)
         if _match(mut(tc), CTK_SEMI):
             return
-        tc.buf.fn_offs.set(nm, len(tc.buf.code))
-        tc.loc_off.clear()
-        tc.loc_ty.clear()
-        tc.loc_is_arr.clear()
+        sym_set(mut(tc.buf.fn_offs), nm, len(tc.buf.code))
+        sym_clear(mut(tc.loc_off))
+        sym_clear(mut(tc.loc_ty))
+        sym_clear(mut(tc.loc_is_arr))
         tc.next_loc = 0
         tc.epilogue_lbl = x64_new_lbl(mut(tc.buf))
         # Reserve fixed 512-byte stack frame for locals/arrays/structs
@@ -846,9 +846,9 @@ def _parse_c_toplevel(src, tc) -> void:
             pnm = _ct(src, tc, pnames[j])
             tc.next_loc = tc.next_loc + 8
             off = 0 - tc.next_loc
-            tc.loc_off.set(pnm, off)
-            tc.loc_ty.set(pnm, ptys[j])
-            tc.loc_is_arr.set(pnm, 0)
+            sym_set(mut(tc.loc_off), pnm, off)
+            sym_set(mut(tc.loc_ty), pnm, ptys[j])
+            sym_set(mut(tc.loc_is_arr), pnm, 0)
             x64_store_mem64(mut(tc.buf), RBP, off, x64_arg_reg(j))
         tc_emit_stmt(src=src, tc=mut(tc))
         x64_bind_lbl(mut(tc.buf), tc.epilogue_lbl)
@@ -861,8 +861,8 @@ def _parse_c_toplevel(src, tc) -> void:
         _match(mut(tc), CTK_RBRACK)
         sz = sz * cnt
         ty = ty + CTY_PTR_BASE
-    tc.glob_off.set(nm, tc.next_glob)
-    tc.glob_ty.set(nm, ty)
+    sym_set(mut(tc.glob_off), nm, tc.next_glob)
+    sym_set(mut(tc.glob_ty), nm, ty)
     tc.next_glob = tc.next_glob + ((sz + 7) // 8) * 8
     _match(mut(tc), CTK_SEMI)
 
@@ -872,20 +872,20 @@ def compile_tinyc_to_elf64(src, out_path) -> int:
     lx = c_lex_source(src)
     tc = TinyCCtx(
         toks=lx.toks,
-        defines=map_str_int(),
+        defines=sym_new(32),
         pos=0,
         buf=x64_new(),
-        struct_ids=map_str_int(),
+        struct_ids=sym_new(16),
         struct_sizes=[],
-        field_off=map_str_int(),
-        field_ty=map_str_int(),
-        typedefs=map_str_int(),
-        glob_off=map_str_int(),
-        glob_ty=map_str_int(),
+        field_off=sym_new(32),
+        field_ty=sym_new(32),
+        typedefs=sym_new(16),
+        glob_off=sym_new(16),
+        glob_ty=sym_new(16),
         next_glob=RT_GLOBALS_BASE,
-        loc_off=map_str_int(),
-        loc_ty=map_str_int(),
-        loc_is_arr=map_str_int(),
+        loc_off=sym_new(32),
+        loc_ty=sym_new(32),
+        loc_is_arr=sym_new(32),
         next_loc=0,
         epilogue_lbl=0,
         loop_cont=[],
@@ -893,11 +893,11 @@ def compile_tinyc_to_elf64(src, out_path) -> int:
         err_cnt=0,
     )
     for di in range(len(lx.def_names)):
-        tc.defines.set(lx.def_names[di], lx.def_vals[di])
+        sym_set(mut(tc.defines), lx.def_names[di], lx.def_vals[di])
     elf64_emit_runtime_and_start(mut(tc.buf))
     while _pk(tc) != CTK_EOF:
         _parse_c_toplevel(src=src, tc=mut(tc))
-    if not tc.buf.fn_offs.has("main"):
+    if not sym_has(tc.buf.fn_offs, "main"):
         write_stderr("pa_tinyc: missing main() function\n")
         return 1
     return elf64_write_executable(b=mut(tc.buf), out_path=out_path)

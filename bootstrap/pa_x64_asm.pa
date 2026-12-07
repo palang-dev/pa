@@ -5,7 +5,7 @@ instructions directly into a byte buffer with label/call/rodata/data backpatchin
 Zero external assembler, zero libc, zero clang/gcc/lld required.
 """
 
-from libpa.map import map_str_int
+from pa_tables import SymTab, lut_x64_arg_reg, sym_new
 
 # x86-64 GPR encodings (4-bit: bit3 = REX extension)
 RAX = 0
@@ -50,7 +50,7 @@ class X64Buf:
     lbl_pos: Vec[int]
     lbl_fix_at: Vec[int]
     lbl_fix_id: Vec[int]
-    fn_offs: Map[str_view, int]
+    fn_offs: SymTab
     call_fix_at: Vec[int]
     call_fix_name_s: Vec[int]
     call_fix_name_n: Vec[int]
@@ -68,7 +68,7 @@ def x64_new() -> X64Buf:
         lbl_pos=[],
         lbl_fix_at=[],
         lbl_fix_id=[],
-        fn_offs=map_str_int(),
+        fn_offs=sym_new(64),
         call_fix_at=[],
         call_fix_name_s=[],
         call_fix_name_n=[],
@@ -460,17 +460,7 @@ def x64_epilogue(b) -> void:
 
 
 def x64_arg_reg(idx) -> int:
-    if idx == 0:
-        return RDI
-    if idx == 1:
-        return RSI
-    if idx == 2:
-        return RDX
-    if idx == 3:
-        return RCX
-    if idx == 4:
-        return R8
-    return R9
+    return lut_x64_arg_reg(idx)
 
 
 def x64_patch_labels(b) -> void:

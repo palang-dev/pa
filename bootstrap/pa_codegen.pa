@@ -1,7 +1,7 @@
 """Stage 3 Bootstrap pure-Pa Opaque-Pointer LLVM IR Emitter (StrBuf backend)."""
 
-from libpa.map import map_str_int
 from libpa.string import sb_clear, sb_new, sb_push, sb_push_int, sb_to_str, sb_view
+from pa_tables import sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     ND_ASSIGN,
     ND_ATTR,
@@ -131,7 +131,7 @@ def emit_addr(src, ctx, ic, cg, nid) -> int:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
     if tg == ND_NAME:
-        si = cg.var_map[_cg_ts(src, ctx, int(nd.tok_idx))]
+        si = sym_get(cg.var_map, _cg_ts(src, ctx, int(nd.tok_idx)))
         r = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), r)
@@ -1061,9 +1061,9 @@ def emit_print(src, ctx, ic, cg, call_nid) -> int:
 
 
 def _null_moved_local(src, ic, cg, nm, ty) -> void:
-    if not cg.var_map.has(nm):
+    si = sym_get_or(cg.var_map, nm, -1)
+    if si < 0:
         return
-    si = cg.var_map[nm]
     if si < cg.cur_param_count or int(cg.var_is_ptr_param[si]) != 0:
         return
     sb_push(mut(cg.ir), "  store ")
@@ -1376,7 +1376,7 @@ def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
 
 def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
     nd = ctx.nodes[nid]
-    cidx = ic.fn_map[cname]
+    cidx = sym_get(ic.fn_map, cname)
     csig = ic.funcs[cidx]
     ps = int(csig.param_start)
     pcount = int(csig.param_len)
@@ -1472,9 +1472,10 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
     cname = _cg_ts(src, ctx, int(cal.tok_idx))
     if cname == "dot" or cname == "l2_sq":
         return emit_builtin_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
-    if ic.struct_map.has(cname):
-        return emit_struct_ctor_clean(src=src, ctx=ctx, ic=ic, cg=mut(cg), call_nid=nid, st_id=ic.struct_map[cname])
-    if ic.fn_map.has(cname):
+    sid = sym_get_or(ic.struct_map, cname, -1)
+    if sid >= 0:
+        return emit_struct_ctor_clean(src=src, ctx=ctx, ic=ic, cg=mut(cg), call_nid=nid, st_id=sid)
+    if sym_has(ic.fn_map, cname):
         return emit_user_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
     return emit_builtin_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
 
@@ -1808,28 +1809,28 @@ def emit_expr(src, ctx, ic, cg, nid) -> int:
         return emit_literal_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     if tg == ND_NAME:
         nm = _cg_ts(src, ctx, int(nd.tok_idx))
-        if not cg.var_map.has(nm) and ic.const_f64_tok.has(nm):
-            ftok = ic.const_f64_tok[nm]
-            res = cg_next_reg(mut(cg))
-            sb_push(mut(cg.ir), "  ")
-            cg_push_reg(mut(cg), res)
-            if ftok < 0:
-                sb_push(mut(cg.ir), " = fsub double 0.0, ")
-                sb_push(mut(cg.ir), _cg_ts(src, ctx, (0 - ftok) - 1))
-            else:
-                sb_push(mut(cg.ir), " = fadd double 0.0, ")
-                sb_push(mut(cg.ir), _cg_ts(src, ctx, ftok - 1))
-            sb_push(mut(cg.ir), "\n")
-            return res
-        if not cg.var_map.has(nm) and ic.const_map.has(nm):
+        si = sym_get_or(cg.var_map, nm, -1)
+        if si < 0:
+            ftok = sym_get_or(ic.const_f64_tok, nm, 0)
+            if ftok != 0:
+                res = cg_next_reg(mut(cg))
+                sb_push(mut(cg.ir), "  ")
+                cg_push_reg(mut(cg), res)
+                if ftok < 0:
+                    sb_push(mut(cg.ir), " = fsub double 0.0, ")
+                    sb_push(mut(cg.ir), _cg_ts(src, ctx, (0 - ftok) - 1))
+                else:
+                    sb_push(mut(cg.ir), " = fadd double 0.0, ")
+                    sb_push(mut(cg.ir), _cg_ts(src, ctx, ftok - 1))
+                sb_push(mut(cg.ir), "\n")
+                return res
             res = cg_next_reg(mut(cg))
             sb_push(mut(cg.ir), "  ")
             cg_push_reg(mut(cg), res)
             sb_push(mut(cg.ir), " = add i64 0, ")
-            sb_push_int(mut(cg.ir), ic.const_map[nm])
+            sb_push_int(mut(cg.ir), sym_get(ic.const_map, nm))
             sb_push(mut(cg.ir), "\n")
             return res
-        si = cg.var_map[nm]
         vt = int(cg.var_ty[si])
         res = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
@@ -1877,7 +1878,7 @@ def _emit_store_assign_target(src, ctx, ic, cg, lhs_nid, rhs_nid, vr, vt) -> voi
     tnd = ctx.nodes[lhs_nid]
     tg = int(tnd.tag)
     if tg == ND_NAME:
-        si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+        si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
         dt = int(cg.var_ty[si])
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=dt)
         if si >= cg.cur_param_count and int(cg.var_is_ptr_param[si]) == 0 and is_owned_ty(ic, dt):
@@ -2000,7 +2001,7 @@ def emit_aug_assign(src, ctx, ic, cg, nid) -> void:
     if op_k == TK_PLUS and is_str_ty(lt):
         cat = _emit_str_concat_regs(cg=mut(cg), lr=lr, lt=lt, rr=rr, rt=rt)
         if int(tnd.tag) == ND_NAME:
-            si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+            si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
             if lt == TY_STRING:
                 cg_emit_free_slot(src=src, ic=ic, cg=mut(cg), si=si, ty=TY_STRING)
             sb_push(mut(cg.ir), "  store %Vec ")
@@ -2015,7 +2016,7 @@ def emit_aug_assign(src, ctx, ic, cg, nid) -> void:
     res = _emit_num_binop_core(cg=mut(cg), op_k=op_k, target_ty=calc_ty, lr=lr, rr=rr)
     res = cg_coerce(cg=mut(cg), r=res, from_ty=calc_ty, to_ty=lt)
     if int(tnd.tag) == ND_NAME:
-        si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+        si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
         sb_push(mut(cg.ir), "  store ")
         cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
         sb_push(mut(cg.ir), " ")
@@ -2130,7 +2131,7 @@ def _emit_range_cond(cg, iv, stop_r, step_r) -> int:
 def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tnd = ctx.nodes[int(nd.a)]
-    si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+    si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
     call_nd = ctx.nodes[int(nd.b)]
     cex = int(call_nd.extra_start)
     cn = int(call_nd.extra_len)
@@ -2267,7 +2268,7 @@ def _emit_for_seq_hdr(src, ctx, ic, cg, seq_nid, vty, out_dp, out_stop) -> void:
 def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tnd = ctx.nodes[int(nd.a)]
-    si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+    si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
     vty = int(ic.expr_ty[int(nd.b)])
     el_ty = TY_U8 if is_str_ty(vty) else seq_elem_ty(vty)
     dp_b = [0]
@@ -2372,8 +2373,8 @@ def emit_for_enum_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     it_nd = ctx.nodes[int(nd.b)]
     tnd = ctx.nodes[int(nd.a)]
-    si0 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx))]
-    si1 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx))]
+    si0 = sym_get(cg.var_map, _cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx)))
+    si1 = sym_get(cg.var_map, _cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx)))
     seq_nid = int(ctx.extra[int(it_nd.extra_start)])
     vty = int(ic.expr_ty[seq_nid])
     el_ty = TY_U8 if is_str_ty(vty) else seq_elem_ty(vty)
@@ -2469,14 +2470,14 @@ def emit_for_map_stmt(src, ctx, ic, cg, nid, m_nid, kind) -> void:
     k_ty = TY_STR if map_key_is_str(m_ty) else TY_I64
     v_ty = map_val_ty(m_ty)
     if kind == 2:
-        si0 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx))]
-        si1 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx))]
+        si0 = sym_get(cg.var_map, _cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx)))
+        si1 = sym_get(cg.var_map, _cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx)))
         kr = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth="key_at", idx_r=iv)
         vr = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth="val_at", idx_r=iv)
         _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si0, vr=kr, vty=k_ty)
         _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si1, vr=vr, vty=v_ty)
     else:
-        si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+        si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
         meth = _map_at_meth(kind)
         r = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth=meth, idx_r=iv)
         _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si, vr=r, vty=k_ty if kind == 0 else v_ty)
@@ -2493,8 +2494,8 @@ def _mark_priv_target(src, ctx, cg, tnid, priv_flags) -> void:
     tnd = ctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
         nm = _cg_ts(src, ctx, int(tnd.tok_idx))
-        if cg.var_map.has(nm):
-            si = cg.var_map[nm]
+        if sym_has(cg.var_map, nm):
+            si = sym_get(cg.var_map, nm)
             if si >= cg.cur_param_count:
                 priv_flags[si] = 1
     elif int(tnd.tag) == ND_TUPLE:
@@ -2524,11 +2525,11 @@ def _emit_par_worker_setup(src, ic, cg, wcg, nvars, loop_si, priv_flags) -> void
     pcount = int(sig.param_len)
     for j in range(pcount):
         pr = ic.params[ps + j]
-        wcg.var_map.set(src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)], j)
+        sym_set(mut(wcg.var_map), src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)], j)
     si = pcount
     for loc in ic.locals:
         if int(loc.fn_idx) == fn_idx:
-            wcg.var_map.set(src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], si)
+            sym_set(mut(wcg.var_map), src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], si)
             si = si + 1
     for j in range(nvars):
         vt = int(cg.var_ty[j])
@@ -2566,7 +2567,7 @@ def _emit_par_worker_fn(src, ctx, ic, cg, nd, par_id, nvars, loop_si, priv_flags
         par_count=cg.par_count,
         reg=1,
         lbl=1,
-        var_map=map_str_int(),
+        var_map=sym_new(128),
         var_ty=[],
         var_is_ptr_param=[],
         loop_cont=[],
@@ -2639,7 +2640,7 @@ def _emit_par_worker_fn(src, ctx, ic, cg, nd, par_id, nvars, loop_si, priv_flags
 def emit_for_parallel_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tnd = ctx.nodes[int(nd.a)]
-    loop_si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+    loop_si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
     call_nd = ctx.nodes[int(nd.b)]
     cex = int(call_nd.extra_start)
     cn = int(call_nd.extra_len)
@@ -2737,8 +2738,8 @@ def emit_return_stmt(src, ctx, ic, cg, nid) -> void:
     skip_si = -1
     if is_owned_ty(ic, rty) and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
         nm = _cg_ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
-        if cg.var_map.has(nm):
-            skip_si = cg.var_map[nm]
+        if sym_has(cg.var_map, nm):
+            skip_si = sym_get(cg.var_map, nm)
     vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
     vr = cg_coerce(cg=mut(cg), r=vr, from_ty=int(ic.expr_ty[int(nd.a)]), to_ty=rty)
     cg_emit_free_locals(src=src, ic=ic, cg=mut(cg), skip_slot=skip_si)
@@ -2793,7 +2794,7 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
         if int(ic.params[ps + j].ty) == TY_UNK:
             return
 
-    cg.var_map.clear()
+    sym_clear(mut(cg.var_map))
     while len(cg.var_ty) > 0:
         cg.var_ty.pop()
         cg.var_is_ptr_param.pop()
@@ -2828,7 +2829,7 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
         pr = ic.params[ps + j]
         pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
         pt = int(pr.ty)
-        cg.var_map.set(pnm, j)
+        sym_set(mut(cg.var_map), pnm, j)
         cg.var_ty.append(int32(pt))
         if cg_is_agg(pt):
             cg.var_is_ptr_param.append(int32(1))
@@ -2851,7 +2852,7 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
             lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
             lt = int(loc.ty)
             si = len(cg.var_ty)
-            cg.var_map.set(lnm, si)
+            sym_set(mut(cg.var_map), lnm, si)
             cg.var_ty.append(int32(lt))
             cg.var_is_ptr_param.append(int32(0))
             sb_push(mut(cg.ir), "  %v")
@@ -2882,9 +2883,9 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
 
 
 def emit_c_main(ic, cg) -> void:
-    if not ic.fn_map.has("main"):
+    if not sym_has(ic.fn_map, "main"):
         return
-    m_rty = int(ic.funcs[ic.fn_map["main"]].ret_ty)
+    m_rty = int(ic.funcs[sym_get(ic.fn_map, "main")].ret_ty)
     sb_push(mut(cg.ir), "\ndefine i32 @main(i32 %argc, ptr %argv) {\nentry:\n")
     sb_push(mut(cg.ir), "  call void @pa_cli_init(i32 %argc, ptr %argv)\n")
     if m_rty == TY_I64:
@@ -3058,7 +3059,7 @@ def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
         par_count=0,
         reg=1,
         lbl=1,
-        var_map=map_str_int(),
+        var_map=sym_new(128),
         var_ty=[],
         var_is_ptr_param=[],
         loop_cont=[],
