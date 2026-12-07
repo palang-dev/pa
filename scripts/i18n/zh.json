@@ -701,8 +701,8 @@
         "content=\"60 秒安装 Pa Programming Language (palang) 编译器 pac，装入内置 AI Skills，直出原生 LLVM 二进制或可直接 import 的 Python .so 扩展。\""
       ],
       [
-        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.1.5 · CPython 3.10–3.14</span>",
-        "<span>Pa Programming Language (palang) · 60 秒上手 · pac v0.1.5 · CPython 3.10–3.14</span>"
+        "<span>Pa Programming Language (palang) · 60-second setup · pac v0.2.0 · CPython 3.10–3.14</span>",
+        "<span>Pa Programming Language (palang) · 60 秒上手 · pac v0.2.0 · CPython 3.10–3.14</span>"
       ],
       [
         "\n              Quickstart\n            </h1>",
@@ -1367,8 +1367,8 @@
         "02 / 内置原生标准库（零 Python 依赖）"
       ],
       [
-        "19 built-in modules for standalone native binaries.",
-        "19 个内置模块，支撑零 Python 独立原生闭环。"
+        "20 built-in modules for standalone native binaries.",
+        "20 个内置模块，支撑零 Python 独立原生闭环。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1399,12 +1399,12 @@
         "能力沙箱"
       ],
       [
-        "Zero-copy JSON / CSV, Files, Env &amp; CLI",
-        "零拷贝 JSON / CSV、文件、环境变量与 CLI"
+        "Zero-copy JSON / CSV, Files, Process, Env &amp; CLI",
+        "零拷贝 JSON / CSV、文件、子进程、环境变量与 CLI"
       ],
       [
-        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, env &amp; CLI args.",
-        "              RFC 8259 JSON 解析与 <code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV 解析与 <code class=\"font-mono text-ink-primary\">CsvWriter</code>，配合能力沙箱流式 <code class=\"font-mono text-ink-primary\">File</code>、有序 <code class=\"font-mono text-ink-primary\">DirList</code>、原子 <code class=\"font-mono text-ink-primary\">fs_rename</code>、防越界 <code class=\"font-mono text-ink-primary\">FsDir</code>、路径/Glob、环境变量与 CLI 参数。"
+        "              RFC 8259 JSON parser &amp; <code class=\"font-mono text-ink-primary\">JsonWriter</code>, RFC 4180 CSV parser &amp; <code class=\"font-mono text-ink-primary\">CsvWriter</code>, plus capability-sandboxed streaming <code class=\"font-mono text-ink-primary\">File</code>, sorted <code class=\"font-mono text-ink-primary\">DirList</code>, atomic <code class=\"font-mono text-ink-primary\">fs_rename</code>, scoped <code class=\"font-mono text-ink-primary\">FsDir</code>, paths/globs, subprocesses (<code class=\"font-mono text-ink-primary\">ProcCmd</code>/<code class=\"font-mono text-ink-primary\">ProcResult</code>), env &amp; CLI args.",
+        "              RFC 8259 JSON 解析与 <code class=\"font-mono text-ink-primary\">JsonWriter</code>、RFC 4180 CSV 解析与 <code class=\"font-mono text-ink-primary\">CsvWriter</code>，配合能力沙箱流式 <code class=\"font-mono text-ink-primary\">File</code>、有序 <code class=\"font-mono text-ink-primary\">DirList</code>、原子 <code class=\"font-mono text-ink-primary\">fs_rename</code>、防越界 <code class=\"font-mono text-ink-primary\">FsDir</code>、路径/Glob、跨平台子进程（<code class=\"font-mono text-ink-primary\">ProcCmd</code>/<code class=\"font-mono text-ink-primary\">ProcResult</code>）、环境变量与 CLI 参数。"
       ],
       [
         "03 · MATH, STATS, CRYPTO &amp; TIMERS",

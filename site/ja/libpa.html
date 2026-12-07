@@ -153,7 +153,7 @@
           />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
-          v0.1.5 · MIT
+          v0.2.0 · MIT
         </span>
       </div>
 
@@ -375,7 +375,7 @@
             02 / 同梱ネイティブ標準ライブラリ（Python 不要）
           </p>
           <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-            単体ネイティブバイナリ向け 19 標準モジュール。
+            単体ネイティブバイナリ向け 20 標準モジュール。
           </h2>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
             <code class="font-mono text-xs text-ink-primary">pa-compiler</code> に標準同梱。<code class="font-mono text-xs text-ink-primary">-I</code> 指定も <code class="font-mono text-xs text-ink-primary">libpython</code> リンクも不要。<code class="font-mono text-xs text-ink-primary">from libpa.&lt;mod&gt; import ...</code> で即導入、<code class="font-mono text-xs text-ink-primary">pac sig libpa.json</code> でシグネチャ確認。
@@ -405,13 +405,13 @@
               <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">サンドボックス</span>
             </div>
             <h3 class="text-base font-semibold tracking-tight text-ink-primary">
-              ゼロコピー JSON / CSV・ファイル・環境変数・CLI
+              ゼロコピー JSON / CSV・ファイル・サブプロセス・環境変数・CLI
             </h3>
             <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
-              RFC 8259 JSON パーサ・<code class="font-mono text-ink-primary">JsonWriter</code>、RFC 4180 CSV パーサ・<code class="font-mono text-ink-primary">CsvWriter</code>、ケイパビリティ制御のストリーム <code class="font-mono text-ink-primary">File</code>・ソート済み <code class="font-mono text-ink-primary">DirList</code>・アトミック <code class="font-mono text-ink-primary">fs_rename</code>・<code class="font-mono text-ink-primary">FsDir</code>・パス/Glob・環境変数・CLI 引数。
+              RFC 8259 JSON パーサ・<code class="font-mono text-ink-primary">JsonWriter</code>、RFC 4180 CSV パーサ・<code class="font-mono text-ink-primary">CsvWriter</code>、ケイパビリティ制御のストリーム <code class="font-mono text-ink-primary">File</code>・ソート済み <code class="font-mono text-ink-primary">DirList</code>・アトミック <code class="font-mono text-ink-primary">fs_rename</code>・<code class="font-mono text-ink-primary">FsDir</code>・パス/Glob・サブプロセス（<code class="font-mono text-ink-primary">ProcCmd</code>/<code class="font-mono text-ink-primary">ProcResult</code>）・環境変数・CLI 引数。
             </p>
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
-              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.path</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
+              <span class="text-ink-secondary">libpa.json</span> · <span class="text-ink-secondary">libpa.csv</span> · <span class="text-ink-secondary">libpa.io</span> · <span class="text-ink-secondary">libpa.path</span> · <span class="text-ink-secondary">libpa.process</span> · <span class="text-ink-secondary">libpa.env</span> · <span class="text-ink-secondary">libpa.cli</span>
             </div>
           </article>
 

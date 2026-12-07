@@ -134,7 +134,7 @@
           />
         </a>
         <span class="font-mono text-[11px] tabular-nums text-ink-secondary border hairline bg-surface px-1.5 py-0.5 rounded">
-          v0.1.5 · MIT
+          v0.2.0 · MIT
         </span>
       </div>
 
@@ -229,7 +229,7 @@
           <div class="max-w-2xl">
             <div class="inline-flex items-center gap-2 font-mono text-[11px] text-ink-secondary border hairline bg-surface rounded-full px-3 py-1 mb-5">
               <span class="w-1.5 h-1.5 rounded-full bg-accent"></span>
-              <span>Pa Programming Language (palang) · 60-second setup · pac v0.1.5 · CPython 3.10–3.14</span>
+              <span>Pa Programming Language (palang) · 60-second setup · pac v0.2.0 · CPython 3.10–3.14</span>
             </div>
             <h1 class="text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.12] text-ink-primary">
               Quickstart
@@ -521,8 +521,9 @@
                     <span>Copy</span>
                   </button>
                 </div>
-                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac run main.pa</span>                <span class="tok-cm"># dev mode: bounds checks, auto-cleanup</span>
-<span class="tok-op">$</span> <span class="tok-id">pac run --mode prod main.pa</span>    <span class="tok-cm"># prod mode: LLVM -O2 (~1.7 MB RSS)</span>
+                <pre class="p-3.5 font-mono text-[11.5px] leading-[1.65] overflow-x-auto tabular-nums"><code><span class="tok-op">$</span> <span class="tok-id">pac init my_app &amp;&amp; pac test my_app/main.pa</span>  <span class="tok-cm"># scaffold &amp; run def test_*()</span>
+<span class="tok-op">$</span> <span class="tok-id">pac run main.pa</span>                <span class="tok-cm"># dev mode: bounds checks, self-hosted default</span>
+<span class="tok-op">$</span> <span class="tok-id">pac run --mode prod main.pa</span>    <span class="tok-cm"># prod mode: LLVM -O2 (~1.7 MB RSS; opt out: --python-backend)</span>
 <span class="tok-cm">333328333.34999967</span></code></pre>
               </div>
             </div>

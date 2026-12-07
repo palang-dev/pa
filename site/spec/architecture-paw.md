@@ -4,7 +4,7 @@
 
 - Canonical HTML: https://palang.dev/architecture-paw.html
 - Raw Markdown: https://palang.dev/spec/architecture-paw.md
-- Version: 0.1.5
+- Version: 0.2.0
 
 ## 07 · The `.paw` boundary
 
