@@ -1,5 +1,7 @@
 # Pa Coffee Maze CrackMe
 
+> **Status: SOLVED** in ~3 hours by `@techstone001`! See the verified writeup in [Issue #1](https://github.com/palang-dev/pa/issues/1). The $20 coffee prize has been claimed, and the source & binaries remain live if you want to solve it for fun (no spoilers below).
+
 An open-source, zero-dependency **white-box native CrackMe / CTF puzzle** built in **[Pa](https://palang.dev)** (`palang`) — a Python-syntax AOT systems language compiled via LLVM `-O2`.
 
 Full source ([`challenge.pa`](./challenge.pa)) is public from minute zero (Kerckhoffs's principle): audit the standard Python-compatible AST directly (`python3 -c "import ast; ast.parse(open('challenge.pa').read())"` passes cleanly), compile it locally in a few seconds, or ignore `challenge.pa` and run a blind binary RE challenge on the stripped executables.
