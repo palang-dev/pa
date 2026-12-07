@@ -1,5 +1,7 @@
 """Lightweight synchronous HTTP/HTTPS client (libcurl thin wrapper + HTTP/1.1 socket fallback)."""
 
+from libpa.bytes import url_decode as _bytes_url_decode, url_encode as _bytes_url_encode
+
 DEFAULT_TIMEOUT_MS = 30000
 DEFAULT_MAX_BYTES = 16777216
 
@@ -53,8 +55,8 @@ def http_error(resp) -> str_view:
 
 
 def url_encode(s) -> String:
-    return __pa_url_encode(s)
+    return _bytes_url_encode(s)
 
 
 def url_decode(s) -> String:
-    return __pa_url_decode(s)
+    return _bytes_url_decode(s)
