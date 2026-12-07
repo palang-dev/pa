@@ -22,6 +22,7 @@ def test_process_args_stdin_cwd_env_and_large_dual_pipes(tmp_path: Path) -> None
     sub_dir = tmp_path / "work_sub"
     sub_dir.mkdir()
     sub_dir_s = str(sub_dir).replace("\\", "\\\\")
+    which_bin = "cmd" if sys.platform == "win32" else "sh"
 
     out = _run_pa(
         tmp_path,
@@ -72,7 +73,7 @@ def main() -> int:
     print(proc_exit_code(r2))
 
     # 3. proc_which
-    w = proc_which("sh")
+    w = proc_which("{which_bin}")
     print(1 if len(w) > 0 else 0)
     return 0
 ''',
