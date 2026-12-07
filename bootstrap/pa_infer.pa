@@ -135,9 +135,12 @@ class InferCtx:
     funcs: Vec[FnSig]
     params: Vec[VarSlot]
     locals: Vec[VarSlot]
+    fn_local_head: Vec[int32]
+    local_next: Vec[int32]
     fn_map: SymTab
     const_map: SymTab
     const_f64_tok: SymTab
+    cur_has_unk: int
 
 
 def _ts(src, ctx, tok_idx) -> str_view:
@@ -379,9 +382,10 @@ def parse_ann_ty(src, ctx, ic, ann_nid) -> int:
 def lookup_field_idx(src, ic, st_id, fname) -> int:
     sd = ic.structs[st_id]
     fs = int(sd.field_start)
+    fn_n = len(fname)
     for i in range(int(sd.field_len)):
         fd = ic.fields[fs + i]
-        if src[int(fd.name_start):int(fd.name_start) + int(fd.name_len)] == fname:
+        if int(fd.name_len) == fn_n and src[int(fd.name_start):int(fd.name_start) + fn_n] == fname:
             return i
     return -1
 
@@ -389,14 +393,17 @@ def lookup_field_idx(src, ic, st_id, fname) -> int:
 def lookup_var_ty(src, ic, fn_idx, vname) -> int:
     sig = ic.funcs[fn_idx]
     ps = int(sig.param_start)
+    vn = len(vname)
     for i in range(int(sig.param_len)):
         p = ic.params[ps + i]
-        if src[int(p.name_start):int(p.name_start) + int(p.name_len)] == vname:
+        if int(p.name_len) == vn and src[int(p.name_start):int(p.name_start) + vn] == vname:
             return int(p.ty)
-    for loc in ic.locals:
-        if int(loc.fn_idx) == fn_idx:
-            if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
-                return int(loc.ty)
+    li = int(ic.fn_local_head[fn_idx])
+    while li >= 0:
+        loc = ic.locals[li]
+        if int(loc.name_len) == vn and src[int(loc.name_start):int(loc.name_start) + vn] == vname:
+            return int(loc.ty)
+        li = int(ic.local_next[li])
     if sym_has(ic.const_map, vname):
         return TY_I64
     if sym_has(ic.const_f64_tok, vname):
@@ -407,21 +414,26 @@ def lookup_var_ty(src, ic, fn_idx, vname) -> int:
 def bind_local(src, ic, fn_idx, tok, ty) -> bool:
     """Bind or update a local variable in fn_idx; returns True if type changed."""
     vname = src[int(tok.start):int(tok.start) + int(tok.length)]
+    vn = len(vname)
     sig = ic.funcs[fn_idx]
     ps = int(sig.param_start)
     for i in range(int(sig.param_len)):
         p = ic.params[ps + i]
-        if src[int(p.name_start):int(p.name_start) + int(p.name_len)] == vname:
+        if int(p.name_len) == vn and src[int(p.name_start):int(p.name_start) + vn] == vname:
             return False
-    for i in range(len(ic.locals)):
-        if int(ic.locals[i].fn_idx) == fn_idx:
-            loc = ic.locals[i]
-            if src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)] == vname:
-                if (int(loc.ty) == TY_UNK and ty != TY_UNK) or (int(loc.ty) == TY_STR and ty == TY_STRING):
-                    ic.locals[i].ty = int32(ty)
-                    return True
-                return False
+    li = int(ic.fn_local_head[fn_idx])
+    while li >= 0:
+        loc = ic.locals[li]
+        if int(loc.name_len) == vn and src[int(loc.name_start):int(loc.name_start) + vn] == vname:
+            if (int(loc.ty) == TY_UNK and ty != TY_UNK) or (int(loc.ty) == TY_STR and ty == TY_STRING):
+                ic.locals[li].ty = int32(ty)
+                return True
+            return False
+        li = int(ic.local_next[li])
+    new_i = len(ic.locals)
     ic.locals.append(VarSlot(fn_idx=int32(fn_idx), name_start=tok.start, name_len=tok.length, ty=int32(ty), is_param=int32(0)))
+    ic.local_next.append(ic.fn_local_head[fn_idx])
+    ic.fn_local_head[fn_idx] = int32(new_i)
     return ty != TY_UNK
 
 
@@ -580,6 +592,7 @@ def collect_sigs(src, ctx, ic) -> void:
                 ic.params.append(VarSlot(fn_idx=int32(fidx), name_start=ptok.start, name_len=ptok.length, ty=int32(pty), is_param=int32(1)))
             rty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
             ic.funcs.append(FnSig(node_id=int32(sid), name_start=t.start, name_len=t.length, param_start=int32(pstart), param_len=nd.a, ret_ty=int32(rty), is_exported=int32(0)))
+            ic.fn_local_head.append(int32(-1))
 
     # Pass 3: mark @export functions from ND_DECORATOR nodes
     for nid in range(len(ctx.nodes)):
@@ -1058,7 +1071,10 @@ def infer_expr(src, ctx, ic, fn_idx, nid, changed_box) -> int:
     if ty != int(ic.expr_ty[nid]) and ty != TY_UNK:
         ic.expr_ty[nid] = int32(ty)
         changed_box[0] = 1
-    return int(ic.expr_ty[nid])
+    res_ty = int(ic.expr_ty[nid])
+    if res_ty == TY_UNK:
+        ic.cur_has_unk = 1
+    return res_ty
 
 
 def infer_if(src, ctx, ic, fn_idx, if_nid, changed_box) -> void:
@@ -1224,6 +1240,28 @@ def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
             _infer_for_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
 
 
+def _run_infer_fn(src, ctx, ic, fi, fn_done, changed) -> void:
+    if fn_done[fi] == 1:
+        return
+    fnd = ctx.nodes[int(ic.funcs[fi].node_id)]
+    pcount = int(fnd.a)
+    fn_chg = [0]
+    ic.cur_has_unk = 0
+    infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fi, ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, changed_box=mut(fn_chg))
+    if fn_chg[0] != 0:
+        changed[0] = 1
+    elif ic.cur_has_unk == 0 and int(ic.funcs[fi].ret_ty) != TY_UNK:
+        sig = ic.funcs[fi]
+        ps = int(sig.param_start)
+        all_ok = 1
+        for j in range(int(sig.param_len)):
+            if int(ic.params[ps + j].ty) == TY_UNK:
+                all_ok = 0
+                break
+        if all_ok == 1:
+            fn_done[fi] = 1
+
+
 def infer_module(src, ctx) -> InferCtx:
     """Run fixed-point bidirectional type inference over the Flat AST."""
     ic = InferCtx(
@@ -1234,22 +1272,31 @@ def infer_module(src, ctx) -> InferCtx:
         funcs=[],
         params=[],
         locals=[],
+        fn_local_head=[],
+        local_next=[],
         fn_map=sym_new(2048),
         const_map=sym_new(512),
         const_f64_tok=sym_new(32),
+        cur_has_unk=0,
     )
     for _ in range(len(ctx.nodes)):
         ic.expr_ty.append(int32(TY_UNK))
     collect_sigs(src=src, ctx=ctx, ic=mut(ic))
     changed = [1]
-    for _ in range(12):
+    nfuncs = len(ic.funcs)
+    fn_done = [0] * nfuncs
+    for it in range(12):
         if changed[0] == 0:
             break
         changed[0] = 0
-        for fi in range(len(ic.funcs)):
-            fnd = ctx.nodes[int(ic.funcs[fi].node_id)]
-            pcount = int(fnd.a)
-            infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fi, ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, changed_box=mut(changed))
+        if (it & 1) == 0:
+            fi = nfuncs - 1
+            while fi >= 0:
+                _run_infer_fn(src=src, ctx=ctx, ic=mut(ic), fi=fi, fn_done=mut(fn_done), changed=mut(changed))
+                fi = fi - 1
+        else:
+            for fi in range(nfuncs):
+                _run_infer_fn(src=src, ctx=ctx, ic=mut(ic), fi=fi, fn_done=mut(fn_done), changed=mut(changed))
     for fi in range(len(ic.funcs)):
         if int(ic.funcs[fi].ret_ty) == TY_UNK:
             ic.funcs[fi].ret_ty = int32(TY_VOID)

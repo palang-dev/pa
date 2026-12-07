@@ -451,16 +451,18 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.last_pos.append(0)
             st.weight.append(2)
             st.is_elig.append(1)
-    for loc in ic.locals:
-        if int(loc.fn_idx) == fi:
-            lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
-            if not sym_has(st.id_map, lnm):
-                sym_set(mut(st.id_map), lnm, len(st.names))
-                st.names.append(lnm)
-                st.first_pos.append(-1)
-                st.last_pos.append(-1)
-                st.weight.append(0)
-                st.is_elig.append(1)
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        if not sym_has(st.id_map, lnm):
+            sym_set(mut(st.id_map), lnm, len(st.names))
+            st.names.append(lnm)
+            st.first_pos.append(-1)
+            st.last_pos.append(-1)
+            st.weight.append(0)
+            st.is_elig.append(1)
+        li = int(ic.local_next[li])
     fnd = ctx.nodes[int(sig.node_id)]
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, depth=0)
     _assign_lsra_regs(st=st, opt=mut(opt))
@@ -469,9 +471,8 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
 def _reach_call_expr(src, ctx, ic, nd, reach, queue) -> void:
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_NAME:
-        cnm = _ots(src, ctx, int(cal.tok_idx))
-        if sym_has(ic.fn_map, cnm):
-            cfi = sym_get(ic.fn_map, cnm)
+        cfi = sym_get_or(ic.fn_map, _ots(src, ctx, int(cal.tok_idx)), -1)
+        if cfi >= 0:
             if reach[cfi] == 0:
                 reach[cfi] = 1
                 queue.append(cfi)

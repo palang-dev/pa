@@ -44,7 +44,7 @@ from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
 from pa_autofix import autofix_source
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
-from pa_dev_codegen import build_dev_fast_elf64, can_dev_fast_compile
+from pa_dev_codegen import try_build_dev_fast_elf64
 from pa_diag_fmt import emit_check_output
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
@@ -602,8 +602,9 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
     if tgt == 0:
         return -1
     if tgt == 1:
-        if can_dev_fast_compile(src=loaded.merged_src, ctx=pctx, ic=ic, uses_stdlib=loaded.uses_stdlib) == 1:
-            return build_dev_fast_elf64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path)
+        rc1 = try_build_dev_fast_elf64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path)
+        if rc1 >= 0:
+            return rc1
     elif can_arm64_fast_compile(src=loaded.merged_src, ctx=pctx, ic=ic, uses_stdlib=loaded.uses_stdlib) == 1:
         tos = A64_OS_MACOS if tgt == 3 else A64_OS_LINUX
         return build_dev_fast_arm64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path, target_os=tos)

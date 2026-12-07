@@ -6,20 +6,25 @@ from pa_ast import (
     ND_ATTR,
     ND_AUG_ASSIGN,
     ND_BINOP,
+    ND_BOOL,
     ND_BOOLOP,
     ND_BREAK,
+    ND_BYTES,
     ND_CALL,
     ND_COMPARE,
     ND_CONTINUE,
     ND_EXPR_STMT,
+    ND_FLOAT,
     ND_FOR,
     ND_IF,
     ND_IFEXP,
+    ND_INT,
     ND_KW_ARG,
     ND_LIST,
     ND_MODULE,
     ND_NAME,
     ND_RETURN,
+    ND_STR,
     ND_SUBSCRIPT,
     ND_TUPLE,
     ND_UNARY,
@@ -249,20 +254,30 @@ def _collect_fn_locals(src, ctx, fn_nid, local_map) -> int:
 def _check_expr_reads(src, ctx, expr_nid, local_map, mask, reported, out_codes, out_lines) -> void:
     if expr_nid < 0:
         return
+    nd0 = ctx.nodes[expr_nid]
+    tg0 = int(nd0.tag)
+    if tg0 == ND_INT or tg0 == ND_STR or tg0 == ND_BOOL or tg0 == ND_FLOAT or tg0 == ND_BYTES:
+        return
+    if tg0 == ND_NAME:
+        bi0 = local_map.get(_tok_s(src, ctx, int(nd0.tok_idx)), -1)
+        if bi0 >= 0 and ((mask >> bi0) & 1) == 0:
+            key0 = bi0 * 1000000 + int(nd0.line)
+            if not reported.has(key0):
+                reported.set(key0, 1)
+                _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd0.line))
+        return
     stack = [0] * 0
     stack.append(expr_nid)
     while len(stack) > 0:
         nid = stack.pop()
         nd = ctx.nodes[nid]
         if int(nd.tag) == ND_NAME:
-            nm = _tok_s(src, ctx, int(nd.tok_idx))
-            if local_map.has(nm):
-                bi = local_map[nm]
-                if ((mask >> bi) & 1) == 0:
-                    key = bi * 1000000 + int(nd.line)
-                    if not reported.has(key):
-                        reported.set(key, 1)
-                        _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd.line))
+            bi = local_map.get(_tok_s(src, ctx, int(nd.tok_idx)), -1)
+            if bi >= 0 and ((mask >> bi) & 1) == 0:
+                key = bi * 1000000 + int(nd.line)
+                if not reported.has(key):
+                    reported.set(key, 1)
+                    _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd.line))
         _push_expr_kids(ctx=ctx, nid=nid, stack=mut(stack))
 
 
@@ -270,9 +285,9 @@ def _assign_lhs_def(src, ctx, tgt_nid, local_map, mask, reported, out_codes, out
     nd = ctx.nodes[tgt_nid]
     tg = int(nd.tag)
     if tg == ND_NAME:
-        nm = _tok_s(src, ctx, int(nd.tok_idx))
-        if local_map.has(nm):
-            return mask | (1 << local_map[nm])
+        bi = local_map.get(_tok_s(src, ctx, int(nd.tok_idx)), -1)
+        if bi >= 0:
+            return mask | (1 << bi)
         return mask
     if tg == ND_TUPLE:
         m = mask
@@ -529,6 +544,14 @@ def check_parallel_races(src, ctx, fn_nid, is_par_fn, out_codes, out_lines) -> v
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
+    has_par = False
+    for i in range(pcount, int(fn.extra_len)):
+        nd0 = ctx.nodes[int(ctx.extra[ex + i])]
+        if int(nd0.tag) == ND_FOR and ((is_par_fn and _is_named_call(src, ctx, int(nd0.b), "range")) or _is_named_call(src, ctx, int(nd0.b), "parallel")):
+            has_par = True
+            break
+    if not has_par:
+        return
     outer_map = map_str_int()
     for i in range(pcount):
         pnd = ctx.nodes[int(ctx.extra[ex + i])]

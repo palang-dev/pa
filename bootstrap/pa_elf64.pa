@@ -4,10 +4,11 @@ Writes a runnable static ELF64 executable directly from an `X64Buf` with zero
 external assembler, linker, clang, gcc, or libc dependency.
 """
 
+from libpa.bytes import as_bytes, bytes_append, bytes_new
 from libpa.io import fs_write_bytes, write_stderr
 from libpa.process import proc_arg, proc_cmd, proc_exit_code, proc_run
-from libpa.string import sb_new, sb_push_byte, sb_view
-from pa_tables import sym_get, sym_has, sym_set
+from libpa.string import sb_new, sb_push_byte, sb_to_str, sb_view
+from pa_tables import sym_get, sym_get_or, sym_has, sym_set
 from pa_x64_asm import (
     CC_AE,
     CC_E,
@@ -59,6 +60,7 @@ from pa_x64_asm import (
     x64_push,
     x64_shl_imm,
     x64_sse_binop,
+    x64_store_indexed64,
     x64_store_mem8,
     x64_store_mem64,
     x64_sub_ri,
@@ -296,16 +298,14 @@ def _emit_rt_print_f64(b) -> void:
 
 
 def _emit_rt_alloc_and_faults(b) -> void:
-    # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): bump allocator via Linux SYS_mmap(9)
+    # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): zero-frame leaf bump allocator via SYS_mmap(9)
     sym_set(mut(b.fn_offs), "__rt_alloc", len(b.code))
     sym_set(mut(b.fn_offs), "malloc", len(b.code))
-    x64_prologue(mut(b), 16)
     x64_add_ri(mut(b), RDI, 7)
     x64_mov_ri(mut(b), RCX, -8)
     x64_u8(mut(b), 0x48)
     x64_u8(mut(b), 0x21)
     x64_u8(mut(b), 0xCF)
-    x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
     x64_load_mem64(mut(b), RAX, R8, 0)
     x64_load_mem64(mut(b), R9, R8, 8)
@@ -317,13 +317,15 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_cmp_rr(mut(b), R10, R9)
     x64_jcc(mut(b), CC_AE, lbl_grow)
     x64_store_mem64(mut(b), R8, 0, R10)
-    x64_epilogue(mut(b))
+    x64_u8(mut(b), 0xC3)
 
     x64_bind_lbl(mut(b), lbl_grow)
-    # chunk = max(1048576, nbytes + 4096)
-    x64_load_mem64(mut(b), RSI, RBP, -8)
+    x64_prologue(mut(b), 16)
+    x64_store_mem64(mut(b), RBP, -8, RDI)
+    # chunk = max(4194304, nbytes + 4096)
+    x64_mov_rr(mut(b), RSI, RDI)
     x64_add_ri(mut(b), RSI, 4096)
-    x64_mov_ri(mut(b), R11, 1048576)
+    x64_mov_ri(mut(b), R11, 4194304)
     lbl_use_sz = x64_new_lbl(mut(b))
     x64_cmp_rr(mut(b), RSI, R11)
     x64_jcc(mut(b), CC_GE, lbl_use_sz)
@@ -381,15 +383,23 @@ def _emit_rt_alloc_and_faults(b) -> void:
 
 def _emit_rt_vec_helpers(b) -> void:
     # __rt_vec_push(hdr_ptr=rdi, val=rsi): hdr = {ptr@0, len@8, cap@16}
+    # Zero-frame leaf fast path when len < cap (99.9% of calls)
     sym_set(mut(b.fn_offs), "__rt_vec_push", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, 8)
+    x64_load_mem64(mut(b), R9, RDI, 16)
+    lbl_slow = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R8, R9)
+    x64_jcc(mut(b), CC_GE, lbl_slow)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_store_indexed64(mut(b), R10, R8, RSI)
+    x64_add_ri(mut(b), R8, 1)
+    x64_store_mem64(mut(b), RDI, 8, R8)
+    x64_u8(mut(b), 0xC3)
+    x64_bind_lbl(mut(b), lbl_slow)
     x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_store_mem64(mut(b), RBP, -16, RSI)
-    x64_load_mem64(mut(b), R8, RDI, 8)
-    x64_load_mem64(mut(b), R9, RDI, 16)
     lbl_ok = x64_new_lbl(mut(b))
-    x64_cmp_rr(mut(b), R8, R9)
-    x64_jcc(mut(b), CC_L, lbl_ok)
     # new_cap = cap * 2 if cap > 0 else 8
     x64_mov_ri(mut(b), RAX, 8)
     lbl_has_cap = x64_new_lbl(mut(b))
@@ -523,21 +533,18 @@ def _patch_all_fixups(b, rodata_vaddr, data_vaddr) -> int:
         x64_patch_u64(mut(b), b.ro_fix_at[i], rodata_vaddr + b.ro_fix_off[i])
     for i in range(len(b.data_fix_at)):
         x64_patch_u64(mut(b), b.data_fix_at[i], data_vaddr + b.data_fix_off[i])
-    ro_sb = sb_new(len(b.rodata) + 1)
-    for rb in b.rodata:
-        sb_push_byte(mut(ro_sb), rb)
-    ro_str = sb_view(ro_sb)
+    names_str = sb_to_str(b.call_names)
     for i in range(len(b.call_fix_at)):
         at = b.call_fix_at[i]
         ns = b.call_fix_name_s[i]
         nn = b.call_fix_name_n[i]
-        nm = span(ro_str, ns, nn)
-        if not sym_has(b.fn_offs, nm):
+        nm = span(names_str, ns, nn)
+        target = sym_get_or(b.fn_offs, nm, -1)
+        if target < 0:
             write_stderr("pa_elf64: undefined symbol: ")
             write_stderr(nm)
             write_stderr("\n")
             return 1
-        target = sym_get(b.fn_offs, nm)
         x64_patch_u32(mut(b), at, target - (at + 4))
     return 0
 
@@ -599,19 +606,19 @@ def elf64_write_executable(b, out_path) -> int:
     if _patch_all_fixups(b=mut(b), rodata_vaddr=rodata_vaddr, data_vaddr=data_vaddr) != 0:
         return 1
 
-    elf = sb_new(rx_filesz + 16)
+    hdr = sb_new(ELF_CODE_OFF + 16)
     _write_elf_headers(
-        sb=mut(elf),
+        sb=mut(hdr),
         entry_vaddr=ELF_BASE_VADDR + ELF_CODE_OFF + b.entry_off,
         rx_filesz=rx_filesz,
         data_vaddr=data_vaddr,
     )
-    for cb in b.code:
-        sb_push_byte(mut(elf), cb)
-    for rb in b.rodata:
-        sb_push_byte(mut(elf), rb)
+    elf = bytes_new(rx_filesz + 16)
+    bytes_append(mut(elf), as_bytes(sb_view(hdr)))
+    bytes_append(mut(elf), span(b.code, 0, code_len))
+    bytes_append(mut(elf), span(b.rodata, 0, ro_len))
 
-    fs_write_bytes(out_path, sb_view(elf))
+    fs_write_bytes(out_path, elf)
     cmd = proc_cmd("chmod")
     proc_arg(mut(cmd), "+x")
     proc_arg(mut(cmd), out_path)

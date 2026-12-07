@@ -5,7 +5,8 @@ instructions directly into a byte buffer with label/call/rodata/data backpatchin
 Zero external assembler, zero libc, zero clang/gcc/lld required.
 """
 
-from pa_tables import SymTab, lut_x64_arg_reg, sym_new
+from libpa.string import sb_len, sb_new, sb_push, sb_view
+from pa_tables import SymTab, lut_x64_arg_reg, sym_get_or, sym_new, sym_set
 
 # x86-64 GPR encodings (4-bit: bit3 = REX extension)
 RAX = 0
@@ -58,6 +59,8 @@ class X64Buf:
     lbl_fix_at: Vec[int]
     lbl_fix_id: Vec[int]
     fn_offs: SymTab
+    call_names: StrBuf
+    call_sym_offs: SymTab
     call_fix_at: Vec[int]
     call_fix_name_s: Vec[int]
     call_fix_name_n: Vec[int]
@@ -76,6 +79,8 @@ def x64_new() -> X64Buf:
         lbl_fix_at=[],
         lbl_fix_id=[],
         fn_offs=sym_new(64),
+        call_names=sb_new(1024),
+        call_sym_offs=sym_new(128),
         call_fix_at=[],
         call_fix_name_s=[],
         call_fix_name_n=[],
@@ -124,6 +129,17 @@ def _modrm(m, reg, rm) -> int:
 
 
 def _emit_mem_disp(b, reg, base, disp) -> void:
+    if disp == 0 and (base & 7) != 5:
+        x64_u8(mut(b), _modrm(0, reg, base))
+        if (base & 7) == 4:
+            x64_u8(mut(b), 0x24)
+        return
+    if disp >= -128 and disp <= 127:
+        x64_u8(mut(b), _modrm(1, reg, base))
+        if (base & 7) == 4:
+            x64_u8(mut(b), 0x24)
+        x64_u8(mut(b), disp & 255)
+        return
     x64_u8(mut(b), _modrm(2, reg, base))
     if (base & 7) == 4:
         x64_u8(mut(b), 0x24)
@@ -187,6 +203,18 @@ def x64_mov_rr(b, dst, src) -> void:
 
 
 def x64_mov_ri(b, dst, imm) -> void:
+    if imm >= 0 and imm <= 0x7FFFFFFF:
+        if dst >= 8:
+            x64_u8(mut(b), 0x41)
+        x64_u8(mut(b), 0xB8 + (dst & 7))
+        x64_u32(mut(b), imm)
+        return
+    if imm >= -2147483648 and imm < 0:
+        x64_u8(mut(b), _rex(1, 0, dst))
+        x64_u8(mut(b), 0xC7)
+        x64_u8(mut(b), _modrm(3, 0, dst))
+        x64_u32(mut(b), imm)
+        return
     x64_u8(mut(b), _rex(1, 0, dst))
     x64_u8(mut(b), 0xB8 + (dst & 7))
     x64_u64(mut(b), imm)
@@ -302,23 +330,38 @@ def x64_imul_rr(b, dst, src) -> void:
 
 def x64_add_ri(b, dst, imm32) -> void:
     x64_u8(mut(b), _rex(1, 0, dst))
-    x64_u8(mut(b), 0x81)
-    x64_u8(mut(b), _modrm(3, 0, dst))
-    x64_u32(mut(b), imm32)
+    if imm32 >= -128 and imm32 <= 127:
+        x64_u8(mut(b), 0x83)
+        x64_u8(mut(b), _modrm(3, 0, dst))
+        x64_u8(mut(b), imm32 & 255)
+    else:
+        x64_u8(mut(b), 0x81)
+        x64_u8(mut(b), _modrm(3, 0, dst))
+        x64_u32(mut(b), imm32)
 
 
 def x64_sub_ri(b, dst, imm32) -> void:
     x64_u8(mut(b), _rex(1, 0, dst))
-    x64_u8(mut(b), 0x81)
-    x64_u8(mut(b), _modrm(3, 5, dst))
-    x64_u32(mut(b), imm32)
+    if imm32 >= -128 and imm32 <= 127:
+        x64_u8(mut(b), 0x83)
+        x64_u8(mut(b), _modrm(3, 5, dst))
+        x64_u8(mut(b), imm32 & 255)
+    else:
+        x64_u8(mut(b), 0x81)
+        x64_u8(mut(b), _modrm(3, 5, dst))
+        x64_u32(mut(b), imm32)
 
 
 def x64_cmp_ri(b, dst, imm32) -> void:
     x64_u8(mut(b), _rex(1, 0, dst))
-    x64_u8(mut(b), 0x81)
-    x64_u8(mut(b), _modrm(3, 7, dst))
-    x64_u32(mut(b), imm32)
+    if imm32 >= -128 and imm32 <= 127:
+        x64_u8(mut(b), 0x83)
+        x64_u8(mut(b), _modrm(3, 7, dst))
+        x64_u8(mut(b), imm32 & 255)
+    else:
+        x64_u8(mut(b), 0x81)
+        x64_u8(mut(b), _modrm(3, 7, dst))
+        x64_u32(mut(b), imm32)
 
 
 def x64_neg(b, reg) -> void:
@@ -405,7 +448,11 @@ def x64_call_lbl(b, lid) -> void:
 def x64_call_name(b, name) -> void:
     x64_u8(mut(b), 0xE8)
     b.call_fix_at.append(len(b.code))
-    ns = x64_add_rodata_raw(mut(b), name)
+    ns = sym_get_or(b.call_sym_offs, name, -1)
+    if ns < 0:
+        ns = sb_len(b.call_names)
+        sb_push(mut(b.call_names), name)
+        sym_set(mut(b.call_sym_offs), name, ns)
     b.call_fix_name_s.append(ns)
     b.call_fix_name_n.append(len(name))
     x64_u32(mut(b), 0)

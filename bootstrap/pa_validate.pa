@@ -461,27 +461,70 @@ def propagate_mut_call(src, ctx, vctx, fn_nid, call_nid, mask) -> int:
     return out
 
 
+def _call_has_mut_arg(src, ctx, call_nid) -> bool:
+    nd = ctx.nodes[call_nid]
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        vid = int(and_.a) if int(and_.tag) == ND_KW_ARG else aid
+        if is_mut_call_node(src=src, ctx=ctx, nid=vid):
+            return True
+    return False
+
+
+def _scan_fn_direct_mut_and_calls(src, ctx, fn_nid, mc_fn, mc_call, fi) -> int:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    total = int(fn.extra_len)
+    stack = [0] * 0
+    for i in range(pcount, total):
+        stack.append(int(ctx.extra[ex + i]))
+    mask = 0
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            mask = mark_target_mut(src=src, ctx=ctx, fn_nid=fn_nid, tgt_nid=int(nd.a), mask=mask)
+        elif tg == ND_CALL:
+            mask = direct_call_mut_mask(src=src, ctx=ctx, fn_nid=fn_nid, call_nid=nid, mask=mask)
+            if pcount > 0 and int(ctx.nodes[int(nd.a)].tag) == ND_NAME and _call_has_mut_arg(src=src, ctx=ctx, call_nid=nid):
+                mc_fn.append(int32(fi))
+                mc_call.append(int32(nid))
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return mask
+
+
 def compute_all_mut_masks(src, ctx, vctx) -> void:
     nf = len(vctx.funcs)
+    mc_fn = [int32(0)] * 0
+    mc_call = [int32(0)] * 0
     for fi in range(nf):
-        vctx.funcs[fi].mut_mask = direct_mut_mask(src=src, ctx=ctx, fn_nid=int(vctx.funcs[fi].node_id))
+        vctx.funcs[fi].mut_mask = _scan_fn_direct_mut_and_calls(
+            src=src,
+            ctx=ctx,
+            fn_nid=int(vctx.funcs[fi].node_id),
+            mc_fn=mut(mc_fn),
+            mc_call=mut(mc_call),
+            fi=fi,
+        )
+    nc = len(mc_call)
     changed = True
     while changed:
         changed = False
-        for fi in range(nf):
-            fn_nid = int(vctx.funcs[fi].node_id)
-            fn = ctx.nodes[fn_nid]
+        for k in range(nc):
+            fi = int(mc_fn[k])
             old_m = vctx.funcs[fi].mut_mask
-            new_m = old_m
-            stack = [0] * 0
-            ex = int(fn.extra_start)
-            for i in range(int(fn.a), int(fn.extra_len)):
-                stack.append(int(ctx.extra[ex + i]))
-            while len(stack) > 0:
-                nid = stack.pop()
-                if int(ctx.nodes[nid].tag) == ND_CALL:
-                    new_m = propagate_mut_call(src=src, ctx=ctx, vctx=vctx, fn_nid=fn_nid, call_nid=nid, mask=new_m)
-                push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+            new_m = propagate_mut_call(
+                src=src,
+                ctx=ctx,
+                vctx=vctx,
+                fn_nid=int(vctx.funcs[fi].node_id),
+                call_nid=int(mc_call[k]),
+                mask=old_m,
+            )
             if new_m != old_m:
                 vctx.funcs[fi].mut_mask = new_m
                 changed = True
