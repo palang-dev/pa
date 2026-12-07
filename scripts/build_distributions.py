@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
@@ -90,7 +91,9 @@ Changelog = "https://github.com/palang-dev/pa/blob/main/CHANGELOG.md"
 def _run_build(stage_dir: Path, out_dir: Path, *, wheel_only: bool = False) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pa_dist_out_") as tmp_out:
-        cmd = [sys.executable, "-m", "build", "--no-isolation", "--outdir", tmp_out]
+        cmd = [sys.executable, "-m", "build", "--outdir", tmp_out]
+        if importlib.util.find_spec("setuptools") is not None:
+            cmd.append("--no-isolation")
         if wheel_only:
             cmd.append("--wheel")
         cmd.append(str(stage_dir))
