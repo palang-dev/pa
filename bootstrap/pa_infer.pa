@@ -2,6 +2,7 @@
 
 from libpa.map import map_str_int
 from libpa.string import str_parse_i64
+from pa_prim_table import prim_find
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -49,17 +50,31 @@ TY_F32 = 7
 TY_U32 = 8
 TY_U64 = 9
 
-# String type codes
+# String & bytes type codes
 TY_STR = 10
 TY_STRING = 11
+TY_BYTES_VIEW = 12
+TY_BYTES = 13
 
-# Opaque C handle type codes
+# Opaque C handle type codes (20..37)
 TY_JW = 20
 TY_SB = 21
 TY_MAP_STR_INT = 22
 TY_MAP_INT_INT = 23
-TY_PROC_CMD = 24
-TY_PROC_RES = 25
+TY_MAP_STR_F64 = 24
+TY_MAP_STR_STR = 25
+TY_MAP_INT_F64 = 26
+TY_PROC_CMD = 27
+TY_PROC_RES = 28
+TY_ARENA = 29
+TY_JSON_DOC = 30
+TY_CSV_DOC = 31
+TY_CSV_WRITER = 32
+TY_FILE = 33
+TY_DIR_LIST = 34
+TY_FS_DIR = 35
+TY_HTTP_RESP = 36
+TY_TCP_STREAM = 37
 
 # Composite type bases: Struct(id)=1000+id; Vec[T]=10000+T; Span[T]=20000+T
 TY_STRUCT_BASE = 1000
@@ -159,11 +174,27 @@ def is_struct_ty(ty) -> bool:
 
 
 def is_str_ty(ty) -> bool:
-    return ty == TY_STR or ty == TY_STRING
+    return ty == TY_STR or ty == TY_STRING or ty == TY_BYTES_VIEW or ty == TY_BYTES
 
 
 def is_handle_ty(ty) -> bool:
-    return ty >= TY_JW and ty <= TY_PROC_RES
+    return ty >= TY_JW and ty <= TY_TCP_STREAM
+
+
+def is_map_ty(ty) -> bool:
+    return ty >= TY_MAP_STR_INT and ty <= TY_MAP_INT_F64
+
+
+def map_key_is_str(ty) -> bool:
+    return ty == TY_MAP_STR_INT or ty == TY_MAP_STR_F64 or ty == TY_MAP_STR_STR
+
+
+def map_val_ty(ty) -> int:
+    if ty == TY_MAP_STR_F64 or ty == TY_MAP_INT_F64:
+        return TY_F64
+    if ty == TY_MAP_STR_STR:
+        return TY_STR
+    return TY_I64
 
 
 def is_int_ty(ty) -> bool:
@@ -198,7 +229,7 @@ def struct_has_owned(ic, st_id) -> bool:
     fs = int(sd.field_start)
     for i in range(int(sd.field_len)):
         ft = int(ic.fields[fs + i].ty)
-        if is_vec_ty(ft) or ft == TY_STRING or is_handle_ty(ft):
+        if is_vec_ty(ft) or ft == TY_STRING or ft == TY_BYTES or is_handle_ty(ft):
             return True
         if is_struct_ty(ft) and struct_has_owned(ic, ft - TY_STRUCT_BASE):
             return True
@@ -206,7 +237,7 @@ def struct_has_owned(ic, st_id) -> bool:
 
 
 def is_owned_ty(ic, ty) -> bool:
-    if is_vec_ty(ty) or ty == TY_STRING or is_handle_ty(ty):
+    if is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES or is_handle_ty(ty):
         return True
     if is_struct_ty(ty):
         return struct_has_owned(ic, ty - TY_STRUCT_BASE)
@@ -251,14 +282,7 @@ def _parse_ann_scalar(nm) -> int:
     return TY_UNK
 
 
-def _parse_ann_name(ic, nm) -> int:
-    sc = _parse_ann_scalar(nm)
-    if sc != TY_UNK:
-        return sc
-    if nm == "str" or nm == "str_view":
-        return TY_STR
-    if nm == "String":
-        return TY_STRING
+def _parse_ann_handle(nm) -> int:
     if nm == "JsonWriter":
         return TY_JW
     if nm == "StrBuf":
@@ -267,6 +291,42 @@ def _parse_ann_name(ic, nm) -> int:
         return TY_PROC_CMD
     if nm == "ProcResult":
         return TY_PROC_RES
+    if nm == "Arena":
+        return TY_ARENA
+    if nm == "JsonDoc":
+        return TY_JSON_DOC
+    if nm == "CsvDoc":
+        return TY_CSV_DOC
+    if nm == "CsvWriter":
+        return TY_CSV_WRITER
+    if nm == "File":
+        return TY_FILE
+    if nm == "DirList":
+        return TY_DIR_LIST
+    if nm == "FsDir":
+        return TY_FS_DIR
+    if nm == "HttpResponse":
+        return TY_HTTP_RESP
+    if nm == "TcpStream":
+        return TY_TCP_STREAM
+    return TY_UNK
+
+
+def _parse_ann_name(ic, nm) -> int:
+    sc = _parse_ann_scalar(nm)
+    if sc != TY_UNK:
+        return sc
+    if nm == "str" or nm == "str_view":
+        return TY_STR
+    if nm == "String":
+        return TY_STRING
+    if nm == "bytes_view":
+        return TY_BYTES_VIEW
+    if nm == "Bytes":
+        return TY_BYTES
+    ht = _parse_ann_handle(nm)
+    if ht != TY_UNK:
+        return ht
     if ic.struct_map.has(nm):
         return TY_STRUCT_BASE + ic.struct_map[nm]
     return TY_UNK
@@ -287,10 +347,17 @@ def _parse_ann_subscript(src, ctx, ic, nd) -> int:
             return TY_SPAN_BASE + et
     if hnm == "Map":
         sub = ctx.nodes[int(nd.b)]
-        if int(sub.extra_len) >= 1:
+        if int(sub.extra_len) >= 2:
             k_ty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(ctx.extra[int(sub.extra_start)]))
+            v_ty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(ctx.extra[int(sub.extra_start) + 1]))
             if is_str_ty(k_ty):
+                if v_ty == TY_F64:
+                    return TY_MAP_STR_F64
+                if is_str_ty(v_ty):
+                    return TY_MAP_STR_STR
                 return TY_MAP_STR_INT
+            if v_ty == TY_F64:
+                return TY_MAP_INT_F64
             return TY_MAP_INT_INT
         return TY_MAP_STR_INT
     return TY_UNK
@@ -419,6 +486,8 @@ def collect_sigs(src, ctx, ic) -> void:
         if int(nd.tag) == ND_FUNC_DEF:
             t = ctx.toks[int(nd.tok_idx)]
             nm = src[int(t.start):int(t.start) + int(t.length)]
+            if ic.fn_map.has(nm):
+                continue
             fidx = len(ic.funcs)
             ic.fn_map.set(nm, fidx)
             pstart = len(ic.params)
@@ -450,14 +519,28 @@ def collect_sigs(src, ctx, ic) -> void:
                     break
 
 
-def _widen_param_ty(cur_pt, arg_ty) -> int:
-    # Unannotated string params widen to borrowed str_view so both str_view & String pass cleanly
-    eff = TY_STR if arg_ty == TY_STRING else arg_ty
+def _widen_param_ty(cur_pt, arg_ty, is_mut_arg) -> int:
+    # Unannotated borrowed string/bytes params widen to views unless explicitly passed via mut()
+    eff = arg_ty
+    if not is_mut_arg:
+        if arg_ty == TY_STRING:
+            eff = TY_STR
+        elif arg_ty == TY_BYTES:
+            eff = TY_BYTES_VIEW
     if cur_pt == TY_UNK:
         return TY_I64 if (eff == TY_I32 or eff == TY_U8) else eff
     if is_int_ty(cur_pt) or cur_pt == TY_F64:
         return promote_ty(cur_pt, eff)
     return cur_pt
+
+
+def _is_mut_call_node(src, ctx, aid) -> bool:
+    nd = ctx.nodes[aid]
+    if int(nd.tag) == ND_KW_ARG:
+        nd = ctx.nodes[int(nd.a)]
+    if int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+        return _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)) == "mut"
+    return False
 
 
 def _infer_user_call(src, ctx, ic, cidx, ex, nargs, arg_tys, changed_box) -> int:
@@ -481,11 +564,97 @@ def _infer_user_call(src, ctx, ic, cidx, ex, nargs, arg_tys, changed_box) -> int
             pos_i = pos_i + 1
         if p_i >= 0 and p_i < plen and arg_tys[i] != TY_UNK:
             cur_pt = int(ic.params[ps + p_i].ty)
-            new_pt = _widen_param_ty(cur_pt, arg_tys[i])
+            new_pt = _widen_param_ty(cur_pt, arg_tys[i], _is_mut_call_node(src, ctx, aid))
             if new_pt != cur_pt:
                 ic.params[ps + p_i].ty = int32(new_pt)
                 changed_box[0] = 1
     return int(ic.funcs[cidx].ret_ty)
+
+
+def _prim_rc_to_ty_a(rc) -> int:
+    if rc == 118:
+        return TY_VOID
+    if rc == 105:
+        return TY_I64
+    if rc == 117:
+        return TY_U64
+    if rc == 102:
+        return TY_F64
+    if rc == 98 or rc == 66:
+        return TY_BOOL
+    if rc == 83:
+        return TY_STRING
+    if rc == 89:
+        return TY_BYTES
+    if rc == 115:
+        return TY_STR
+    if rc == 121:
+        return TY_BYTES_VIEW
+    if rc == 85:
+        return TY_SPAN_BASE + TY_U8
+    return -1
+
+
+def _prim_rc_to_ty_b(rc) -> int:
+    if rc == 65:
+        return TY_ARENA
+    if rc == 74:
+        return TY_JSON_DOC
+    if rc == 106:
+        return TY_JW
+    if rc == 67:
+        return TY_CSV_DOC
+    if rc == 99:
+        return TY_CSV_WRITER
+    if rc == 70:
+        return TY_FILE
+    if rc == 68:
+        return TY_DIR_LIST
+    if rc == 100:
+        return TY_FS_DIR
+    if rc == 87:
+        return TY_SB
+    if rc == 72:
+        return TY_HTTP_RESP
+    if rc == 84:
+        return TY_TCP_STREAM
+    if rc == 80:
+        return TY_PROC_CMD
+    if rc == 82:
+        return TY_PROC_RES
+    return -1
+
+
+def _prim_rc_to_ty(rc) -> int:
+    a = _prim_rc_to_ty_a(rc)
+    if a >= 0:
+        return a
+    b = _prim_rc_to_ty_b(rc)
+    if b >= 0:
+        return b
+    if rc == 49:
+        return TY_MAP_STR_INT
+    if rc == 50:
+        return TY_MAP_STR_F64
+    if rc == 51:
+        return TY_MAP_STR_STR
+    if rc == 52:
+        return TY_MAP_INT_INT
+    if rc == 53:
+        return TY_MAP_INT_F64
+    return -1
+
+
+def _infer_prim_ret_ty(cname) -> int:
+    desc = prim_find(cname)
+    if len(desc) == 0:
+        return -1
+    # desc format: <c_name>:<ret_ch>:<arg_chs>
+    n = len(desc)
+    for i in range(n):
+        if int(desc[i]) == 58 and i + 1 < n:
+            return _prim_rc_to_ty(int(desc[i + 1]))
+    return -1
 
 
 def _infer_libpa_call_io_json(cname) -> int:
@@ -572,6 +741,10 @@ def _infer_cast_builtin(cname) -> int:
 def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
     if cname == "mut" and nargs >= 1:
         return arg_tys[0]
+    if cname == "span":
+        if nargs >= 1 and (arg_tys[0] == TY_BYTES or arg_tys[0] == TY_BYTES_VIEW):
+            return TY_BYTES_VIEW
+        return TY_STR
     ct = _infer_cast_builtin(cname)
     if ct >= 0:
         return ct
@@ -583,21 +756,21 @@ def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
     mt = _infer_math_call(cname=cname, nargs=nargs, arg_tys=arg_tys)
     if mt >= 0:
         return mt
+    pt = _infer_prim_ret_ty(cname)
+    if pt >= 0:
+        return pt
     if ic.struct_map.has(cname):
         return TY_STRUCT_BASE + ic.struct_map[cname]
-    l1 = _infer_libpa_call_io_json(cname)
-    if l1 >= 0:
-        return l1
-    return _infer_libpa_call_rest(cname)
+    return -1
 
 
 def _infer_method_call(recv_ty, meth) -> int:
     if meth == "pop":
         return vec_elem_ty(recv_ty)
-    if meth == "has":
+    if meth == "has" or meth == "delete":
         return TY_BOOL
     if meth == "get":
-        return TY_I64
+        return map_val_ty(recv_ty)
     return TY_VOID
 
 
@@ -634,7 +807,10 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
             arg_tys=arg_tys,
             changed_box=mut(changed_box),
         )
-    return TY_UNK
+    l1 = _infer_libpa_call_io_json(cname)
+    if l1 >= 0:
+        return l1
+    return _infer_libpa_call_rest(cname)
 
 
 def infer_binop(src, ctx, ic, fn_idx, nid, changed_box) -> int:
@@ -667,8 +843,8 @@ def _infer_subscript(src, ctx, ic, fn_idx, nd, changed_box) -> int:
     infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
     if is_str_ty(bt):
         return TY_U8
-    if bt == TY_MAP_STR_INT or bt == TY_MAP_INT_INT:
-        return TY_I64
+    if is_map_ty(bt):
+        return map_val_ty(bt)
     return seq_elem_ty(bt)
 
 

@@ -49,12 +49,11 @@ from pa_ast import (
 )
 from pa_infer import (
     TY_BOOL,
+    TY_BYTES,
     TY_F32,
     TY_F64,
     TY_I32,
     TY_I64,
-    TY_MAP_INT_INT,
-    TY_MAP_STR_INT,
     TY_STR,
     TY_STRING,
     TY_STRUCT_BASE,
@@ -65,6 +64,7 @@ from pa_infer import (
     TY_VOID,
     is_float_ty,
     is_handle_ty,
+    is_map_ty,
     is_owned_ty,
     is_scalar_struct,
     is_span_ty,
@@ -98,7 +98,7 @@ from pa_ir import (
     cg_unescaped_len,
 )
 from pa_math_emit import emit_math_call, emit_math_decls, emit_vec_reduce
-from pa_stdlib_emit import emit_map_index_get, emit_map_method, emit_stdlib_call, emit_stdlib_decls
+from pa_stdlib_emit import emit_map_index_get, emit_map_method, emit_stdlib_call_ex, emit_stdlib_decls
 
 
 def _cg_ts(src, ctx, tok_idx) -> str_view:
@@ -913,7 +913,7 @@ def emit_struct_ctor_clean(src, ctx, ic, cg, call_nid, st_id) -> int:
 
 def _emit_len_builtin(src, ctx, ic, cg, a0) -> int:
     at = int(ic.expr_ty[a0])
-    if is_vec_ty(at) or at == TY_STRING:
+    if is_vec_ty(at) or at == TY_STRING or at == TY_BYTES:
         vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
         pl = cg_next_reg(mut(cg))
         lr = cg_next_reg(mut(cg))
@@ -927,7 +927,7 @@ def _emit_len_builtin(src, ctx, ic, cg, a0) -> int:
         cg_push_reg(mut(cg), pl)
         sb_push(mut(cg.ir), "\n")
         return lr
-    if at == TY_MAP_STR_INT or at == TY_MAP_INT_INT:
+    if is_map_ty(at):
         mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
         lr = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
@@ -1082,6 +1082,37 @@ def _emit_seq_ptr_len(src, ctx, ic, cg, nid, out_p, out_n) -> int:
     return el_ty
 
 
+def _emit_builtin_math_or_stdlib(src, ctx, ic, cg, nid, cname) -> int:
+    nd = ctx.nodes[nid]
+    ex = int(nd.extra_start)
+    arg_regs = [0] * 0
+    arg_tys = [0] * 0
+    mut_ptrs = [0] * 0
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        vnd = ctx.nodes[val_id]
+        is_mut_vec = False
+        if int(vnd.tag) == ND_CALL and int(ctx.nodes[int(vnd.a)].tag) == ND_NAME:
+            if _cg_ts(src, ctx, int(ctx.nodes[int(vnd.a)].tok_idx)) == "mut":
+                inner_id = int(ctx.extra[int(vnd.extra_start)])
+                it_ = int(ic.expr_ty[inner_id])
+                if it_ == TY_BYTES or it_ == TY_STRING or is_vec_ty(it_):
+                    is_mut_vec = True
+                    mp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=inner_id)
+                    arg_regs.append(mp)
+                    arg_tys.append(it_)
+                    mut_ptrs.append(mp)
+        if not is_mut_vec:
+            arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=val_id))
+            arg_tys.append(int(ic.expr_ty[val_id]))
+            mut_ptrs.append(0)
+    mr = emit_math_call(cg=mut(cg), cname=cname, regs=arg_regs, tys=arg_tys)
+    if mr >= 0:
+        return mr
+    return emit_stdlib_call_ex(cg=mut(cg), cname=cname, regs=arg_regs, tys=arg_tys, mut_ptrs=mut_ptrs)
+
+
 def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
     nd = ctx.nodes[nid]
     ex = int(nd.extra_start)
@@ -1118,18 +1149,7 @@ def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
         r0c = cg_coerce(cg=mut(cg), r=r0, from_ty=t0, to_ty=ty)
         r1c = cg_coerce(cg=mut(cg), r=r1, from_ty=t1, to_ty=ty)
         return _emit_minmax(cg=mut(cg), is_min=(cname == "min"), ty=ty, r0=r0c, r1=r1c)
-
-    arg_regs = [0] * 0
-    arg_tys = [0] * 0
-    for i in range(int(nd.extra_len)):
-        aid = int(ctx.extra[ex + i])
-        val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
-        arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=val_id))
-        arg_tys.append(int(ic.expr_ty[val_id]))
-    mr = emit_math_call(cg=mut(cg), cname=cname, regs=arg_regs, tys=arg_tys)
-    if mr >= 0:
-        return mr
-    return emit_stdlib_call(cg=mut(cg), cname=cname, regs=arg_regs, tys=arg_tys)
+    return _emit_builtin_math_or_stdlib(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
 
 
 def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
@@ -1210,7 +1230,7 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
     if int(cal.tag) == ND_ATTR:
         meth = _cg_ts(src, ctx, int(cal.tok_idx))
         rty = int(ic.expr_ty[int(cal.a)])
-        if rty == TY_MAP_STR_INT or rty == TY_MAP_INT_INT:
+        if is_map_ty(rty):
             mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
             arg_regs = [0] * 0
             arg_tys = [0] * 0
@@ -1478,7 +1498,7 @@ def _emit_subscript_expr(src, ctx, ic, cg, nid) -> int:
         cg_push_reg(mut(cg), ep)
         sb_push(mut(cg.ir), "\n")
         return bv
-    if bt == TY_MAP_STR_INT or bt == TY_MAP_INT_INT:
+    if is_map_ty(bt):
         mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
         kr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=sub_nid)
         return emit_map_index_get(cg=mut(cg), recv_ty=bt, m_r=mr, k_r=kr, k_ty=int(ic.expr_ty[sub_nid]))
@@ -1588,7 +1608,7 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         sb_push(mut(cg.ir), "\n")
     elif tg == ND_SUBSCRIPT:
         bt = int(ic.expr_ty[int(tnd.a)])
-        if bt == TY_MAP_STR_INT or bt == TY_MAP_INT_INT:
+        if is_map_ty(bt):
             mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(tnd.a))
             kr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(tnd.b))
             regs = [0] * 0
@@ -2243,7 +2263,7 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
             sb_push(mut(cg.ir), " = alloca ")
             cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
             sb_push(mut(cg.ir), "\n")
-            if is_vec_ty(lt) or is_struct_ty(lt) or lt == TY_STRING or is_handle_ty(lt):
+            if is_vec_ty(lt) or is_struct_ty(lt) or lt == TY_STRING or lt == TY_BYTES or is_handle_ty(lt):
                 sb_push(mut(cg.ir), "  store ")
                 cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
                 sb_push(mut(cg.ir), " zeroinitializer, ptr %v")

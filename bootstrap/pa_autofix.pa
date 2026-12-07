@@ -1,0 +1,224 @@
+"""Stage 4b Bootstrap pure-Pa zero-Python AST autofixer (`pac_mini check --fix`).
+
+Supports deterministic mechanical repairs directly on source byte spans:
+  1. Remove redundant `import math` / `from math import ...` (PA_E001)
+  2. Wrap missing `mut(...)` on callsites to functions that mutate that param (PA_E050)
+  3. Rewrite negative literal index `arr[-k]` -> `arr[len(arr) - k]` (PA_E073)
+"""
+
+from libpa.string import sb_new, sb_push, sb_to_str
+from pa_ast import (
+    ND_CALL,
+    ND_IMPORT,
+    ND_IMPORT_FROM,
+    ND_INT,
+    ND_KW_ARG,
+    ND_NAME,
+    ND_SUBSCRIPT,
+    ND_UNARY,
+    TK_MINUS,
+)
+
+FIX_DEL_LINE = 1
+FIX_WRAP_MUT = 2
+FIX_NEG_IDX = 3
+
+
+@struct
+class FixPatch:
+    start: int32
+    end: int32
+    kind: int32
+    aux_start: int32
+    aux_len: int32
+    num_start: int32
+    num_len: int32
+
+
+@struct
+class FixResult:
+    source: String
+    applied: int
+
+
+def _tok_str(src, ctx, ti) -> str_view:
+    t = ctx.toks[ti]
+    s = int(t.start)
+    return src[s:s + int(t.length)]
+
+
+def _line_bounds(src, byte_pos, out_s, out_e) -> void:
+    n = len(src)
+    s = byte_pos
+    while s > 0 and int(src[s - 1]) != 10:
+        s = s - 1
+    e = byte_pos
+    while e < n and int(src[e]) != 10:
+        e = e + 1
+    if e < n and int(src[e]) == 10:
+        e = e + 1
+    out_s[0] = s
+    out_e[0] = e
+
+
+def _expr_span(src, ctx, nid, out_s, out_e) -> bool:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        t = ctx.toks[int(nd.tok_idx)]
+        out_s[0] = int(t.start)
+        out_e[0] = int(t.start) + int(t.length)
+        return True
+    if tg == ND_UNARY:
+        t0 = ctx.toks[int(nd.tok_idx)]
+        t1 = ctx.toks[int(ctx.nodes[int(nd.a)].tok_idx)]
+        out_s[0] = int(t0.start)
+        out_e[0] = int(t1.start) + int(t1.length)
+        return True
+    return False
+
+
+def _collect_math_import_fixes(src, ctx, patches) -> void:
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        mod_ti = -1
+        if tg == ND_IMPORT_FROM:
+            mod_ti = int(nd.a)
+        elif tg == ND_IMPORT and int(nd.extra_len) > 0:
+            mod_ti = int(ctx.extra[int(nd.extra_start)])
+        else:
+            continue
+        if mod_ti < 0 or mod_ti >= len(ctx.toks):
+            continue
+        if _tok_str(src, ctx, mod_ti) == "math":
+            ls = [0]
+            le = [0]
+            _line_bounds(src, int(ctx.toks[int(nd.tok_idx)].start), mut(ls), mut(le))
+            patches.append(FixPatch(
+                start=int32(ls[0]),
+                end=int32(le[0]),
+                kind=int32(FIX_DEL_LINE),
+                aux_start=int32(0),
+                aux_len=int32(0),
+                num_start=int32(0),
+                num_len=int32(0),
+            ))
+
+
+def _collect_mut_fixes(src, ctx, vctx, patches) -> void:
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        if int(nd.tag) != ND_CALL:
+            continue
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) != ND_NAME:
+            continue
+        cname = _tok_str(src, ctx, int(cal.tok_idx))
+        if not vctx.fn_index.has(cname):
+            continue
+        mmask = vctx.funcs[vctx.fn_index[cname]].mut_mask
+        if mmask == 0:
+            continue
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            if i >= 63 or ((mmask >> i) & 1) == 0:
+                continue
+            aid = int(ctx.extra[ex + i])
+            val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+            vnd = ctx.nodes[val_id]
+            if int(vnd.tag) == ND_CALL and int(ctx.nodes[int(vnd.a)].tag) == ND_NAME:
+                if _tok_str(src, ctx, int(ctx.nodes[int(vnd.a)].tok_idx)) == "mut":
+                    continue
+            es = [0]
+            ee = [0]
+            if _expr_span(src=src, ctx=ctx, nid=val_id, out_s=mut(es), out_e=mut(ee)):
+                patches.append(FixPatch(
+                    start=int32(es[0]),
+                    end=int32(ee[0]),
+                    kind=int32(FIX_WRAP_MUT),
+                    aux_start=int32(0),
+                    aux_len=int32(0),
+                    num_start=int32(0),
+                    num_len=int32(0),
+                ))
+
+
+def _collect_neg_idx_fixes(src, ctx, patches) -> void:
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        if int(nd.tag) != ND_SUBSCRIPT:
+            continue
+        recv = ctx.nodes[int(nd.a)]
+        idx_nd = ctx.nodes[int(nd.b)]
+        if int(recv.tag) != ND_NAME or int(idx_nd.tag) != ND_UNARY:
+            continue
+        if int(ctx.toks[int(idx_nd.tok_idx)].kind) != TK_MINUS:
+            continue
+        lit = ctx.nodes[int(idx_nd.a)]
+        if int(lit.tag) != ND_INT:
+            continue
+        rt = ctx.toks[int(recv.tok_idx)]
+        mt = ctx.toks[int(idx_nd.tok_idx)]
+        lt = ctx.toks[int(lit.tok_idx)]
+        patches.append(FixPatch(
+            start=mt.start,
+            end=int32(int(lt.start) + int(lt.length)),
+            kind=int32(FIX_NEG_IDX),
+            aux_start=rt.start,
+            aux_len=rt.length,
+            num_start=lt.start,
+            num_len=lt.length,
+        ))
+
+
+def _sort_patches(patches) -> void:
+    n = len(patches)
+    for i in range(1, n):
+        cur = patches[i]
+        j = i - 1
+        while j >= 0 and int(patches[j].start) > int(cur.start):
+            patches[j + 1] = patches[j]
+            j = j - 1
+        patches[j + 1] = cur
+
+
+def autofix_source(src, ctx, vctx) -> FixResult:
+    """Apply deterministic AST-level autofixes to `src` and return repaired source + fix count."""
+    patches = [FixPatch(start=int32(0), end=int32(0), kind=int32(0), aux_start=int32(0), aux_len=int32(0), num_start=int32(0), num_len=int32(0))] * 0
+    _collect_math_import_fixes(src=src, ctx=ctx, patches=mut(patches))
+    _collect_mut_fixes(src=src, ctx=ctx, vctx=vctx, patches=mut(patches))
+    _collect_neg_idx_fixes(src=src, ctx=ctx, patches=mut(patches))
+    if len(patches) == 0:
+        sb0 = sb_new(len(src) + 1)
+        sb_push(mut(sb0), src)
+        return FixResult(source=sb_to_str(sb0), applied=0)
+
+    _sort_patches(mut(patches))
+    out = sb_new(len(src) + 256)
+    pos = 0
+    applied = 0
+    for p in patches:
+        ps = int(p.start)
+        pe = int(p.end)
+        if ps < pos:
+            continue
+        if ps > pos:
+            sb_push(mut(out), src[pos:ps])
+        k = int(p.kind)
+        if k == FIX_WRAP_MUT:
+            sb_push(mut(out), "mut(")
+            sb_push(mut(out), src[ps:pe])
+            sb_push(mut(out), ")")
+        elif k == FIX_NEG_IDX:
+            sb_push(mut(out), "len(")
+            as_ = int(p.aux_start)
+            sb_push(mut(out), src[as_:as_ + int(p.aux_len)])
+            sb_push(mut(out), ") - ")
+            ns = int(p.num_start)
+            sb_push(mut(out), src[ns:ns + int(p.num_len)])
+        pos = pe
+        applied = applied + 1
+    if pos < len(src):
+        sb_push(mut(out), src[pos:len(src)])
+    return FixResult(source=sb_to_str(out), applied=applied)

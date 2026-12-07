@@ -2,20 +2,29 @@
 
 from libpa.string import sb_push, sb_push_byte, sb_push_int
 from pa_infer import (
+    TY_ARENA,
     TY_BOOL,
+    TY_BYTES,
+    TY_BYTES_VIEW,
+    TY_CSV_DOC,
+    TY_CSV_WRITER,
+    TY_DIR_LIST,
     TY_F32,
     TY_F64,
+    TY_FILE,
+    TY_FS_DIR,
+    TY_HTTP_RESP,
     TY_I32,
     TY_I64,
+    TY_JSON_DOC,
     TY_JW,
-    TY_MAP_INT_INT,
-    TY_MAP_STR_INT,
     TY_PROC_CMD,
     TY_PROC_RES,
     TY_SB,
     TY_STR,
     TY_STRING,
     TY_STRUCT_BASE,
+    TY_TCP_STREAM,
     TY_U32,
     TY_U64,
     TY_U8,
@@ -23,6 +32,7 @@ from pa_infer import (
     is_float_ty,
     is_handle_ty,
     is_int_ty,
+    is_map_ty,
     is_span_ty,
     is_str_ty,
     is_struct_ty,
@@ -101,7 +111,7 @@ def cg_emit_cbr(cg, cond_r, lt, lf) -> void:
 
 
 def cg_is_agg(ty) -> bool:
-    return is_vec_ty(ty) or is_struct_ty(ty) or ty == TY_STRING
+    return is_vec_ty(ty) or is_struct_ty(ty) or ty == TY_STRING or ty == TY_BYTES
 
 
 def cg_push_ty_buf(src, ic, buf, ty) -> void:
@@ -119,9 +129,9 @@ def cg_push_ty_buf(src, ic, buf, ty) -> void:
         sb_push(mut(buf), "i1")
     elif ty == TY_VOID:
         sb_push(mut(buf), "void")
-    elif ty == TY_STR or is_span_ty(ty):
+    elif ty == TY_STR or ty == TY_BYTES_VIEW or is_span_ty(ty):
         sb_push(mut(buf), "%View")
-    elif ty == TY_STRING or is_vec_ty(ty):
+    elif ty == TY_STRING or ty == TY_BYTES or is_vec_ty(ty):
         sb_push(mut(buf), "%Vec")
     elif is_handle_ty(ty):
         sb_push(mut(buf), "ptr")
@@ -277,7 +287,7 @@ def _coerce_float_conv(cg, r, from_ty, to_ty) -> int:
 def cg_coerce(cg, r, from_ty, to_ty) -> int:
     if from_ty == to_ty or to_ty == 0 or from_ty == 0:
         return r
-    if (from_ty == TY_STRING and to_ty == TY_STR) or (is_vec_ty(from_ty) and is_span_ty(to_ty)):
+    if (from_ty == TY_STRING or from_ty == TY_BYTES or is_vec_ty(from_ty)) and (to_ty == TY_STR or to_ty == TY_BYTES_VIEW or is_span_ty(to_ty)):
         return _coerce_string_to_view(mut(cg), r)
     if to_ty == TY_BOOL:
         return _coerce_to_bool(mut(cg), r, from_ty)
@@ -321,19 +331,20 @@ def cg_coerce(cg, r, from_ty, to_ty) -> int:
 
 
 def cg_str_ptr_len(cg, r, ty, out_p_box, out_n_box) -> void:
-    """Extract (ptr, i64) regs from a TY_STR (%View) or TY_STRING (%Vec) SSA value."""
+    """Extract (ptr, i64) regs from a %View or %Vec (String/Bytes/Vec) SSA value."""
+    is_vec_rep = ty == TY_STRING or ty == TY_BYTES or is_vec_ty(ty)
     p = cg_next_reg(mut(cg))
     n = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), p)
-    if ty == TY_STRING:
+    if is_vec_rep:
         sb_push(mut(cg.ir), " = extractvalue %Vec ")
     else:
         sb_push(mut(cg.ir), " = extractvalue %View ")
     cg_push_reg(mut(cg), r)
     sb_push(mut(cg.ir), ", 0\n  ")
     cg_push_reg(mut(cg), n)
-    if ty == TY_STRING:
+    if is_vec_rep:
         sb_push(mut(cg.ir), " = extractvalue %Vec ")
     else:
         sb_push(mut(cg.ir), " = extractvalue %View ")
@@ -410,16 +421,34 @@ def _handle_dtor_name(ty) -> str_view:
         return "@pa_jw_free"
     if ty == TY_SB:
         return "@pa_sb_free"
-    if ty == TY_MAP_STR_INT or ty == TY_MAP_INT_INT:
+    if is_map_ty(ty):
         return "@pa_map_free"
     if ty == TY_PROC_CMD:
         return "@pa_proc_cmd_free"
-    return "@pa_proc_res_free"
+    if ty == TY_PROC_RES:
+        return "@pa_proc_res_free"
+    if ty == TY_ARENA:
+        return "@pa_arena_free"
+    if ty == TY_JSON_DOC:
+        return "@pa_json_free"
+    if ty == TY_CSV_DOC:
+        return "@pa_csv_free"
+    if ty == TY_CSV_WRITER:
+        return "@pa_cw_free"
+    if ty == TY_FILE:
+        return "@pa_file_free"
+    if ty == TY_DIR_LIST:
+        return "@pa_dir_list_free"
+    if ty == TY_FS_DIR:
+        return "@pa_fs_dir_free"
+    if ty == TY_HTTP_RESP:
+        return "@pa_http_resp_free"
+    return "@pa_tcp_free"
 
 
 def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
     """Emit deterministic RAII cleanup for an owned value stored at LLVM ptr `%t<ptr_reg>`."""
-    if is_vec_ty(ty) or ty == TY_STRING:
+    if is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES:
         dp_slot = cg_next_reg(mut(cg))
         dp = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
@@ -454,7 +483,7 @@ def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
         fs = int(sd.field_start)
         for j in range(int(sd.field_len)):
             ft = int(ic.fields[fs + j].ty)
-            if is_vec_ty(ft) or ft == TY_STRING or is_handle_ty(ft) or (is_struct_ty(ft) and struct_has_owned(ic, ft - TY_STRUCT_BASE)):
+            if is_vec_ty(ft) or ft == TY_STRING or ft == TY_BYTES or is_handle_ty(ft) or (is_struct_ty(ft) and struct_has_owned(ic, ft - TY_STRUCT_BASE)):
                 fp = cg_next_reg(mut(cg))
                 sb_push(mut(cg.ir), "  ")
                 cg_push_reg(mut(cg), fp)
@@ -470,7 +499,7 @@ def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
 
 def cg_emit_free_slot(src, ic, cg, si, ty) -> void:
     """Emit RAII cleanup for local slot `%v<si>` of type `ty`."""
-    if not (is_vec_ty(ty) or ty == TY_STRING or is_handle_ty(ty) or (is_struct_ty(ty) and struct_has_owned(ic, ty - TY_STRUCT_BASE))):
+    if not (is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES or is_handle_ty(ty) or (is_struct_ty(ty) and struct_has_owned(ic, ty - TY_STRUCT_BASE))):
         return
     p = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")

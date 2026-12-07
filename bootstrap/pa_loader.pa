@@ -12,6 +12,7 @@ from pa_parse import parse_source
 class LoadedProgram:
     merged_src: String
     uses_stdlib: int
+    uses_dl: int
     mod_count: int
 
 
@@ -20,6 +21,7 @@ class LoadState:
     merged: StrBuf
     visited: Map[str_view, int]
     uses_stdlib: int
+    uses_dl: int
     mod_count: int
 
 
@@ -57,10 +59,13 @@ def _handle_libpa_import(src, pctx, mod_ti, inc_dir, stdlib_dir, st) -> void:
         return
     if int(pctx.toks[mod_ti + 1].kind) != TK_DOT or int(pctx.toks[mod_ti + 2].kind) != TK_IDENT:
         return
-    if _tok_text(src, pctx, mod_ti + 2) == "path":
-        pp = path_join(stdlib_dir, "libpa/path.pa")
-        if fs_exists(pp):
-            _load_mod_dfs(file_path=pp, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+    sub = _tok_text(src, pctx, mod_ti + 2)
+    if sub == "compress":
+        st.uses_dl = 1
+    rel = _join_pa_path("libpa", sub)
+    pp = path_join(stdlib_dir, rel)
+    if fs_exists(pp):
+        _load_mod_dfs(file_path=pp, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
 
 
 def _handle_import_node(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, st) -> void:
@@ -107,16 +112,18 @@ def _load_mod_dfs(file_path, inc_dir, stdlib_dir, st) -> void:
 
 
 def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
-    """Recursively load entry_path and all local .pa dependencies in topological order."""
+    """Recursively load entry_path and all local & libpa .pa dependencies in topological order."""
     st = LoadState(
         merged=sb_new(8192),
         visited=map_str_int(),
         uses_stdlib=0,
+        uses_dl=0,
         mod_count=0,
     )
     _load_mod_dfs(file_path=entry_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
     return LoadedProgram(
         merged_src=sb_to_str(st.merged),
         uses_stdlib=st.uses_stdlib,
+        uses_dl=st.uses_dl,
         mod_count=st.mod_count,
     )
