@@ -59,9 +59,9 @@ def _is_exported_node(src, ctx, owner_nid) -> bool:
 
 def _format_struct_sig(src, ctx, sid, sb) -> void:
     nd = ctx.nodes[sid]
-    sb_push(mut(sb), "struct ")
+    sb_push(mut(sb), "@struct ")
     sb_push(mut(sb), _ts(src, ctx, int(nd.tok_idx)))
-    sb_push(mut(sb), "(")
+    sb_push(mut(sb), " { ")
     ex = int(nd.extra_start)
     first = 1
     for j in range(int(nd.extra_len)):
@@ -75,7 +75,7 @@ def _format_struct_sig(src, ctx, sid, sb) -> void:
         sb_push(mut(sb), _ts(src, ctx, int(ft.tok_idx)))
         sb_push(mut(sb), ": ")
         _push_type_expr(src=src, ctx=ctx, nid=int(cnd.b), sb=mut(sb))
-    sb_push(mut(sb), ")")
+    sb_push(mut(sb), " }")
 
 
 def _format_func_sig(src, ctx, sid, sb) -> void:

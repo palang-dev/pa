@@ -306,7 +306,7 @@ def test_stage5_differential_parity_python_vs_selfhosted(
     bin_nat = tmp_path / f"{case_name}_nat"
 
     r_py_b = subprocess.run(
-        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", str(src_pa), "-o", str(bin_py)],
+        [sys.executable, "-m", "pa_lang.cli", "build", "--python-backend", "--mode", "prod", str(src_pa), "-o", str(bin_py)],
         capture_output=True,
         text=True,
         check=False,
@@ -372,7 +372,7 @@ def test_stage5_corpus_parity_features_and_runtime_guards(
 
     bin_py = tmp_path / "corpus_py"
     bin_nat = tmp_path / "corpus_nat"
-    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--mode", "dev", str(src_pa), "-o", str(bin_py)], check=True)
+    subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--python-backend", "--mode", "dev", str(src_pa), "-o", str(bin_py)], check=True)
     subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--native", "--mode", "dev", str(src_pa), "-o", str(bin_nat)], env=env, check=True)
     out_py = subprocess.run([str(bin_py)], capture_output=True, text=True, check=True).stdout
     out_nat = subprocess.run([str(bin_nat)], capture_output=True, text=True, check=True).stdout
@@ -393,4 +393,78 @@ def test_stage5_corpus_parity_features_and_runtime_guards(
     subprocess.run([sys.executable, "-m", "pa_lang.cli", "build", "--native", "--mode", "dev", str(oob_pa), "-o", str(oob_bin)], env=env, check=True)
     r_oob = subprocess.run([str(oob_bin)], capture_output=True, text=True, check=False)
     assert r_oob.returncode == 70 and "IndexError" in r_oob.stderr
+
+
+def test_stage5_default_native_and_python_backend_opt_out(
+    stage5_gen2_compiler: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Plain `pac build/run/check/sig` defaults to self-hosted native; `--python-backend` / `PA_NATIVE=0` opts out."""
+    gen2, _ = stage5_gen2_compiler
+    env = dict(os.environ)
+    env["PA_NATIVE_BIN"] = str(gen2)
+    env.pop("PA_NATIVE", None)
+
+    src_pa = tmp_path / "default_nat.pa"
+    src_pa.write_text(
+        "def sq(x) -> int:\n    return x * x\n\ndef main() -> int:\n    print(sq(7))\n    return 0\n",
+        encoding="utf-8",
+    )
+
+    # 1. Default `pac build --emit-ir` (no --native, no PA_NATIVE) emits pac_mini IR
+    r_def = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--emit-ir", str(src_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "pac_mini" in r_def.stdout
+
+    # 2. `--python-backend` opts out to the Python compiler backend
+    r_py_flag = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--python-backend", "--emit-ir", str(src_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "pac_mini" not in r_py_flag.stdout and "pa_user_main" in r_py_flag.stdout
+
+    # 3. `PA_NATIVE=0` opts out to the Python compiler backend
+    env_off = dict(env, PA_NATIVE="0")
+    r_env_off = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--emit-ir", str(src_pa)],
+        env=env_off,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "pac_mini" not in r_env_off.stdout and "pa_user_main" in r_env_off.stdout
+
+    # 4. Plain `pac run` / `pac check` / `pac sig` all succeed under default native mode
+    r_run = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "run", str(src_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r_run.stdout.strip() == "49"
+    r_chk = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "check", str(src_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r_chk.returncode == 0
+    r_sig = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "sig", "libpa.arena"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "arena_new" in r_sig.stdout
+
 
