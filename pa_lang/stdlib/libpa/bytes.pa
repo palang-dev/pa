@@ -23,8 +23,64 @@ def as_bytes(s) -> bytes_view:
     return __pa_as_bytes(s)
 
 
+def _utf8_check_3(b, i, n) -> bool:
+    if i + 2 >= n:
+        return False
+    c = int(b[i])
+    c1 = int(b[i + 1])
+    c2 = int(b[i + 2])
+    if (c1 & 0xC0) != 0x80 or (c2 & 0xC0) != 0x80:
+        return False
+    if c == 0xE0 and c1 < 0xA0:
+        return False
+    if c == 0xED and c1 >= 0xA0:
+        return False
+    return True
+
+
+def _utf8_check_4(b, i, n) -> bool:
+    if i + 3 >= n:
+        return False
+    c = int(b[i])
+    c1 = int(b[i + 1])
+    c2 = int(b[i + 2])
+    c3 = int(b[i + 3])
+    if (c1 & 0xC0) != 0x80 or (c2 & 0xC0) != 0x80 or (c3 & 0xC0) != 0x80:
+        return False
+    if c == 0xF0 and c1 < 0x90:
+        return False
+    if c > 0xF4 or (c == 0xF4 and c1 > 0x8F):
+        return False
+    return True
+
+
+def _utf8_valid_view(bv) -> bool:
+    n = len(bv)
+    i = 0
+    while i < n:
+        c = int(bv[i])
+        if c < 0x80:
+            i += 1
+        elif (c & 0xE0) == 0xC0:
+            if i + 1 >= n or (int(bv[i + 1]) & 0xC0) != 0x80 or c < 0xC2:
+                return False
+            i += 2
+        elif (c & 0xF0) == 0xE0:
+            if not _utf8_check_3(bv, i, n):
+                return False
+            i += 3
+        elif (c & 0xF8) == 0xF0:
+            if not _utf8_check_4(bv, i, n):
+                return False
+            i += 4
+        else:
+            return False
+    return True
+
+
 def is_valid_utf8(b) -> bool:
-    return __pa_utf8_valid(b)
+    bv = __pa_as_bytes(b)
+    return _utf8_valid_view(bv)
 
 
 def from_utf8(b) -> str_view:
@@ -62,36 +118,212 @@ def bytes_ends_with(b, suffix) -> bool:
     return __pa_bytes_cmp(span(b, bn - sn, sn), suffix) == 0
 
 
+def _hex_dec_val(c) -> int:
+    if c < 0 or c >= 128:
+        return 255
+    tbl = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+    return int(tbl[c])
+
+
+def _b64_dec_val(c, url_safe) -> int:
+    if c < 0 or c >= 128:
+        return 255
+    if url_safe:
+        utbl = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x3e\xff\xff\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\xff\xff\xff\xff\x3f\xff\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\xff\xff\xff\xff\xff"
+        return int(utbl[c])
+    stbl = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x3e\xff\xff\xff\x3f\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\xff\xff\xff\xff\xff\xff\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\xff\xff\xff\xff\xff"
+    return int(stbl[c])
+
+
+def _is_url_unreserved(c) -> bool:
+    if c < 0 or c >= 128:
+        return False
+    tbl = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x01\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x01\x00"
+    return int(tbl[c]) != 0
+
+
 def bytes_to_hex(b) -> String:
-    return __pa_bytes_to_hex(b)
+    bv = __pa_as_bytes(b)
+    n = len(bv)
+    lut = b"0123456789abcdef"
+    sb = __pa_sb_new(n * 2)
+    for i in range(n):
+        v = int(bv[i])
+        __pa_sb_push_byte(mut(sb), lut[(v >> 4) & 15])
+        __pa_sb_push_byte(mut(sb), lut[v & 15])
+    return __pa_sb_to_str(sb)
 
 
 def bytes_from_hex(s) -> Bytes:
-    return __pa_bytes_from_hex(s)
+    bv = __pa_as_bytes(s)
+    n = len(bv)
+    __pa_io_set_err(0, "")
+    if (n & 1) != 0:
+        __pa_io_set_err(-22, "ValueError: hex string length must be even")
+        return __pa_bytes_new(0)
+    out_n = n // 2
+    buf = [u8(0)] * out_n
+    for i in range(out_n):
+        hi = _hex_dec_val(int(bv[i * 2]))
+        lo = _hex_dec_val(int(bv[i * 2 + 1]))
+        if hi == 255 or lo == 255:
+            __pa_io_set_err(-22, "ValueError: invalid hex character")
+            return __pa_bytes_new(0)
+        buf[i] = u8((hi << 4) | lo)
+    return __pa_bytes_from_view(buf)
+
+
+def _b64_encode_impl(bv, url_safe) -> String:
+    tbl = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" if url_safe else b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    n = len(bv)
+    sb = __pa_sb_new(((n + 2) // 3) * 4)
+    i = 0
+    while i + 3 <= n:
+        v = (int(bv[i]) << 16) | (int(bv[i + 1]) << 8) | int(bv[i + 2])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 18) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 12) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 6) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[v & 63])
+        i += 3
+    rem = n - i
+    if rem == 1:
+        v = int(bv[i]) << 16
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 18) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 12) & 63])
+        if not url_safe:
+            __pa_sb_push_byte(mut(sb), u8(61))
+            __pa_sb_push_byte(mut(sb), u8(61))
+    elif rem == 2:
+        v = (int(bv[i]) << 16) | (int(bv[i + 1]) << 8)
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 18) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 12) & 63])
+        __pa_sb_push_byte(mut(sb), tbl[(v >> 6) & 63])
+        if not url_safe:
+            __pa_sb_push_byte(mut(sb), u8(61))
+    return __pa_sb_to_str(sb)
+
+
+def _b64_decode_tail(bv, i, rem, buf, o, url_safe) -> bool:
+    if rem == 2:
+        a = _b64_dec_val(int(bv[i]), url_safe)
+        b = _b64_dec_val(int(bv[i + 1]), url_safe)
+        if a == 255 or b == 255:
+            return False
+        buf[o] = u8(((a << 2) | (b >> 4)) & 255)
+    elif rem == 3:
+        a = _b64_dec_val(int(bv[i]), url_safe)
+        b = _b64_dec_val(int(bv[i + 1]), url_safe)
+        c = _b64_dec_val(int(bv[i + 2]), url_safe)
+        if a == 255 or b == 255 or c == 255:
+            return False
+        buf[o] = u8(((a << 2) | (b >> 4)) & 255)
+        buf[o + 1] = u8((((b & 15) << 4) | (c >> 2)) & 255)
+    return True
+
+
+def _b64_decode_impl(bv, url_safe) -> Bytes:
+    __pa_io_set_err(0, "")
+    n = len(bv)
+    if n == 0:
+        return __pa_bytes_new(0)
+    pad = 0
+    while n > 0 and int(bv[n - 1]) == 61 and pad < 2:
+        n -= 1
+        pad += 1
+    rem = n & 3
+    if (not url_safe and pad > 0 and ((n + pad) & 3) != 0) or rem == 1:
+        __pa_io_set_err(-22, "ValueError: invalid base64 length")
+        return __pa_bytes_new(0)
+    out_n = (n // 4) * 3 + (1 if rem == 2 else (2 if rem == 3 else 0))
+    buf = [u8(0)] * out_n
+    o = 0
+    i = 0
+    while i + 4 <= n:
+        a = _b64_dec_val(int(bv[i]), url_safe)
+        b = _b64_dec_val(int(bv[i + 1]), url_safe)
+        c = _b64_dec_val(int(bv[i + 2]), url_safe)
+        d = _b64_dec_val(int(bv[i + 3]), url_safe)
+        if a == 255 or b == 255 or c == 255 or d == 255:
+            __pa_io_set_err(-22, "ValueError: invalid base64 character")
+            return __pa_bytes_new(0)
+        v = (a << 18) | (b << 12) | (c << 6) | d
+        buf[o] = u8((v >> 16) & 255)
+        buf[o + 1] = u8((v >> 8) & 255)
+        buf[o + 2] = u8(v & 255)
+        o += 3
+        i += 4
+    if not _b64_decode_tail(bv=bv, i=i, rem=rem, buf=mut(buf), o=o, url_safe=url_safe):
+        __pa_io_set_err(-22, "ValueError: invalid base64 character")
+        return __pa_bytes_new(0)
+    return __pa_bytes_from_view(buf)
 
 
 def base64_encode(b) -> String:
-    return __pa_base64_encode(b, False)
+    bv = __pa_as_bytes(b)
+    return _b64_encode_impl(bv, False)
 
 
 def base64_decode(s) -> Bytes:
-    return __pa_base64_decode(s, False)
+    bv = __pa_as_bytes(s)
+    return _b64_decode_impl(bv, False)
 
 
 def base64url_encode(b) -> String:
-    return __pa_base64_encode(b, True)
+    bv = __pa_as_bytes(b)
+    return _b64_encode_impl(bv, True)
 
 
 def base64url_decode(s) -> Bytes:
-    return __pa_base64_decode(s, True)
+    bv = __pa_as_bytes(s)
+    return _b64_decode_impl(bv, True)
 
 
 def url_encode(s) -> String:
-    return __pa_url_encode(s)
+    bv = __pa_as_bytes(s)
+    n = len(bv)
+    hex_up = b"0123456789ABCDEF"
+    sb = __pa_sb_new(n + n // 4 + 8)
+    for i in range(n):
+        c = int(bv[i])
+        if _is_url_unreserved(c):
+            __pa_sb_push_byte(mut(sb), u8(c))
+        else:
+            __pa_sb_push_byte(mut(sb), u8(37))
+            __pa_sb_push_byte(mut(sb), hex_up[(c >> 4) & 15])
+            __pa_sb_push_byte(mut(sb), hex_up[c & 15])
+    return __pa_sb_to_str(sb)
 
 
 def url_decode(s) -> String:
-    return __pa_url_decode(s)
+    __pa_io_set_err(0, "")
+    bv = __pa_as_bytes(s)
+    n = len(bv)
+    sb = __pa_sb_new(n)
+    i = 0
+    while i < n:
+        c = int(bv[i])
+        if c == 37:
+            if i + 2 >= n:
+                __pa_io_set_err(-22, "ValueError: truncated percent escape in URL")
+                empty = __pa_sb_new(0)
+                return __pa_sb_to_str(empty)
+            hi = _hex_dec_val(int(bv[i + 1]))
+            lo = _hex_dec_val(int(bv[i + 2]))
+            if hi == 255 or lo == 255:
+                __pa_io_set_err(-22, "ValueError: invalid hex digit in URL percent escape")
+                empty = __pa_sb_new(0)
+                return __pa_sb_to_str(empty)
+            __pa_sb_push_byte(mut(sb), u8((hi << 4) | lo))
+            i += 3
+        else:
+            __pa_sb_push_byte(mut(sb), u8(c))
+            i += 1
+    sv = __pa_sb_view(sb)
+    if len(sv) > 0 and not _utf8_valid_view(__pa_as_bytes(sv)):
+        __pa_io_set_err(-84, "ValueError: URL-decoded bytes are not valid UTF-8")
+        empty = __pa_sb_new(0)
+        return __pa_sb_to_str(empty)
+    return __pa_sb_to_str(sb)
 
 
 def reader_new(buf) -> ByteReader:

@@ -777,7 +777,7 @@ def _fcmp_pred(op_k) -> str_view:
     if op_k == TK_EQEQ:
         return "oeq"
     if op_k == TK_NEQ:
-        return "one"
+        return "une"
     if op_k == TK_LT:
         return "olt"
     if op_k == TK_LE:

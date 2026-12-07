@@ -121,48 +121,20 @@ int64_t pa_bytes_cmp(const uint8_t *ap, int64_t an, const uint8_t *bp, int64_t b
     return an < bn ? -1 : (an > bn ? 1 : 0);
 }
 
-void pa_bytes_to_hex(PaVec *out, const uint8_t *p, int64_t n) {
-    static const char hex[] = "0123456789abcdef";
-    if (n < 0) n = 0;
-    if (n > (INT64_MAX >> 2)) pa_rt_fault("OverflowError", "hex length overflow", 0, "bytes_to_hex");
-    int64_t out_n = n * 2;
-    char *buf = (char *)pa_alloc_checked(out_n + 1, 1, 0, "bytes_to_hex");
-    for (int64_t i = 0; i < n; i++) {
-        buf[i * 2] = hex[(p[i] >> 4) & 0xF];
-        buf[i * 2 + 1] = hex[p[i] & 0xF];
+/* Thin error-channel setter for pure-Pa stdlib codecs/parsers. */
+void pa_io_set_err_str(int64_t code, const char *p, int64_t n) {
+    if (code == 0) {
+        pa_io_clear_err();
+        return;
     }
-    buf[out_n] = 0;
-    out->p = buf;
-    out->n = out_n;
-    out->cap = out_n;
-}
-
-static int pa_hex_nibble(uint8_t c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-void pa_bytes_from_hex(PaVec *out, const uint8_t *p, int64_t n) {
-    if (n < 0 || (n & 1) != 0) {
-        pa_rt_fault("ValueError", "hex string length must be even", 0, "bytes_from_hex");
+    g_pa_io_errno = code;
+    if (p && n > 0) {
+        size_t m = (size_t)n < sizeof(g_pa_io_errmsg) - 1 ? (size_t)n : sizeof(g_pa_io_errmsg) - 1;
+        memcpy(g_pa_io_errmsg, p, m);
+        g_pa_io_errmsg[m] = 0;
+    } else {
+        g_pa_io_errmsg[0] = 0;
     }
-    int64_t out_n = n / 2;
-    uint8_t *buf = (uint8_t *)pa_alloc_checked(out_n + 1, 1, 0, "bytes_from_hex");
-    for (int64_t i = 0; i < out_n; i++) {
-        int hi = pa_hex_nibble(p[i * 2]);
-        int lo = pa_hex_nibble(p[i * 2 + 1]);
-        if (hi < 0 || lo < 0) {
-            free(buf);
-            pa_rt_fault("ValueError", "invalid hex character", 0, "bytes_from_hex");
-        }
-        buf[i] = (uint8_t)((hi << 4) | lo);
-    }
-    buf[out_n] = 0;
-    out->p = buf;
-    out->n = out_n;
-    out->cap = out_n;
 }
 
 /* ============================================================================
@@ -831,187 +803,7 @@ double pa_map_val_at_f64(void *mp, int64_t idx, int64_t line, const char *fn) {
     return m->entries[idx].v.f64;
 }
 
-/* ============================================================================
- * Base64 / Base64URL (RFC 4648) & URL Percent-Encoding (RFC 3986)
- * ============================================================================ */
-
-void pa_base64_encode(PaVec *out, const uint8_t *p, int64_t n, int32_t url_safe) {
-    static const char std_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    static const char url_tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    const char *tbl = url_safe ? url_tbl : std_tbl;
-    if (n < 0) n = 0;
-    if (n > (INT64_MAX >> 2)) pa_rt_fault("OverflowError", "base64 length overflow", 0, "base64_encode");
-    int64_t full = (n / 3) * 4;
-    int64_t rem = n % 3;
-    int64_t tail = rem == 0 ? 0 : (url_safe ? (rem + 1) : 4);
-    int64_t out_n = full + tail;
-    char *buf = (char *)pa_alloc_checked(out_n + 1, 1, 0, "base64_encode");
-    int64_t o = 0;
-    int64_t i = 0;
-    while (i + 3 <= n) {
-        uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8) | (uint32_t)p[i + 2];
-        buf[o++] = tbl[(v >> 18) & 63];
-        buf[o++] = tbl[(v >> 12) & 63];
-        buf[o++] = tbl[(v >> 6) & 63];
-        buf[o++] = tbl[v & 63];
-        i += 3;
-    }
-    if (rem == 1) {
-        uint32_t v = (uint32_t)p[i] << 16;
-        buf[o++] = tbl[(v >> 18) & 63];
-        buf[o++] = tbl[(v >> 12) & 63];
-        if (!url_safe) { buf[o++] = '='; buf[o++] = '='; }
-    } else if (rem == 2) {
-        uint32_t v = ((uint32_t)p[i] << 16) | ((uint32_t)p[i + 1] << 8);
-        buf[o++] = tbl[(v >> 18) & 63];
-        buf[o++] = tbl[(v >> 12) & 63];
-        buf[o++] = tbl[(v >> 6) & 63];
-        if (!url_safe) { buf[o++] = '='; }
-    }
-    buf[o] = 0;
-    out->p = buf;
-    out->n = o;
-    out->cap = o;
-}
-
-static int pa_b64_val(uint8_t c, int32_t url_safe) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (!url_safe) {
-        if (c == '+') return 62;
-        if (c == '/') return 63;
-    } else {
-        if (c == '-') return 62;
-        if (c == '_') return 63;
-    }
-    return -1;
-}
-
-void pa_base64_decode(PaVec *out, const char *p, int64_t n, int32_t url_safe) {
-    pa_io_clear_err();
-    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
-    /* Strip trailing '=' padding (max 2) */
-    int64_t pad = 0;
-    while (n > 0 && p[n - 1] == '=' && pad < 2) { n--; pad++; }
-    if (!url_safe && pad > 0 && ((n + pad) & 3) != 0) {
-        pa_io_set_err(-EINVAL, "ValueError: invalid base64 padding length");
-        pa_vec_init_copy(out, "", 0);
-        return;
-    }
-    int64_t rem = n & 3;
-    if (rem == 1) {
-        pa_io_set_err(-EINVAL, "ValueError: invalid base64 length");
-        pa_vec_init_copy(out, "", 0);
-        return;
-    }
-    int64_t out_n = (n / 4) * 3 + (rem == 2 ? 1 : (rem == 3 ? 2 : 0));
-    uint8_t *buf = (uint8_t *)pa_alloc_checked(out_n + 1, 1, 0, "base64_decode");
-    int64_t o = 0;
-    int64_t i = 0;
-    while (i + 4 <= n) {
-        int a = pa_b64_val((uint8_t)p[i], url_safe);
-        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
-        int c = pa_b64_val((uint8_t)p[i + 2], url_safe);
-        int d = pa_b64_val((uint8_t)p[i + 3], url_safe);
-        if ((a | b | c | d) < 0) {
-            free(buf);
-            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
-            pa_vec_init_copy(out, "", 0);
-            return;
-        }
-        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
-        buf[o++] = (uint8_t)((v >> 16) & 0xFF);
-        buf[o++] = (uint8_t)((v >> 8) & 0xFF);
-        buf[o++] = (uint8_t)(v & 0xFF);
-        i += 4;
-    }
-    if (rem == 2) {
-        int a = pa_b64_val((uint8_t)p[i], url_safe);
-        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
-        if ((a | b) < 0) {
-            free(buf);
-            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
-            pa_vec_init_copy(out, "", 0);
-            return;
-        }
-        buf[o++] = (uint8_t)(((uint32_t)a << 2) | ((uint32_t)b >> 4));
-    } else if (rem == 3) {
-        int a = pa_b64_val((uint8_t)p[i], url_safe);
-        int b = pa_b64_val((uint8_t)p[i + 1], url_safe);
-        int c = pa_b64_val((uint8_t)p[i + 2], url_safe);
-        if ((a | b | c) < 0) {
-            free(buf);
-            pa_io_set_err(-EINVAL, "ValueError: invalid base64 character");
-            pa_vec_init_copy(out, "", 0);
-            return;
-        }
-        buf[o++] = (uint8_t)(((uint32_t)a << 2) | ((uint32_t)b >> 4));
-        buf[o++] = (uint8_t)((((uint32_t)b & 0xF) << 4) | ((uint32_t)c >> 2));
-    }
-    buf[o] = 0;
-    out->p = buf;
-    out->n = o;
-    out->cap = o;
-}
-
-static int pa_url_unreserved(uint8_t c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-        || c == '-' || c == '_' || c == '.' || c == '~';
-}
-
-void pa_url_encode(PaVec *out, const char *p, int64_t n) {
-    static const char hex[] = "0123456789ABCDEF";
-    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
-    pa_bytes_new(out, n + n / 4 + 8);
-    for (int64_t i = 0; i < n; i++) {
-        uint8_t c = (uint8_t)p[i];
-        if (pa_url_unreserved(c)) {
-            pa_bytes_append_view(out, &c, 1);
-        } else {
-            uint8_t esc[3];
-            esc[0] = '%';
-            esc[1] = (uint8_t)hex[(c >> 4) & 0xF];
-            esc[2] = (uint8_t)hex[c & 0xF];
-            pa_bytes_append_view(out, esc, 3);
-        }
-    }
-}
-
-void pa_url_decode(PaVec *out, const char *p, int64_t n) {
-    pa_io_clear_err();
-    if (n <= 0) { pa_vec_init_copy(out, "", 0); return; }
-    pa_bytes_new(out, n);
-    for (int64_t i = 0; i < n; i++) {
-        uint8_t c = (uint8_t)p[i];
-        if (c == '%') {
-            if (i + 2 >= n) {
-                free(out->p);
-                pa_vec_init_copy(out, "", 0);
-                pa_io_set_err(-EINVAL, "ValueError: truncated percent escape in URL");
-                return;
-            }
-            int hi = pa_hex_nibble((uint8_t)p[i + 1]);
-            int lo = pa_hex_nibble((uint8_t)p[i + 2]);
-            if (hi < 0 || lo < 0) {
-                free(out->p);
-                pa_vec_init_copy(out, "", 0);
-                pa_io_set_err(-EINVAL, "ValueError: invalid hex digit in URL percent escape");
-                return;
-            }
-            uint8_t dec = (uint8_t)((hi << 4) | lo);
-            pa_bytes_append_view(out, &dec, 1);
-            i += 2;
-        } else {
-            pa_bytes_append_view(out, &c, 1);
-        }
-    }
-    if (out->n > 0 && !pa_utf8_valid((const uint8_t *)out->p, out->n)) {
-        free(out->p);
-        pa_vec_init_copy(out, "", 0);
-        pa_io_set_err(-EILSEQ, "ValueError: URL-decoded bytes are not valid UTF-8");
-    }
-}
+/* Base64, Base64URL, Hex, URL percent-encoding, and is_valid_utf8 live in pure Pa (libpa/bytes.pa). */
 
 /* ============================================================================
  * RAII Growable String Builder (StrBuf)

@@ -289,8 +289,6 @@ def _parse_ann_scalar(nm) -> int:
 
 
 def _parse_ann_handle(nm) -> int:
-    if nm == "JsonWriter":
-        return TY_JW
     if nm == "StrBuf":
         return TY_SB
     if nm == "ProcCmd":
@@ -301,10 +299,6 @@ def _parse_ann_handle(nm) -> int:
         return TY_ARENA
     if nm == "JsonDoc":
         return TY_JSON_DOC
-    if nm == "CsvDoc":
-        return TY_CSV_DOC
-    if nm == "CsvWriter":
-        return TY_CSV_WRITER
     if nm == "File":
         return TY_FILE
     if nm == "DirList":
@@ -797,8 +791,6 @@ def _infer_libpa_call_io_json(cname) -> int:
         return TY_STRING
     if cname == "fs_exists" or cname == "proc_ok" or cname == "proc_timed_out":
         return TY_BOOL
-    if cname == "jw_new":
-        return TY_JW
     if cname == "sb_new" or cname == "__pa_sb_new":
         return TY_SB
     if cname == "map_str_int":
