@@ -47,6 +47,8 @@ from pa_infer import (
 @struct
 class CgCtx:
     ir: StrBuf
+    mod_ir: StrBuf
+    entry_allocas: StrBuf
     globals: StrBuf
     outlined: StrBuf
     str_count: int
@@ -63,6 +65,48 @@ class CgCtx:
     cur_ret_ty: int
     terminated: int
     dev_mode: int
+
+
+def cg_alloca_raw(cg, ir_ty) -> int:
+    r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.entry_allocas), "  %t")
+    sb_push_int(mut(cg.entry_allocas), r)
+    sb_push(mut(cg.entry_allocas), " = alloca ")
+    sb_push(mut(cg.entry_allocas), ir_ty)
+    sb_push(mut(cg.entry_allocas), "\n")
+    return r
+
+
+def cg_alloca(src, ic, cg, ty) -> int:
+    r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.entry_allocas), "  %t")
+    sb_push_int(mut(cg.entry_allocas), r)
+    sb_push(mut(cg.entry_allocas), " = alloca ")
+    cg_push_ty_buf(src=src, ic=ic, buf=mut(cg.entry_allocas), ty=ty)
+    sb_push(mut(cg.entry_allocas), "\n")
+    return r
+
+
+def cg_alloca_arr(src, ic, cg, ty, count) -> int:
+    r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.entry_allocas), "  %t")
+    sb_push_int(mut(cg.entry_allocas), r)
+    sb_push(mut(cg.entry_allocas), " = alloca ")
+    cg_push_ty_buf(src=src, ic=ic, buf=mut(cg.entry_allocas), ty=ty)
+    sb_push(mut(cg.entry_allocas), ", i64 ")
+    sb_push_int(mut(cg.entry_allocas), count)
+    sb_push(mut(cg.entry_allocas), "\n")
+    return r
+
+
+def cg_alloca_ptr_arr(cg, count) -> int:
+    r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.entry_allocas), "  %t")
+    sb_push_int(mut(cg.entry_allocas), r)
+    sb_push(mut(cg.entry_allocas), " = alloca [")
+    sb_push_int(mut(cg.entry_allocas), count)
+    sb_push(mut(cg.entry_allocas), " x ptr]\n")
+    return r
 
 
 def cg_next_reg(cg) -> int:

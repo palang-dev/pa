@@ -1,0 +1,348 @@
+"""Stage 6 Route C: Tiny-C99 lexer and macro constant table (pure Pa)."""
+
+CTK_EOF = 0
+CTK_IDENT = 1
+CTK_NUM = 2
+CTK_STR = 3
+CTK_CHAR = 4
+CTK_LPAREN = 10
+CTK_RPAREN = 11
+CTK_LBRACE = 12
+CTK_RBRACE = 13
+CTK_LBRACK = 14
+CTK_RBRACK = 15
+CTK_SEMI = 16
+CTK_COMMA = 17
+CTK_DOT = 18
+CTK_ARROW = 19
+CTK_PLUS = 20
+CTK_MINUS = 21
+CTK_STAR = 22
+CTK_SLASH = 23
+CTK_PCT = 24
+CTK_AMP = 25
+CTK_PIPE = 26
+CTK_CARET = 27
+CTK_BANG = 28
+CTK_TILDE = 29
+CTK_EQ = 30
+CTK_LT = 31
+CTK_GT = 32
+CTK_EQEQ = 33
+CTK_NEQ = 34
+CTK_LE = 35
+CTK_GE = 36
+CTK_ANDAND = 37
+CTK_OROR = 38
+CTK_LSHIFT = 39
+CTK_RSHIFT = 40
+CTK_PLUSEQ = 41
+CTK_MINUSEQ = 42
+CTK_STAREQ = 43
+CTK_SLASHEQ = 44
+CTK_PLUSPLUS = 45
+CTK_MINUSMINUS = 46
+
+
+@struct
+class CTok:
+    kind: int32
+    start: int32
+    length: int32
+    ival: int
+
+
+@struct
+class CLexRes:
+    toks: Vec[CTok]
+    def_names: Vec[str_view]
+    def_vals: Vec[int]
+
+
+def _is_alpha(c) -> bool:
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+
+def _is_digit(c) -> bool:
+    return c >= 48 and c <= 57
+
+
+def _is_hex(c) -> bool:
+    return _is_digit(c) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102)
+
+
+def _hex_val(c) -> int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    return c - 87
+
+
+def _parse_c_int(src, start, end) -> int:
+    if end - start >= 2 and int(src[start]) == 48 and (int(src[start + 1]) == 120 or int(src[start + 1]) == 88):
+        v = 0
+        i = start + 2
+        while i < end and _is_hex(int(src[i])):
+            v = v * 16 + _hex_val(int(src[i]))
+            i = i + 1
+        return v
+    v = 0
+    i = start
+    while i < end and _is_digit(int(src[i])):
+        v = v * 10 + (int(src[i]) - 48)
+        i = i + 1
+    return v
+
+
+def _skip_hws(src, pos) -> int:
+    n = len(src)
+    i = pos
+    while i < n and (int(src[i]) == 32 or int(src[i]) == 9):
+        i = i + 1
+    return i
+
+
+def _skip_ident(src, pos) -> int:
+    n = len(src)
+    i = pos
+    while i < n and (_is_alpha(int(src[i])) or _is_digit(int(src[i]))):
+        i = i + 1
+    return i
+
+
+def _skip_line_comment(src, pos) -> int:
+    n = len(src)
+    i = pos + 2
+    while i < n and int(src[i]) != 10:
+        i = i + 1
+    return i
+
+
+def _skip_block_comment(src, pos) -> int:
+    n = len(src)
+    i = pos + 2
+    while i + 1 < n and not (int(src[i]) == 42 and int(src[i + 1]) == 47):
+        i = i + 1
+    return i + 2 if i + 1 < n else i
+
+
+def _skip_ws_and_comments(src, pos, def_names, def_vals) -> int:
+    n = len(src)
+    i = pos
+    while i < n:
+        c = int(src[i])
+        if c == 32 or c == 9 or c == 10 or c == 13:
+            i = i + 1
+        elif c == 47 and i + 1 < n and int(src[i + 1]) == 47:
+            i = _skip_line_comment(src, i)
+        elif c == 47 and i + 1 < n and int(src[i + 1]) == 42:
+            i = _skip_block_comment(src, i)
+        elif c == 35:
+            i = _parse_preproc_line(src=src, pos=i, def_names=mut(def_names), def_vals=mut(def_vals))
+        else:
+            break
+    return i
+
+
+def _parse_preproc_line(src, pos, def_names, def_vals) -> int:
+    n = len(src)
+    i = _skip_hws(src, pos + 1)
+    ds = i
+    i = _skip_ident(src, i)
+    if src[ds:i] == "define":
+        ns = _skip_hws(src, i)
+        ne = _skip_ident(src, ns)
+        i = _skip_hws(src, ne)
+        if ne > ns and i < n and (_is_digit(int(src[i])) or int(src[i]) == 45):
+            neg = 1
+            if int(src[i]) == 45:
+                neg = -1
+                i = i + 1
+            vs = i
+            while i < n and (_is_hex(int(src[i])) or int(src[i]) == 120 or int(src[i]) == 88):
+                i = i + 1
+            def_names.append(src[ns:ne])
+            def_vals.append(neg * _parse_c_int(src, vs, i))
+    while i < n and int(src[i]) != 10:
+        i = i + 1
+    return i
+
+
+def _lex_two_char(c, c2) -> int:
+    if c == 45 and c2 == 62:
+        return CTK_ARROW
+    if c == 61 and c2 == 61:
+        return CTK_EQEQ
+    if c == 33 and c2 == 61:
+        return CTK_NEQ
+    if c == 60 and c2 == 61:
+        return CTK_LE
+    if c == 62 and c2 == 61:
+        return CTK_GE
+    if c == 38 and c2 == 38:
+        return CTK_ANDAND
+    if c == 124 and c2 == 124:
+        return CTK_OROR
+    if c == 60 and c2 == 60:
+        return CTK_LSHIFT
+    if c == 62 and c2 == 62:
+        return CTK_RSHIFT
+    if c == 43 and c2 == 61:
+        return CTK_PLUSEQ
+    if c == 45 and c2 == 61:
+        return CTK_MINUSEQ
+    if c == 42 and c2 == 61:
+        return CTK_STAREQ
+    if c == 47 and c2 == 61:
+        return CTK_SLASHEQ
+    if c == 43 and c2 == 43:
+        return CTK_PLUSPLUS
+    if c == 45 and c2 == 45:
+        return CTK_MINUSMINUS
+    return -1
+
+
+def _lex_one_char(c) -> int:
+    if c == 40:
+        return CTK_LPAREN
+    if c == 41:
+        return CTK_RPAREN
+    if c == 123:
+        return CTK_LBRACE
+    if c == 125:
+        return CTK_RBRACE
+    if c == 91:
+        return CTK_LBRACK
+    if c == 93:
+        return CTK_RBRACK
+    if c == 59:
+        return CTK_SEMI
+    if c == 44:
+        return CTK_COMMA
+    if c == 46:
+        return CTK_DOT
+    return _lex_one_char_op(c)
+
+
+def _lex_one_char_op(c) -> int:
+    if c == 43:
+        return CTK_PLUS
+    if c == 45:
+        return CTK_MINUS
+    if c == 42:
+        return CTK_STAR
+    if c == 47:
+        return CTK_SLASH
+    if c == 37:
+        return CTK_PCT
+    if c == 38:
+        return CTK_AMP
+    if c == 124:
+        return CTK_PIPE
+    if c == 94:
+        return CTK_CARET
+    if c == 33:
+        return CTK_BANG
+    if c == 126:
+        return CTK_TILDE
+    if c == 61:
+        return CTK_EQ
+    if c == 60:
+        return CTK_LT
+    if c == 62:
+        return CTK_GT
+    return CTK_EOF
+
+
+def _scan_char_lit(src, i) -> Vec[int]:
+    n = len(src)
+    p = i + 1
+    val = 0
+    if p < n and int(src[p]) == 92 and p + 1 < n:
+        nx = int(src[p + 1])
+        if nx == 110:
+            val = 10
+        elif nx == 116:
+            val = 9
+        elif nx == 48:
+            val = 0
+        else:
+            val = nx
+        p = p + 2
+    elif p < n:
+        val = int(src[p])
+        p = p + 1
+    if p < n and int(src[p]) == 39:
+        p = p + 1
+    out = [0] * 0
+    out.append(p)
+    out.append(val)
+    return out
+
+
+def _scan_num_tok(src, pos, toks) -> int:
+    n = len(src)
+    i = pos
+    if int(src[i]) == 48 and i + 1 < n and (int(src[i + 1]) == 120 or int(src[i + 1]) == 88):
+        i = i + 2
+        while i < n and _is_hex(int(src[i])):
+            i = i + 1
+    else:
+        while i < n and _is_digit(int(src[i])):
+            i = i + 1
+    iv = _parse_c_int(src, pos, i)
+    while i < n and (int(src[i]) == 76 or int(src[i]) == 108 or int(src[i]) == 85 or int(src[i]) == 117):
+        i = i + 1
+    toks.append(CTok(kind=int32(CTK_NUM), start=int32(pos), length=int32(i - pos), ival=iv))
+    return i
+
+
+def _scan_str_tok(src, pos, toks) -> int:
+    n = len(src)
+    i = pos + 1
+    while i < n and int(src[i]) != 34:
+        if int(src[i]) == 92 and i + 1 < n:
+            i = i + 2
+        else:
+            i = i + 1
+    if i < n:
+        i = i + 1
+    toks.append(CTok(kind=int32(CTK_STR), start=int32(pos), length=int32(i - pos), ival=0))
+    return i
+
+
+def c_lex_source(src) -> CLexRes:
+    toks = [CTok(kind=0, start=0, length=0, ival=0)] * 0
+    def_names = [""] * 0
+    def_vals = [0] * 0
+    n = len(src)
+    i = 0
+    while i < n:
+        i = _skip_ws_and_comments(src=src, pos=i, def_names=mut(def_names), def_vals=mut(def_vals))
+        if i >= n:
+            break
+        c = int(src[i])
+        if _is_alpha(c):
+            st = i
+            i = _skip_ident(src, i)
+            toks.append(CTok(kind=int32(CTK_IDENT), start=int32(st), length=int32(i - st), ival=0))
+        elif _is_digit(c):
+            i = _scan_num_tok(src=src, pos=i, toks=mut(toks))
+        elif c == 34:
+            i = _scan_str_tok(src=src, pos=i, toks=mut(toks))
+        elif c == 39:
+            st = i
+            ch = _scan_char_lit(src, i)
+            i = ch[0]
+            toks.append(CTok(kind=int32(CTK_CHAR), start=int32(st), length=int32(i - st), ival=ch[1]))
+        elif i + 1 < n and _lex_two_char(c, int(src[i + 1])) >= 0:
+            tk2 = _lex_two_char(c, int(src[i + 1]))
+            toks.append(CTok(kind=int32(tk2), start=int32(i), length=int32(2), ival=0))
+            i = i + 2
+        else:
+            tk1 = _lex_one_char(c)
+            toks.append(CTok(kind=int32(tk1), start=int32(i), length=int32(1), ival=0))
+            i = i + 1
+    toks.append(CTok(kind=int32(CTK_EOF), start=int32(n), length=int32(0), ival=0))
+    return CLexRes(toks=toks, def_names=def_names, def_vals=def_vals)

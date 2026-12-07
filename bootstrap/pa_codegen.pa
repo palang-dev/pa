@@ -1,7 +1,7 @@
 """Stage 3 Bootstrap pure-Pa Opaque-Pointer LLVM IR Emitter (StrBuf backend)."""
 
 from libpa.map import map_str_int
-from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, sb_view
+from libpa.string import sb_clear, sb_new, sb_push, sb_push_int, sb_to_str, sb_view
 from pa_ast import (
     ND_ASSIGN,
     ND_ATTR,
@@ -84,6 +84,10 @@ from pa_infer import (
 )
 from pa_ir import (
     CgCtx,
+    cg_alloca,
+    cg_alloca_arr,
+    cg_alloca_ptr_arr,
+    cg_alloca_raw,
     cg_coerce,
     cg_emit_br,
     cg_emit_cbr,
@@ -157,15 +161,11 @@ def emit_addr(src, ctx, ic, cg, nid) -> int:
         return r
     if tg == ND_SUBSCRIPT:
         return emit_vec_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(nd.a), idx_nid=int(nd.b))
-    # Materialize rvalue into temp alloca
+    # Materialize rvalue into hoisted entry alloca
     val_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     ty = int(ic.expr_ty[nid])
-    tmp = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), tmp)
-    sb_push(mut(cg.ir), " = alloca ")
-    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
-    sb_push(mut(cg.ir), "\n  store ")
+    tmp = cg_alloca(src=src, ic=ic, cg=mut(cg), ty=ty)
+    sb_push(mut(cg.ir), "  store ")
     cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
     sb_push(mut(cg.ir), " ")
     cg_push_reg(mut(cg), val_r)
@@ -178,13 +178,11 @@ def emit_addr(src, ctx, ic, cg, nid) -> int:
 # ---- Generic Vec[T] operations (any scalar or @struct T) -----------------
 
 def _emit_vec_fill_loop_ex(src, ctx, ic, cg, ptr_r, cap_r, el_nid, init_r, el_ty) -> void:
-    idx_slot = cg_next_reg(mut(cg))
+    idx_slot = cg_alloca_raw(mut(cg), "i64")
     lc = cg_next_lbl(mut(cg))
     lb = cg_next_lbl(mut(cg))
     le = cg_next_lbl(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), idx_slot)
-    sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
+    sb_push(mut(cg.ir), "  store i64 0, ptr ")
     cg_push_reg(mut(cg), idx_slot)
     sb_push(mut(cg.ir), "\n")
     cg_emit_br(mut(cg), lc)
@@ -309,16 +307,11 @@ def emit_list_lit(src, ctx, ic, cg, nid, on_stack) -> int:
     if el_ty == TY_UNK:
         el_ty = TY_I64
     ex = int(nd.extra_start)
-    ptr_r = cg_next_reg(mut(cg))
+    ptr_r = 0
     if on_stack:
-        sb_push(mut(cg.ir), "  ")
-        cg_push_reg(mut(cg), ptr_r)
-        sb_push(mut(cg.ir), " = alloca ")
-        cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=el_ty)
-        sb_push(mut(cg.ir), ", i64 ")
-        sb_push_int(mut(cg.ir), n)
-        sb_push(mut(cg.ir), "\n")
+        ptr_r = cg_alloca_arr(src=src, ic=ic, cg=mut(cg), ty=el_ty, count=n)
     else:
+        ptr_r = cg_next_reg(mut(cg))
         el_sz = cg_emit_sizeof(src=src, ic=ic, cg=mut(cg), ty=el_ty)
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), ptr_r)
@@ -884,11 +877,9 @@ def _emit_str_concat_regs(cg, lr, lt, rr, rt) -> int:
     n1 = [0]
     cg_str_ptr_len(cg=mut(cg), r=lr, ty=lt, out_p_box=mut(p0), out_n_box=mut(n0))
     cg_str_ptr_len(cg=mut(cg), r=rr, ty=rt, out_p_box=mut(p1), out_n_box=mut(n1))
-    slot = cg_next_reg(mut(cg))
+    slot = cg_alloca_raw(mut(cg), "%Vec")
     res = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), slot)
-    sb_push(mut(cg.ir), " = alloca %Vec\n  call void @pa_str_concat(ptr ")
+    sb_push(mut(cg.ir), "  call void @pa_str_concat(ptr ")
     cg_push_reg(mut(cg), slot)
     sb_push(mut(cg.ir), ", ptr ")
     cg_push_reg(mut(cg), p0[0])
@@ -993,12 +984,10 @@ def emit_boolop(src, ctx, ic, cg, nid) -> int:
     is_and = _cg_ts(src, ctx, int(nd.tok_idx)) == "and"
     lr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
     lr = cg_coerce(cg=mut(cg), r=lr, from_ty=int(ic.expr_ty[int(nd.a)]), to_ty=TY_BOOL)
-    slot = cg_next_reg(mut(cg))
+    slot = cg_alloca_raw(mut(cg), "i1")
     l_rhs = cg_next_lbl(mut(cg))
     l_end = cg_next_lbl(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), slot)
-    sb_push(mut(cg.ir), " = alloca i1\n  store i1 ")
+    sb_push(mut(cg.ir), "  store i1 ")
     cg_push_reg(mut(cg), lr)
     sb_push(mut(cg.ir), ", ptr ")
     cg_push_reg(mut(cg), slot)
@@ -1090,12 +1079,8 @@ def emit_struct_ctor_clean(src, ctx, ic, cg, call_nid, st_id) -> int:
     st_ty = TY_STRUCT_BASE + st_id
     fs = int(sd.field_start)
     ex = int(nd.extra_start)
-    slot = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), slot)
-    sb_push(mut(cg.ir), " = alloca ")
-    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=st_ty)
-    sb_push(mut(cg.ir), "\n  store ")
+    slot = cg_alloca(src=src, ic=ic, cg=mut(cg), ty=st_ty)
+    sb_push(mut(cg.ir), "  store ")
     cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=st_ty)
     sb_push(mut(cg.ir), " zeroinitializer, ptr ")
     cg_push_reg(mut(cg), slot)
@@ -1423,10 +1408,8 @@ def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
         if cg_is_agg(pt):
             if int(ctx.nodes[aid].tag) == ND_LIST:
                 lv = emit_list_lit(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=aid, on_stack=True)
-                tmp = cg_next_reg(mut(cg))
-                sb_push(mut(cg.ir), "  ")
-                cg_push_reg(mut(cg), tmp)
-                sb_push(mut(cg.ir), " = alloca %Vec\n  store %Vec ")
+                tmp = cg_alloca_raw(mut(cg), "%Vec")
+                sb_push(mut(cg.ir), "  store %Vec ")
                 cg_push_reg(mut(cg), lv)
                 sb_push(mut(cg.ir), ", ptr ")
                 cg_push_reg(mut(cg), tmp)
@@ -1615,15 +1598,10 @@ def emit_ifexp(src, ctx, ic, cg, nid) -> int:
     ty = int(ic.expr_ty[nid])
     cr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
     cr = cg_coerce(cg=mut(cg), r=cr, from_ty=int(ic.expr_ty[int(nd.b)]), to_ty=TY_BOOL)
-    slot = cg_next_reg(mut(cg))
+    slot = cg_alloca(src=src, ic=ic, cg=mut(cg), ty=ty)
     lt = cg_next_lbl(mut(cg))
     lf = cg_next_lbl(mut(cg))
     le = cg_next_lbl(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), slot)
-    sb_push(mut(cg.ir), " = alloca ")
-    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=ty)
-    sb_push(mut(cg.ir), "\n")
     cg_emit_cbr(mut(cg), cr, lt, lf)
 
     cg_emit_lbl(mut(cg), lt)
@@ -2297,10 +2275,8 @@ def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
     _emit_for_seq_hdr(src=src, ctx=ctx, ic=ic, cg=mut(cg), seq_nid=int(nd.b), vty=vty, out_dp=mut(dp_b), out_stop=mut(st_b))
     dp = dp_b[0]
     stop_r = st_b[0]
-    idx_slot = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), idx_slot)
-    sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
+    idx_slot = cg_alloca_raw(mut(cg), "i64")
+    sb_push(mut(cg.ir), "  store i64 0, ptr ")
     cg_push_reg(mut(cg), idx_slot)
     sb_push(mut(cg.ir), "\n")
 
@@ -2360,10 +2336,8 @@ def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
 
 
 def _emit_idx_loop_start(cg, stop_r, out_idx, out_lbls) -> int:
-    idx_slot = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), idx_slot)
-    sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
+    idx_slot = cg_alloca_raw(mut(cg), "i64")
+    sb_push(mut(cg.ir), "  store i64 0, ptr ")
     cg_push_reg(mut(cg), idx_slot)
     sb_push(mut(cg.ir), "\n")
     lc = cg_next_lbl(mut(cg))
@@ -2584,6 +2558,8 @@ def _emit_par_worker_setup(src, ic, cg, wcg, nvars, loop_si, priv_flags) -> void
 def _emit_par_worker_fn(src, ctx, ic, cg, nd, par_id, nvars, loop_si, priv_flags) -> void:
     wcg = CgCtx(
         ir=sb_new(1024),
+        mod_ir=sb_new(64),
+        entry_allocas=sb_new(256),
         globals=sb_new(128),
         outlined=sb_new(128),
         str_count=cg.str_count,
@@ -2599,10 +2575,11 @@ def _emit_par_worker_fn(src, ctx, ic, cg, nd, par_id, nvars, loop_si, priv_flags
         cur_param_count=cg.cur_param_count,
         cur_ret_ty=TY_VOID,
         terminated=0,
+        dev_mode=cg.dev_mode,
     )
-    sb_push(mut(wcg.ir), "\ndefine internal void @__pa_par_")
-    sb_push_int(mut(wcg.ir), par_id)
-    sb_push(mut(wcg.ir), "(i64 %p_start, i64 %p_end, ptr %p_ctx) {\nentry:\n")
+    sb_push(mut(cg.outlined), "\ndefine internal void @__pa_par_")
+    sb_push_int(mut(cg.outlined), par_id)
+    sb_push(mut(cg.outlined), "(i64 %p_start, i64 %p_end, ptr %p_ctx) {\nentry:\n")
     _emit_par_worker_setup(src=src, ic=ic, cg=cg, wcg=mut(wcg), nvars=nvars, loop_si=loop_si, priv_flags=priv_flags)
     sb_push(mut(wcg.ir), "  store i64 %p_start, ptr %v")
     sb_push_int(mut(wcg.ir), loop_si)
@@ -2651,6 +2628,7 @@ def _emit_par_worker_fn(src, ctx, ic, cg, nd, par_id, nvars, loop_si, priv_flags
     cg_emit_br(mut(wcg), lc)
     cg_emit_lbl(mut(wcg), le)
     sb_push(mut(wcg.ir), "  ret void\n}\n")
+    sb_push(mut(cg.outlined), sb_view(wcg.entry_allocas))
     sb_push(mut(cg.outlined), sb_view(wcg.ir))
     sb_push(mut(cg.outlined), sb_view(wcg.outlined))
     sb_push(mut(cg.globals), sb_view(wcg.globals))
@@ -2682,12 +2660,7 @@ def emit_for_parallel_stmt(src, ctx, ic, cg, nid) -> void:
     par_id = cg.par_count
     cg.par_count = par_id + 1
     nvars = len(cg.var_ty)
-    ctx_arr = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), ctx_arr)
-    sb_push(mut(cg.ir), " = alloca [")
-    sb_push_int(mut(cg.ir), nvars)
-    sb_push(mut(cg.ir), " x ptr]\n")
+    ctx_arr = cg_alloca_ptr_arr(mut(cg), nvars)
     for j in range(nvars):
         gp = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
@@ -2830,24 +2803,26 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
     cg.cur_param_count = pcount
     cg.cur_ret_ty = rty
     cg.terminated = 0
+    sb_clear(mut(cg.entry_allocas))
+    sb_clear(mut(cg.ir))
 
-    sb_push(mut(cg.ir), "\ndefine ")
-    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=rty)
-    sb_push(mut(cg.ir), " @pa_fn_")
-    sb_push(mut(cg.ir), fnm)
-    sb_push(mut(cg.ir), "(")
+    sb_push(mut(cg.mod_ir), "\ndefine ")
+    cg_push_ty_buf(src=src, ic=ic, buf=mut(cg.mod_ir), ty=rty)
+    sb_push(mut(cg.mod_ir), " @pa_fn_")
+    sb_push(mut(cg.mod_ir), fnm)
+    sb_push(mut(cg.mod_ir), "(")
     for j in range(pcount):
         if j > 0:
-            sb_push(mut(cg.ir), ", ")
+            sb_push(mut(cg.mod_ir), ", ")
         pt = int(ic.params[ps + j].ty)
-        cg_push_param_ty(src=src, ic=ic, cg=mut(cg), ty=pt)
         if cg_is_agg(pt):
-            sb_push(mut(cg.ir), " %v")
-            sb_push_int(mut(cg.ir), j)
+            sb_push(mut(cg.mod_ir), "ptr %v")
+            sb_push_int(mut(cg.mod_ir), j)
         else:
-            sb_push(mut(cg.ir), " %arg")
-            sb_push_int(mut(cg.ir), j)
-    sb_push(mut(cg.ir), ") {\nentry:\n")
+            cg_push_ty_buf(src=src, ic=ic, buf=mut(cg.mod_ir), ty=pt)
+            sb_push(mut(cg.mod_ir), " %arg")
+            sb_push_int(mut(cg.mod_ir), j)
+    sb_push(mut(cg.mod_ir), ") {\nentry:\n")
 
     for j in range(pcount):
         pr = ic.params[ps + j]
@@ -2901,7 +2876,9 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
             sb_push(mut(cg.ir), "  ret ")
             cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=rty)
             sb_push(mut(cg.ir), " zeroinitializer\n")
-    sb_push(mut(cg.ir), "}\n")
+    sb_push(mut(cg.mod_ir), sb_view(cg.entry_allocas))
+    sb_push(mut(cg.mod_ir), sb_view(cg.ir))
+    sb_push(mut(cg.mod_ir), "}\n")
 
 
 def emit_c_main(ic, cg) -> void:
@@ -3072,7 +3049,9 @@ def emit_abi_wrapper(src, ic, cg, fn_idx) -> void:
 def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
     """Emit complete opaque-pointer LLVM IR text for the module via StrBuf."""
     cg = CgCtx(
-        ir=sb_new(8192),
+        ir=sb_new(4096),
+        mod_ir=sb_new(8192),
+        entry_allocas=sb_new(512),
         globals=sb_new(1024),
         outlined=sb_new(512),
         str_count=0,
@@ -3094,6 +3073,7 @@ def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
 
     for fi in range(len(ic.funcs)):
         emit_function(src=src, ctx=ctx, ic=ic, cg=mut(cg), fn_idx=fi)
+    sb_clear(mut(cg.ir))
     if shared_mode == 1:
         for fi in range(len(ic.funcs)):
             if int(ic.funcs[fi].is_exported) == 1:
@@ -3129,6 +3109,7 @@ def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
     emit_math_decls(mut(out))
     emit_stdlib_decls(mut(out))
     sb_push(mut(out), sb_view(cg.globals))
+    sb_push(mut(out), sb_view(cg.mod_ir))
     sb_push(mut(out), sb_view(cg.ir))
     sb_push(mut(out), sb_view(cg.outlined))
     return sb_to_str(out)

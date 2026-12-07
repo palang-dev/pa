@@ -1,0 +1,608 @@
+"""Stage 6 Bootstrap pure-Pa Linux x86-64 static ELF64 emitter & zero-libc micro-runtime.
+
+Writes a runnable static ELF64 executable directly from an `X64Buf` with zero
+external assembler, linker, clang, gcc, or libc dependency.
+"""
+
+from libpa.io import fs_write_bytes, write_stderr
+from libpa.process import proc_arg, proc_cmd, proc_exit_code, proc_run
+from libpa.string import sb_new, sb_push_byte, sb_view
+from pa_x64_asm import (
+    CC_AE,
+    CC_E,
+    CC_GE,
+    CC_L,
+    CC_NE,
+    R8,
+    R9,
+    R10,
+    R11,
+    RAX,
+    RBP,
+    RCX,
+    RDI,
+    RDX,
+    RSI,
+    RSP,
+    RT_HEAP_CUR,
+    RT_HEAP_END,
+    x64_add_ri,
+    x64_add_rodata,
+    x64_add_rodata_raw,
+    x64_add_rr,
+    x64_bind_lbl,
+    x64_call_name,
+    x64_cmp_ri,
+    x64_cmp_rr,
+    x64_epilogue,
+    x64_f64_to_i64_rax,
+    x64_i64_to_f64_rax,
+    x64_imul_rr,
+    x64_jcc,
+    x64_jmp,
+    x64_lea_disp,
+    x64_load_mem8z,
+    x64_load_mem64,
+    x64_mov_data_addr,
+    x64_mov_ri,
+    x64_mov_ro_addr,
+    x64_mov_rr,
+    x64_neg,
+    x64_new_lbl,
+    x64_patch_labels,
+    x64_patch_u32,
+    x64_patch_u64,
+    x64_pop,
+    x64_prologue,
+    x64_push,
+    x64_shl_imm,
+    x64_sse_binop,
+    x64_store_mem8,
+    x64_store_mem64,
+    x64_sub_ri,
+    x64_sub_rr,
+    x64_syscall,
+    x64_test_rr,
+    x64_u8,
+)
+
+ELF_BASE_VADDR = 0x400000
+ELF_CODE_OFF = 0x100
+ELF_BSS_SIZE = 65536
+
+
+def _sb_u16(sb, v) -> void:
+    sb_push_byte(mut(sb), u8(v & 255))
+    sb_push_byte(mut(sb), u8((v >> 8) & 255))
+
+
+def _sb_u32(sb, v) -> void:
+    _sb_u16(mut(sb), v & 0xFFFF)
+    _sb_u16(mut(sb), (v >> 16) & 0xFFFF)
+
+
+def _sb_u64(sb, v) -> void:
+    _sb_u32(mut(sb), v & 0xFFFFFFFF)
+    _sb_u32(mut(sb), (v >> 32) & 0xFFFFFFFF)
+
+
+def _emit_udiv_r10(b) -> void:
+    """Unsigned div rdx:rax by r10 -> rax=quot, rdx=rem (49 f7 f2)."""
+    x64_u8(mut(b), 0x49)
+    x64_u8(mut(b), 0xF7)
+    x64_u8(mut(b), 0xF2)
+
+
+def _emit_rt_write_and_print_i64(b) -> void:
+    # __rt_write(fd=rdi, ptr=rsi, len=rdx)
+    b.fn_offs.set("__rt_write", len(b.code))
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_u8(mut(b), 0xC3)
+
+    # __rt_print_i64(val=rdi)
+    b.fn_offs.set("__rt_print_i64", len(b.code))
+    x64_prologue(mut(b), 48)
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_mov_rr(mut(b), R8, RBP)
+    x64_mov_ri(mut(b), R9, 0)
+    x64_mov_ri(mut(b), R10, 10)
+    lbl_pos = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RAX, 0)
+    x64_jcc(mut(b), CC_GE, lbl_pos)
+    x64_mov_ri(mut(b), R9, 1)
+    x64_neg(mut(b), RAX)
+    x64_bind_lbl(mut(b), lbl_pos)
+    lbl_dig = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_dig)
+    x64_mov_ri(mut(b), RDX, 0)
+    _emit_udiv_r10(mut(b))
+    x64_add_ri(mut(b), RDX, 48)
+    x64_sub_ri(mut(b), R8, 1)
+    x64_store_mem8(mut(b), R8, 0, RDX)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_dig)
+    lbl_emit = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_E, lbl_emit)
+    x64_sub_ri(mut(b), R8, 1)
+    x64_mov_ri(mut(b), RDX, 45)
+    x64_store_mem8(mut(b), R8, 0, RDX)
+    x64_bind_lbl(mut(b), lbl_emit)
+    x64_mov_rr(mut(b), RDX, RBP)
+    x64_sub_rr(mut(b), RDX, R8)
+    x64_mov_rr(mut(b), RSI, R8)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_epilogue(mut(b))
+
+
+def _emit_rt_print_helpers(b) -> void:
+    sp_off = x64_add_rodata_raw(mut(b), " ")
+    nl_off = x64_add_rodata_raw(mut(b), "\n")
+    tr_off = x64_add_rodata_raw(mut(b), "True")
+    fa_off = x64_add_rodata_raw(mut(b), "False")
+
+    b.fn_offs.set("__rt_print_space", len(b.code))
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ro_addr(mut(b), RSI, sp_off)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_u8(mut(b), 0xC3)
+
+    b.fn_offs.set("__rt_print_nl", len(b.code))
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ro_addr(mut(b), RSI, nl_off)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_u8(mut(b), 0xC3)
+
+    b.fn_offs.set("__rt_print_bool", len(b.code))
+    lbl_f = x64_new_lbl(mut(b))
+    lbl_go = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RDI, RDI)
+    x64_jcc(mut(b), CC_E, lbl_f)
+    x64_mov_ro_addr(mut(b), RSI, tr_off)
+    x64_mov_ri(mut(b), RDX, 4)
+    x64_jmp(mut(b), lbl_go)
+    x64_bind_lbl(mut(b), lbl_f)
+    x64_mov_ro_addr(mut(b), RSI, fa_off)
+    x64_mov_ri(mut(b), RDX, 5)
+    x64_bind_lbl(mut(b), lbl_go)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_u8(mut(b), 0xC3)
+
+
+def _emit_rt_print_cstr(b) -> void:
+    # puts(ptr=rdi): writes NUL-terminated string + '\n'
+    b.fn_offs.set("puts", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_mov_rr(mut(b), RSI, RDI)
+    x64_mov_ri(mut(b), RDX, 0)
+    lbl_lp = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_lp)
+    x64_mov_rr(mut(b), R8, RSI)
+    x64_add_rr(mut(b), R8, RDX)
+    x64_load_mem8z(mut(b), RAX, R8, 0)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_dn)
+    x64_add_ri(mut(b), RDX, 1)
+    x64_jmp(mut(b), lbl_lp)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_call_name(mut(b), "__rt_print_nl")
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_epilogue(mut(b))
+
+    # putchar(ch=rdi)
+    b.fn_offs.set("putchar", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_store_mem8(mut(b), RBP, -8, RDI)
+    x64_lea_disp(mut(b), RSI, RBP, -8)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_load_mem8z(mut(b), RAX, RBP, -8)
+    x64_epilogue(mut(b))
+
+
+def _emit_rt_print_f64(b) -> void:
+    # __rt_print_f64(bits=rdi): prints [-]int.frac (6 decimal places, trims trailing 0s leaving >=1)
+    dot_off = x64_add_rodata_raw(mut(b), ".")
+    neg_off = x64_add_rodata_raw(mut(b), "-")
+    b.fn_offs.set("__rt_print_f64", len(b.code))
+    x64_prologue(mut(b), 48)
+    x64_store_mem64(mut(b), RBP, -8, RDI)
+    lbl_pos = x64_new_lbl(mut(b))
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_mov_ri(mut(b), RCX, 1 << 63)
+    x64_test_rr(mut(b), RAX, RCX)
+    x64_jcc(mut(b), CC_E, lbl_pos)
+    x64_mov_ri(mut(b), RCX, 0x7FFFFFFFFFFFFFFF)
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x21)
+    x64_u8(mut(b), 0xC8)
+    x64_store_mem64(mut(b), RBP, -8, RAX)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ro_addr(mut(b), RSI, neg_off)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_bind_lbl(mut(b), lbl_pos)
+    # scaled = int(val * 1000000.0 + 0.5)
+    x64_load_mem64(mut(b), RAX, RBP, -8)
+    x64_mov_ri(mut(b), RCX, 0x412E848000000000)
+    x64_sse_binop(mut(b), 0x59)
+    x64_mov_ri(mut(b), RCX, 0x3FE0000000000000)
+    x64_sse_binop(mut(b), 0x58)
+    x64_f64_to_i64_rax(mut(b))
+    x64_mov_ri(mut(b), R10, 1000000)
+    x64_mov_ri(mut(b), RDX, 0)
+    _emit_udiv_r10(mut(b))
+    x64_store_mem64(mut(b), RBP, -16, RDX)
+    x64_mov_rr(mut(b), RDI, RAX)
+    x64_call_name(mut(b), "__rt_print_i64")
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ro_addr(mut(b), RSI, dot_off)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    # Format 6 fractional digits into rbp-32..rbp-27, trim trailing zeros leaving >= 1
+    x64_load_mem64(mut(b), RAX, RBP, -16)
+    x64_lea_disp(mut(b), R8, RBP, -26)
+    x64_mov_ri(mut(b), R9, 6)
+    x64_mov_ri(mut(b), R10, 10)
+    lbl_flp = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_flp)
+    x64_mov_ri(mut(b), RDX, 0)
+    _emit_udiv_r10(mut(b))
+    x64_add_ri(mut(b), RDX, 48)
+    x64_sub_ri(mut(b), R8, 1)
+    x64_store_mem8(mut(b), R8, 0, RDX)
+    x64_sub_ri(mut(b), R9, 1)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_NE, lbl_flp)
+    x64_mov_ri(mut(b), RDX, 6)
+    lbl_tr = x64_new_lbl(mut(b))
+    lbl_tr_end = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_tr)
+    x64_cmp_ri(mut(b), RDX, 1)
+    x64_jcc(mut(b), CC_E, lbl_tr_end)
+    x64_mov_rr(mut(b), R9, R8)
+    x64_add_rr(mut(b), R9, RDX)
+    x64_load_mem8z(mut(b), RAX, R9, -1)
+    x64_cmp_ri(mut(b), RAX, 48)
+    x64_jcc(mut(b), CC_NE, lbl_tr_end)
+    x64_sub_ri(mut(b), RDX, 1)
+    x64_jmp(mut(b), lbl_tr)
+    x64_bind_lbl(mut(b), lbl_tr_end)
+    x64_mov_rr(mut(b), RSI, R8)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_epilogue(mut(b))
+
+
+def _emit_rt_alloc_and_faults(b) -> void:
+    # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): bump allocator via Linux SYS_mmap(9)
+    b.fn_offs.set("__rt_alloc", len(b.code))
+    b.fn_offs.set("malloc", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_add_ri(mut(b), RDI, 7)
+    x64_mov_ri(mut(b), RCX, -8)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x21)
+    x64_u8(mut(b), 0xCF)
+    x64_store_mem64(mut(b), RBP, -8, RDI)
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), RAX, R8, 0)
+    x64_load_mem64(mut(b), R9, R8, 8)
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_add_rr(mut(b), R10, RDI)
+    lbl_grow = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_grow)
+    x64_cmp_rr(mut(b), R10, R9)
+    x64_jcc(mut(b), CC_AE, lbl_grow)
+    x64_store_mem64(mut(b), R8, 0, R10)
+    x64_epilogue(mut(b))
+
+    x64_bind_lbl(mut(b), lbl_grow)
+    # chunk = max(1048576, nbytes + 4096)
+    x64_load_mem64(mut(b), RSI, RBP, -8)
+    x64_add_ri(mut(b), RSI, 4096)
+    x64_mov_ri(mut(b), R11, 1048576)
+    lbl_use_sz = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RSI, R11)
+    x64_jcc(mut(b), CC_GE, lbl_use_sz)
+    x64_mov_rr(mut(b), RSI, R11)
+    x64_bind_lbl(mut(b), lbl_use_sz)
+    x64_store_mem64(mut(b), RBP, -16, RSI)
+    x64_mov_ri(mut(b), RDI, 0)
+    x64_mov_ri(mut(b), RDX, 3)
+    x64_mov_ri(mut(b), R10, 0x22)
+    x64_mov_ri(mut(b), R8, -1)
+    x64_mov_ri(mut(b), R9, 0)
+    x64_mov_ri(mut(b), RAX, 9)
+    x64_syscall(mut(b))
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), RDI, RBP, -8)
+    x64_load_mem64(mut(b), RSI, RBP, -16)
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_add_rr(mut(b), R10, RDI)
+    x64_mov_rr(mut(b), R9, RAX)
+    x64_add_rr(mut(b), R9, RSI)
+    x64_store_mem64(mut(b), R8, 0, R10)
+    x64_store_mem64(mut(b), R8, 8, R9)
+    x64_epilogue(mut(b))
+
+    # free(ptr=rdi): no-op for dev bump allocator
+    b.fn_offs.set("free", len(b.code))
+    x64_u8(mut(b), 0xC3)
+
+    # Fault handlers -> stderr + exit 70
+    div_msg = "[pa fault] ZeroDivisionError: integer division or modulo by zero\n"
+    oob_msg = "[pa fault] IndexError: index out of range\n"
+    d_off = x64_add_rodata_raw(mut(b), div_msg)
+    o_off = x64_add_rodata_raw(mut(b), oob_msg)
+
+    b.fn_offs.set("__rt_fault_div0", len(b.code))
+    x64_mov_ri(mut(b), RDI, 2)
+    x64_mov_ro_addr(mut(b), RSI, d_off)
+    x64_mov_ri(mut(b), RDX, len(div_msg))
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_mov_ri(mut(b), RDI, 70)
+    x64_mov_ri(mut(b), RAX, 231)
+    x64_syscall(mut(b))
+
+    b.fn_offs.set("__rt_fault_oob", len(b.code))
+    x64_mov_ri(mut(b), RDI, 2)
+    x64_mov_ro_addr(mut(b), RSI, o_off)
+    x64_mov_ri(mut(b), RDX, len(oob_msg))
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_syscall(mut(b))
+    x64_mov_ri(mut(b), RDI, 70)
+    x64_mov_ri(mut(b), RAX, 231)
+    x64_syscall(mut(b))
+
+
+def _emit_rt_vec_helpers(b) -> void:
+    # __rt_vec_push(hdr_ptr=rdi, val=rsi): hdr = {ptr@0, len@8, cap@16}
+    b.fn_offs.set("__rt_vec_push", len(b.code))
+    x64_prologue(mut(b), 32)
+    x64_store_mem64(mut(b), RBP, -8, RDI)
+    x64_store_mem64(mut(b), RBP, -16, RSI)
+    x64_load_mem64(mut(b), R8, RDI, 8)
+    x64_load_mem64(mut(b), R9, RDI, 16)
+    lbl_ok = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R8, R9)
+    x64_jcc(mut(b), CC_L, lbl_ok)
+    # new_cap = cap * 2 if cap > 0 else 8
+    x64_mov_ri(mut(b), RAX, 8)
+    lbl_has_cap = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_E, lbl_has_cap)
+    x64_mov_rr(mut(b), RAX, R9)
+    x64_shl_imm(mut(b), RAX, 1)
+    x64_bind_lbl(mut(b), lbl_has_cap)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_mov_rr(mut(b), RDI, RAX)
+    x64_shl_imm(mut(b), RDI, 3)
+    x64_call_name(mut(b), "__rt_alloc")
+    # Copy old elements using caller-saved regs only: r11=new_ptr, r10=old_ptr, rsi=len
+    x64_mov_rr(mut(b), R11, RAX)
+    x64_load_mem64(mut(b), RDI, RBP, -8)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_load_mem64(mut(b), RSI, RDI, 8)
+    x64_mov_ri(mut(b), RCX, 0)
+    lbl_cp = x64_new_lbl(mut(b))
+    lbl_cp_end = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_cp)
+    x64_cmp_rr(mut(b), RCX, RSI)
+    x64_jcc(mut(b), CC_GE, lbl_cp_end)
+    x64_mov_rr(mut(b), R8, RCX)
+    x64_shl_imm(mut(b), R8, 3)
+    x64_mov_rr(mut(b), R9, R10)
+    x64_add_rr(mut(b), R9, R8)
+    x64_load_mem64(mut(b), RAX, R9, 0)
+    x64_mov_rr(mut(b), R9, R11)
+    x64_add_rr(mut(b), R9, R8)
+    x64_store_mem64(mut(b), R9, 0, RAX)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_cp)
+    x64_bind_lbl(mut(b), lbl_cp_end)
+    x64_load_mem64(mut(b), RDI, RBP, -8)
+    x64_load_mem64(mut(b), RAX, RBP, -24)
+    x64_store_mem64(mut(b), RDI, 0, R11)
+    x64_store_mem64(mut(b), RDI, 16, RAX)
+    x64_bind_lbl(mut(b), lbl_ok)
+    x64_load_mem64(mut(b), RDI, RBP, -8)
+    x64_load_mem64(mut(b), RSI, RBP, -16)
+    x64_load_mem64(mut(b), R11, RDI, 0)
+    x64_load_mem64(mut(b), R8, RDI, 8)
+    x64_mov_rr(mut(b), R9, R8)
+    x64_shl_imm(mut(b), R9, 3)
+    x64_add_rr(mut(b), R11, R9)
+    x64_store_mem64(mut(b), R11, 0, RSI)
+    x64_add_ri(mut(b), R8, 1)
+    x64_store_mem64(mut(b), RDI, 8, R8)
+    x64_epilogue(mut(b))
+    _emit_rt_vec_clone(mut(b))
+
+
+def _emit_rt_vec_clone(b) -> void:
+    # __rt_vec_clone(src_hdr=rdi) -> rax = deep-copied Vec header
+    b.fn_offs.set("__rt_vec_clone", len(b.code))
+    x64_prologue(mut(b), 32)
+    x64_store_mem64(mut(b), RBP, -8, RDI)
+    x64_load_mem64(mut(b), R8, RDI, 8)
+    x64_store_mem64(mut(b), RBP, -16, R8)
+    x64_mov_ri(mut(b), RDI, 24)
+    x64_call_name(mut(b), "__rt_alloc")
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_load_mem64(mut(b), R8, RBP, -16)
+    x64_store_mem64(mut(b), RAX, 8, R8)
+    x64_store_mem64(mut(b), RAX, 16, R8)
+    x64_mov_ri(mut(b), R9, 0)
+    x64_store_mem64(mut(b), RAX, 0, R9)
+    lbl_done = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), R8, R8)
+    x64_jcc(mut(b), CC_E, lbl_done)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_shl_imm(mut(b), RDI, 3)
+    x64_call_name(mut(b), "__rt_alloc")
+    x64_mov_rr(mut(b), R11, RAX)
+    x64_load_mem64(mut(b), RDI, RBP, -24)
+    x64_store_mem64(mut(b), RDI, 0, R11)
+    x64_load_mem64(mut(b), R9, RBP, -8)
+    x64_load_mem64(mut(b), R10, R9, 0)
+    x64_load_mem64(mut(b), RSI, RBP, -16)
+    x64_mov_ri(mut(b), RCX, 0)
+    lbl_cl = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_cl)
+    x64_cmp_rr(mut(b), RCX, RSI)
+    x64_jcc(mut(b), CC_GE, lbl_done)
+    x64_mov_rr(mut(b), R8, RCX)
+    x64_shl_imm(mut(b), R8, 3)
+    x64_mov_rr(mut(b), R9, R10)
+    x64_add_rr(mut(b), R9, R8)
+    x64_load_mem64(mut(b), RAX, R9, 0)
+    x64_mov_rr(mut(b), R9, R11)
+    x64_add_rr(mut(b), R9, R8)
+    x64_store_mem64(mut(b), R9, 0, RAX)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_cl)
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_load_mem64(mut(b), RAX, RBP, -24)
+    x64_epilogue(mut(b))
+
+
+def elf64_emit_runtime_and_start(b) -> void:
+    """Emit `_start` entry point and zero-libc Linux x86-64 micro-runtime."""
+    b.entry_off = len(b.code)
+    x64_call_name(mut(b), "main")
+    x64_mov_rr(mut(b), RDI, RAX)
+    x64_mov_ri(mut(b), RAX, 231)
+    x64_syscall(mut(b))
+
+    _emit_rt_write_and_print_i64(mut(b))
+    _emit_rt_print_helpers(mut(b))
+    _emit_rt_print_cstr(mut(b))
+    _emit_rt_print_f64(mut(b))
+    _emit_rt_alloc_and_faults(mut(b))
+    _emit_rt_vec_helpers(mut(b))
+
+
+def _patch_all_fixups(b, rodata_vaddr, data_vaddr) -> int:
+    x64_patch_labels(mut(b))
+    for i in range(len(b.ro_fix_at)):
+        x64_patch_u64(mut(b), b.ro_fix_at[i], rodata_vaddr + b.ro_fix_off[i])
+    for i in range(len(b.data_fix_at)):
+        x64_patch_u64(mut(b), b.data_fix_at[i], data_vaddr + b.data_fix_off[i])
+    ro_sb = sb_new(len(b.rodata) + 1)
+    for rb in b.rodata:
+        sb_push_byte(mut(ro_sb), rb)
+    ro_str = sb_view(ro_sb)
+    for i in range(len(b.call_fix_at)):
+        at = b.call_fix_at[i]
+        ns = b.call_fix_name_s[i]
+        nn = b.call_fix_name_n[i]
+        nm = span(ro_str, ns, nn)
+        if not b.fn_offs.has(nm):
+            write_stderr("pa_elf64: undefined symbol: ")
+            write_stderr(nm)
+            write_stderr("\n")
+            return 1
+        target = b.fn_offs[nm]
+        x64_patch_u32(mut(b), at, target - (at + 4))
+    return 0
+
+
+def _write_elf_headers(sb, entry_vaddr, rx_filesz, data_vaddr) -> void:
+    # e_ident (16 bytes)
+    sb_push_byte(mut(sb), u8(0x7F))
+    sb_push_byte(mut(sb), u8(69))
+    sb_push_byte(mut(sb), u8(76))
+    sb_push_byte(mut(sb), u8(70))
+    sb_push_byte(mut(sb), u8(2))
+    sb_push_byte(mut(sb), u8(1))
+    sb_push_byte(mut(sb), u8(1))
+    for _ in range(9):
+        sb_push_byte(mut(sb), u8(0))
+    _sb_u16(mut(sb), 2)
+    _sb_u16(mut(sb), 62)
+    _sb_u32(mut(sb), 1)
+    _sb_u64(mut(sb), entry_vaddr)
+    _sb_u64(mut(sb), 64)
+    _sb_u64(mut(sb), 0)
+    _sb_u32(mut(sb), 0)
+    _sb_u16(mut(sb), 64)
+    _sb_u16(mut(sb), 56)
+    _sb_u16(mut(sb), 2)
+    _sb_u16(mut(sb), 0)
+    _sb_u16(mut(sb), 0)
+    _sb_u16(mut(sb), 0)
+    # PT_LOAD #1: RX (headers + .text + .rodata)
+    _sb_u32(mut(sb), 1)
+    _sb_u32(mut(sb), 5)
+    _sb_u64(mut(sb), 0)
+    _sb_u64(mut(sb), ELF_BASE_VADDR)
+    _sb_u64(mut(sb), ELF_BASE_VADDR)
+    _sb_u64(mut(sb), rx_filesz)
+    _sb_u64(mut(sb), rx_filesz)
+    _sb_u64(mut(sb), 0x1000)
+    # PT_LOAD #2: RW (.bss / heap allocator & C globals)
+    _sb_u32(mut(sb), 1)
+    _sb_u32(mut(sb), 6)
+    _sb_u64(mut(sb), 0)
+    _sb_u64(mut(sb), data_vaddr)
+    _sb_u64(mut(sb), data_vaddr)
+    _sb_u64(mut(sb), 0)
+    _sb_u64(mut(sb), ELF_BSS_SIZE)
+    _sb_u64(mut(sb), 0x1000)
+    # Pad from 176 -> 256 (ELF_CODE_OFF)
+    for _ in range(ELF_CODE_OFF - 176):
+        sb_push_byte(mut(sb), u8(0))
+
+
+def elf64_write_executable(b, out_path) -> int:
+    """Finalize fixups, emit static Linux x86-64 ELF64 executable, and mark +x."""
+    code_len = len(b.code)
+    ro_len = len(b.rodata)
+    rx_filesz = ELF_CODE_OFF + code_len + ro_len
+    rodata_vaddr = ELF_BASE_VADDR + ELF_CODE_OFF + code_len
+    data_vaddr = ((ELF_BASE_VADDR + rx_filesz + 0x1FFF) // 0x1000) * 0x1000
+    if _patch_all_fixups(b=mut(b), rodata_vaddr=rodata_vaddr, data_vaddr=data_vaddr) != 0:
+        return 1
+
+    elf = sb_new(rx_filesz + 16)
+    _write_elf_headers(
+        sb=mut(elf),
+        entry_vaddr=ELF_BASE_VADDR + ELF_CODE_OFF + b.entry_off,
+        rx_filesz=rx_filesz,
+        data_vaddr=data_vaddr,
+    )
+    for cb in b.code:
+        sb_push_byte(mut(elf), cb)
+    for rb in b.rodata:
+        sb_push_byte(mut(elf), rb)
+
+    fs_write_bytes(out_path, sb_view(elf))
+    cmd = proc_cmd("chmod")
+    proc_arg(mut(cmd), "+x")
+    proc_arg(mut(cmd), out_path)
+    chmod_res = proc_run(cmd)
+    if proc_exit_code(chmod_res) != 0:
+        return 1
+    return 0

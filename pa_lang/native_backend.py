@@ -395,6 +395,7 @@ def native_build(
     abi3: bool = False,
     emit_ir: bool = False,
     mode: str = "dev",
+    backend: str = "auto",
     include_dirs: list[str] | None = None,
     strict: bool = False,
     pac_mini_bin: Path | None = None,
@@ -415,7 +416,7 @@ def native_build(
         else:
             out_path = stem + (".exe" if sys.platform == "win32" else "")
 
-    cmd = [str(bin_path), "build", "--mode", mode]
+    cmd = [str(bin_path), "build", "--mode", mode, "--backend", backend]
     if strict:
         cmd.append("--strict")
     if emit_ir:
@@ -430,17 +431,23 @@ def native_build(
         cmd += ["--interop-inc", str(PKG_DIR)]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    if emit_ir:
+    if emit_ir or backend == "fast":
         cmd += ["--stdlib", str(STDLIB_DIR)]
     else:
         tc_args = _toolchain_args()
         if tc_args is None:
-            return None
-        cmd += tc_args
+            if backend == "auto" and mode == "dev" and not shared and sys.platform == "linux":
+                cmd += ["--stdlib", str(STDLIB_DIR)]
+            else:
+                return None
+        else:
+            cmd += tc_args
     if out_path:
         cmd += ["-o", out_path]
     cmd.append(pa_path)
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode == 2 and "no clang found" in res.stderr:
+        return None
     return res.returncode, (out_path or res.stdout), res.stderr
 
 
@@ -448,6 +455,7 @@ def native_run(
     pa_path: str,
     *,
     mode: str = "dev",
+    backend: str = "auto",
     include_dirs: list[str] | None = None,
     strict: bool = False,
     prog_args: list[str] | None = None,
@@ -459,19 +467,28 @@ def native_run(
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
-    cmd = [str(bin_path), "run", "--mode", mode]
+    cmd = [str(bin_path), "run", "--mode", mode, "--backend", backend]
     if strict:
         cmd.append("--strict")
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    tc_args = _toolchain_args()
-    if tc_args is None:
-        return None
-    cmd += tc_args
+    if backend == "fast":
+        cmd += ["--stdlib", str(STDLIB_DIR)]
+    else:
+        tc_args = _toolchain_args()
+        if tc_args is None:
+            if backend == "auto" and mode == "dev" and sys.platform == "linux":
+                cmd += ["--stdlib", str(STDLIB_DIR)]
+            else:
+                return None
+        else:
+            cmd += tc_args
     cmd.append(pa_path)
     if prog_args:
         cmd += ["--", *prog_args]
     res = subprocess.run(cmd, check=False)
+    if res.returncode == 2 and _toolchain_args() is None:
+        return None
     return res.returncode
 
 

@@ -1,0 +1,481 @@
+"""Stage 6 Bootstrap pure-Pa x86-64 machine-code encoder and micro-runtime emitter.
+
+Encodes x86-64 integer, SSE2 f64, memory, control-flow, and Linux syscall
+instructions directly into a byte buffer with label/call/rodata/data backpatching.
+Zero external assembler, zero libc, zero clang/gcc/lld required.
+"""
+
+from libpa.map import map_str_int
+
+# x86-64 GPR encodings (4-bit: bit3 = REX extension)
+RAX = 0
+RCX = 1
+RDX = 2
+RBX = 3
+RSP = 4
+RBP = 5
+RSI = 6
+RDI = 7
+R8 = 8
+R9 = 9
+R10 = 10
+R11 = 11
+R12 = 12
+R13 = 13
+R14 = 14
+R15 = 15
+
+# Condition codes (low nibble for 0x80+cc Jcc and 0x90+cc SETcc)
+CC_B = 2
+CC_AE = 3
+CC_E = 4
+CC_NE = 5
+CC_BE = 6
+CC_A = 7
+CC_L = 12
+CC_GE = 13
+CC_LE = 14
+CC_G = 15
+
+# Runtime data segment offsets (in RW .bss page)
+RT_HEAP_CUR = 0
+RT_HEAP_END = 8
+RT_GLOBALS_BASE = 64
+
+
+@struct
+class X64Buf:
+    code: Vec[uint8]
+    rodata: Vec[uint8]
+    lbl_pos: Vec[int]
+    lbl_fix_at: Vec[int]
+    lbl_fix_id: Vec[int]
+    fn_offs: Map[str_view, int]
+    call_fix_at: Vec[int]
+    call_fix_name_s: Vec[int]
+    call_fix_name_n: Vec[int]
+    ro_fix_at: Vec[int]
+    ro_fix_off: Vec[int]
+    data_fix_at: Vec[int]
+    data_fix_off: Vec[int]
+    entry_off: int
+
+
+def x64_new() -> X64Buf:
+    return X64Buf(
+        code=[],
+        rodata=[],
+        lbl_pos=[],
+        lbl_fix_at=[],
+        lbl_fix_id=[],
+        fn_offs=map_str_int(),
+        call_fix_at=[],
+        call_fix_name_s=[],
+        call_fix_name_n=[],
+        ro_fix_at=[],
+        ro_fix_off=[],
+        data_fix_at=[],
+        data_fix_off=[],
+        entry_off=0,
+    )
+
+
+def x64_u8(b, v) -> void:
+    b.code.append(u8(v & 255))
+
+
+def x64_u32(b, v) -> void:
+    b.code.append(u8(v & 255))
+    b.code.append(u8((v >> 8) & 255))
+    b.code.append(u8((v >> 16) & 255))
+    b.code.append(u8((v >> 24) & 255))
+
+
+def x64_u64(b, v) -> void:
+    x64_u32(mut(b), v)
+    x64_u32(mut(b), (v >> 32) & 0xFFFFFFFF)
+
+
+def x64_patch_u32(b, at, v) -> void:
+    b.code[at] = u8(v & 255)
+    b.code[at + 1] = u8((v >> 8) & 255)
+    b.code[at + 2] = u8((v >> 16) & 255)
+    b.code[at + 3] = u8((v >> 24) & 255)
+
+
+def x64_patch_u64(b, at, v) -> void:
+    x64_patch_u32(mut(b), at, v)
+    x64_patch_u32(mut(b), at + 4, (v >> 32) & 0xFFFFFFFF)
+
+
+def _rex(w, r, b_reg) -> int:
+    return 0x40 | ((w & 1) << 3) | (((r >> 3) & 1) << 2) | ((b_reg >> 3) & 1)
+
+
+def _modrm(m, reg, rm) -> int:
+    return ((m & 3) << 6) | ((reg & 7) << 3) | (rm & 7)
+
+
+def _emit_mem_disp(b, reg, base, disp) -> void:
+    x64_u8(mut(b), _modrm(2, reg, base))
+    if (base & 7) == 4:
+        x64_u8(mut(b), 0x24)
+    x64_u32(mut(b), disp)
+
+
+def x64_add_rodata(b, s) -> int:
+    off = len(b.rodata)
+    for i in range(len(s)):
+        b.rodata.append(u8(int(s[i])))
+    b.rodata.append(u8(0))
+    return off
+
+
+def x64_add_rodata_raw(b, s) -> int:
+    off = len(b.rodata)
+    for i in range(len(s)):
+        b.rodata.append(u8(int(s[i])))
+    return off
+
+
+def x64_new_lbl(b) -> int:
+    lid = len(b.lbl_pos)
+    b.lbl_pos.append(-1)
+    return lid
+
+
+def x64_bind_lbl(b, lid) -> void:
+    b.lbl_pos[lid] = len(b.code)
+
+
+def x64_push(b, reg) -> void:
+    if reg >= 8:
+        x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0x50 + (reg & 7))
+
+
+def x64_pop(b, reg) -> void:
+    if reg >= 8:
+        x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0x58 + (reg & 7))
+
+
+def x64_ret(b) -> void:
+    x64_u8(mut(b), 0xC3)
+
+
+def x64_leave(b) -> void:
+    x64_u8(mut(b), 0xC9)
+
+
+def x64_syscall(b) -> void:
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x05)
+
+
+def x64_mov_rr(b, dst, src) -> void:
+    x64_u8(mut(b), _rex(1, src, dst))
+    x64_u8(mut(b), 0x89)
+    x64_u8(mut(b), _modrm(3, src, dst))
+
+
+def x64_mov_ri(b, dst, imm) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0xB8 + (dst & 7))
+    x64_u64(mut(b), imm)
+
+
+def x64_mov_ro_addr(b, dst, ro_off) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0xB8 + (dst & 7))
+    b.ro_fix_at.append(len(b.code))
+    b.ro_fix_off.append(ro_off)
+    x64_u64(mut(b), 0)
+
+
+def x64_mov_data_addr(b, dst, d_off) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0xB8 + (dst & 7))
+    b.data_fix_at.append(len(b.code))
+    b.data_fix_off.append(d_off)
+    x64_u64(mut(b), 0)
+
+
+def x64_load_mem64(b, dst, base, disp) -> void:
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x8B)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
+def x64_store_mem64(b, base, disp, src) -> void:
+    x64_u8(mut(b), _rex(1, src, base))
+    x64_u8(mut(b), 0x89)
+    _emit_mem_disp(mut(b), src, base, disp)
+
+
+def x64_load_mem32s(b, dst, base, disp) -> void:
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x63)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
+def x64_store_mem32(b, base, disp, src) -> void:
+    if src >= 8 or base >= 8:
+        x64_u8(mut(b), _rex(0, src, base))
+    x64_u8(mut(b), 0x89)
+    _emit_mem_disp(mut(b), src, base, disp)
+
+
+def x64_load_mem8z(b, dst, base, disp) -> void:
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xB6)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
+def x64_store_mem8(b, base, disp, src) -> void:
+    x64_u8(mut(b), _rex(0, src, base))
+    x64_u8(mut(b), 0x88)
+    _emit_mem_disp(mut(b), src, base, disp)
+
+
+def x64_lea_disp(b, dst, base, disp) -> void:
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x8D)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
+def x64_alu_rr(b, op, dst, src) -> void:
+    x64_u8(mut(b), _rex(1, src, dst))
+    x64_u8(mut(b), op)
+    x64_u8(mut(b), _modrm(3, src, dst))
+
+
+def x64_add_rr(b, dst, src) -> void:
+    x64_alu_rr(mut(b), 0x01, dst, src)
+
+
+def x64_sub_rr(b, dst, src) -> void:
+    x64_alu_rr(mut(b), 0x29, dst, src)
+
+
+def x64_and_rr(b, dst, src) -> void:
+    x64_alu_rr(mut(b), 0x21, dst, src)
+
+
+def x64_or_rr(b, dst, src) -> void:
+    x64_alu_rr(mut(b), 0x09, dst, src)
+
+
+def x64_xor_rr(b, dst, src) -> void:
+    x64_alu_rr(mut(b), 0x31, dst, src)
+
+
+def x64_cmp_rr(b, lhs, rhs) -> void:
+    x64_alu_rr(mut(b), 0x39, lhs, rhs)
+
+
+def x64_test_rr(b, a, r) -> void:
+    x64_alu_rr(mut(b), 0x85, a, r)
+
+
+def x64_imul_rr(b, dst, src) -> void:
+    x64_u8(mut(b), _rex(1, dst, src))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xAF)
+    x64_u8(mut(b), _modrm(3, dst, src))
+
+
+def x64_add_ri(b, dst, imm32) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0x81)
+    x64_u8(mut(b), _modrm(3, 0, dst))
+    x64_u32(mut(b), imm32)
+
+
+def x64_sub_ri(b, dst, imm32) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0x81)
+    x64_u8(mut(b), _modrm(3, 5, dst))
+    x64_u32(mut(b), imm32)
+
+
+def x64_cmp_ri(b, dst, imm32) -> void:
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0x81)
+    x64_u8(mut(b), _modrm(3, 7, dst))
+    x64_u32(mut(b), imm32)
+
+
+def x64_neg(b, reg) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xF7)
+    x64_u8(mut(b), _modrm(3, 3, reg))
+
+
+def x64_cqo(b) -> void:
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x99)
+
+
+def x64_idiv(b, reg) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xF7)
+    x64_u8(mut(b), _modrm(3, 7, reg))
+
+
+def x64_shift_cl(b, subop, reg) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xD3)
+    x64_u8(mut(b), _modrm(3, subop, reg))
+
+
+def x64_shl_imm(b, reg, cnt) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xC1)
+    x64_u8(mut(b), _modrm(3, 4, reg))
+    x64_u8(mut(b), cnt & 63)
+
+
+def x64_setcc_rax(b, cc) -> void:
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x90 + (cc & 15))
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xB6)
+    x64_u8(mut(b), 0xC0)
+
+
+def x64_jmp(b, lid) -> void:
+    x64_u8(mut(b), 0xE9)
+    b.lbl_fix_at.append(len(b.code))
+    b.lbl_fix_id.append(lid)
+    x64_u32(mut(b), 0)
+
+
+def x64_jcc(b, cc, lid) -> void:
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x80 + (cc & 15))
+    b.lbl_fix_at.append(len(b.code))
+    b.lbl_fix_id.append(lid)
+    x64_u32(mut(b), 0)
+
+
+def x64_call_lbl(b, lid) -> void:
+    x64_u8(mut(b), 0xE8)
+    b.lbl_fix_at.append(len(b.code))
+    b.lbl_fix_id.append(lid)
+    x64_u32(mut(b), 0)
+
+
+def x64_call_name(b, name) -> void:
+    x64_u8(mut(b), 0xE8)
+    b.call_fix_at.append(len(b.code))
+    ns = x64_add_rodata_raw(mut(b), name)
+    b.call_fix_name_s.append(ns)
+    b.call_fix_name_n.append(len(name))
+    x64_u32(mut(b), 0)
+
+
+def x64_sse_binop(b, op) -> void:
+    """Apply SSE2 scalar f64 binary op (`addsd`=0x58, `subsd`=0x5C, `mulsd`=0x59, `divsd`=0x5E) on rax, rcx -> rax."""
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC9)
+    x64_u8(mut(b), 0xF2)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), op)
+    x64_u8(mut(b), 0xC1)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x7E)
+    x64_u8(mut(b), 0xC0)
+
+
+def x64_sse_cmp(b, cc) -> void:
+    """Compare f64 bits in rax vs rcx via ucomisd and set rax = 0/1 using unsigned cc."""
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC9)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x2E)
+    x64_u8(mut(b), 0xC1)
+    x64_setcc_rax(mut(b), cc)
+
+
+def x64_i64_to_f64_rax(b) -> void:
+    x64_u8(mut(b), 0xF2)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x2A)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x7E)
+    x64_u8(mut(b), 0xC0)
+
+
+def x64_f64_to_i64_rax(b) -> void:
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0xF2)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x2C)
+    x64_u8(mut(b), 0xC0)
+
+
+def x64_prologue(b, frame_bytes) -> void:
+    x64_push(mut(b), RBP)
+    x64_mov_rr(mut(b), RBP, RSP)
+    aligned = ((frame_bytes + 15) // 16) * 16
+    if aligned > 0:
+        x64_sub_ri(mut(b), RSP, aligned)
+
+
+def x64_epilogue(b) -> void:
+    x64_leave(mut(b))
+    x64_ret(mut(b))
+
+
+def x64_arg_reg(idx) -> int:
+    if idx == 0:
+        return RDI
+    if idx == 1:
+        return RSI
+    if idx == 2:
+        return RDX
+    if idx == 3:
+        return RCX
+    if idx == 4:
+        return R8
+    return R9
+
+
+def x64_patch_labels(b) -> void:
+    for i in range(len(b.lbl_fix_at)):
+        at = b.lbl_fix_at[i]
+        target = b.lbl_pos[b.lbl_fix_id[i]]
+        rel = target - (at + 4)
+        x64_patch_u32(mut(b), at, rel)
