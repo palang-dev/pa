@@ -30,6 +30,7 @@ from pa_ast import (
     ND_STR,
     ND_STRUCT_DEF,
     ND_SUBSCRIPT,
+    ND_TUPLE,
     ND_UNARY,
     ND_WHILE,
     TK_DSLASH,
@@ -80,13 +81,13 @@ TY_FS_DIR = 35
 TY_HTTP_RESP = 36
 TY_TCP_STREAM = 37
 
-# Composite type bases: Struct(id)=1000+id; Vec[T]=10000+T; Span[T]=20000+T
+# Composite type bases: Struct(id)=1000+id; Vec[T]=10000+T (nestable); Span[T]=100000+T
 TY_STRUCT_BASE = 1000
 TY_VEC_BASE = 10000
 TY_VEC_I64 = 10001
 TY_VEC_F64 = 10002
 TY_VEC_I32 = 10005
-TY_SPAN_BASE = 20000
+TY_SPAN_BASE = 100000
 
 
 @struct
@@ -136,6 +137,7 @@ class InferCtx:
     locals: Vec[VarSlot]
     fn_map: Map[str_view, int]
     const_map: Map[str_view, int]
+    const_f64_tok: Map[str_view, int]
 
 
 def _ts(src, ctx, tok_idx) -> str_view:
@@ -402,6 +404,8 @@ def lookup_var_ty(src, ic, fn_idx, vname) -> int:
                 return int(loc.ty)
     if ic.const_map.has(vname):
         return TY_I64
+    if ic.const_f64_tok.has(vname):
+        return TY_F64
     return TY_UNK
 
 
@@ -521,8 +525,15 @@ def _collect_consts_and_struct_names(src, ctx, ic, mod) -> void:
             tnd = ctx.nodes[int(nd.a)]
             if int(tnd.tag) == ND_NAME:
                 nm = _ts(src, ctx, int(tnd.tok_idx))
-                val = _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
-                ic.const_map.set(nm, val)
+                rnd = ctx.nodes[int(nd.b)]
+                rtg = int(rnd.tag)
+                if rtg == ND_FLOAT:
+                    ic.const_f64_tok.set(nm, int(rnd.tok_idx) + 1)
+                elif rtg == ND_UNARY and int(ctx.toks[int(rnd.tok_idx)].kind) == TK_MINUS and int(ctx.nodes[int(rnd.a)].tag) == ND_FLOAT:
+                    ic.const_f64_tok.set(nm, 0 - (int(ctx.nodes[int(rnd.a)].tok_idx) + 1))
+                else:
+                    val = _eval_const_int(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+                    ic.const_map.set(nm, val)
         elif tg == ND_STRUCT_DEF:
             t = ctx.toks[int(nd.tok_idx)]
             nm = src[int(t.start):int(t.start) + int(t.length)]
@@ -968,6 +979,13 @@ def _infer_subscript(src, ctx, ic, fn_idx, nd, changed_box) -> int:
         if bt == TY_BYTES or bt == TY_BYTES_VIEW:
             return TY_BYTES_VIEW
         return TY_STR
+    if int(sub.tag) == ND_TUPLE:
+        cur = bt
+        ex = int(sub.extra_start)
+        for k in range(int(sub.extra_len)):
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[ex + k]), changed_box=mut(changed_box))
+            cur = seq_elem_ty(cur)
+        return cur
     infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
     if is_str_ty(bt):
         return TY_U8
@@ -1080,10 +1098,9 @@ def _infer_for_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
     infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
 
 
-def _infer_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
-    rhs_nid = int(nd.b)
+def _infer_single_assign(src, ctx, ic, fn_idx, lhs_nid, rhs_nid, changed_box) -> void:
     rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=rhs_nid, changed_box=mut(changed_box))
-    tnd = ctx.nodes[int(nd.a)]
+    tnd = ctx.nodes[lhs_nid]
     if int(tnd.tag) == ND_NAME:
         if rt == TY_UNK and int(ctx.nodes[rhs_nid].tag) == ND_LIST:
             cur_vt = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(tnd.tok_idx)))
@@ -1099,7 +1116,29 @@ def _infer_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
         if lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(base_nd.tok_idx))) == TY_UNK:
             if _bind_var_or_param(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(base_nd.tok_idx)], ty=TY_VEC_BASE + rt):
                 changed_box[0] = 1
-    infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.a), changed_box=mut(changed_box))
+    infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=lhs_nid, changed_box=mut(changed_box))
+
+
+def _infer_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
+    lhs_nid = int(nd.a)
+    rhs_nid = int(nd.b)
+    lnd = ctx.nodes[lhs_nid]
+    rnd = ctx.nodes[rhs_nid]
+    if int(lnd.tag) == ND_TUPLE and int(rnd.tag) == ND_TUPLE and int(lnd.extra_len) == int(rnd.extra_len):
+        lex = int(lnd.extra_start)
+        rex = int(rnd.extra_start)
+        for k in range(int(lnd.extra_len)):
+            _infer_single_assign(
+                src=src,
+                ctx=ctx,
+                ic=mut(ic),
+                fn_idx=fn_idx,
+                lhs_nid=int(ctx.extra[lex + k]),
+                rhs_nid=int(ctx.extra[rex + k]),
+                changed_box=mut(changed_box),
+            )
+        return
+    _infer_single_assign(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, lhs_nid=lhs_nid, rhs_nid=rhs_nid, changed_box=mut(changed_box))
 
 
 def _infer_aug_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
@@ -1148,6 +1187,7 @@ def infer_module(src, ctx) -> InferCtx:
         locals=[],
         fn_map=map_str_int(),
         const_map=map_str_int(),
+        const_f64_tok=map_str_int(),
     )
     for _ in range(len(ctx.nodes)):
         ic.expr_ty.append(int32(TY_UNK))

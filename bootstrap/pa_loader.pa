@@ -1,10 +1,12 @@
-"""Stage 3 Bootstrap pure-Pa multi-module loader (DFS topological source merge)."""
+"""Stage 5 Bootstrap pure-Pa multi-module loader (DFS topological merge + namespace mangling)."""
 
+from libpa.env import env_get
 from libpa.io import fs_exists, fs_read_text
-from libpa.map import map_str_int
+from libpa.map import map_str_int, map_str_str
 from libpa.path import path_dirname, path_join
-from libpa.string import sb_new, sb_push, sb_to_str
-from pa_ast import ND_IMPORT_FROM, TK_DOT, TK_IDENT
+from libpa.string import sb_new, sb_push, sb_to_str, sb_view
+from pa_ast import KW_AS, ND_IMPORT, ND_IMPORT_FROM, TK_DOT, TK_IDENT
+from pa_mangle import emit_rewritten_module, make_mangled_name
 from pa_parse import parse_source
 
 
@@ -20,6 +22,8 @@ class LoadedProgram:
 class LoadState:
     merged: StrBuf
     visited: Map[str_view, int]
+    pa_path: String
+    next_mid: int
     uses_stdlib: int
     uses_dl: int
     mod_count: int
@@ -31,26 +35,86 @@ def _tok_text(src, ctx, ti) -> str_view:
     return src[s:s + int(t.length)]
 
 
-def _join_pa_path(dir_path, mod_name) -> String:
-    sb = sb_new(len(dir_path) + len(mod_name) + 8)
+def _join_pa_path(dir_path, rel_mod) -> String:
+    sb = sb_new(len(dir_path) + len(rel_mod) + 8)
     if len(dir_path) > 0:
         sb_push(mut(sb), dir_path)
         sb_push(mut(sb), "/")
-    sb_push(mut(sb), mod_name)
+    sb_push(mut(sb), rel_mod)
     sb_push(mut(sb), ".pa")
     return sb_to_str(sb)
 
 
-def _resolve_local_mod(cur_dir, inc_dir, mod_name) -> String:
-    cand1 = _join_pa_path(cur_dir, mod_name)
-    if fs_exists(cand1):
-        return cand1
-    if len(inc_dir) > 0:
-        cand2 = _join_pa_path(inc_dir, mod_name)
-        if fs_exists(cand2):
-            return cand2
+def _join_pkg_init(dir_path, rel_mod) -> String:
+    sb = sb_new(len(dir_path) + len(rel_mod) + 16)
+    if len(dir_path) > 0:
+        sb_push(mut(sb), dir_path)
+        sb_push(mut(sb), "/")
+    sb_push(mut(sb), rel_mod)
+    sb_push(mut(sb), "/__init__.pa")
+    return sb_to_str(sb)
+
+
+def _probe_dir(dir_path, rel_mod) -> String:
+    c1 = _join_pa_path(dir_path, rel_mod)
+    if fs_exists(c1):
+        return c1
+    c2 = _join_pkg_init(dir_path, rel_mod)
+    if fs_exists(c2):
+        return c2
     empty = sb_new(0)
     return sb_to_str(empty)
+
+
+def _resolve_in_pa_path(pa_path, rel_mod) -> String:
+    n = len(pa_path)
+    pos = 0
+    while pos < n:
+        end = pos
+        while end < n and int(pa_path[end]) != 58:
+            end = end + 1
+        if end > pos:
+            hit = _probe_dir(pa_path[pos:end], rel_mod)
+            if len(hit) > 0:
+                return hit
+        pos = end + 1
+    empty = sb_new(0)
+    return sb_to_str(empty)
+
+
+def _resolve_mod_path(cur_dir, inc_dir, pa_path, rel_mod, dots) -> String:
+    if dots > 0:
+        base = cur_dir
+        up = dots - 1
+        while up > 0:
+            base = path_dirname(base)
+            up = up - 1
+        return _probe_dir(base, rel_mod)
+    h1 = _probe_dir(cur_dir, rel_mod)
+    if len(h1) > 0:
+        return h1
+    if len(inc_dir) > 0:
+        h2 = _probe_dir(inc_dir, rel_mod)
+        if len(h2) > 0:
+            return h2
+    if len(pa_path) > 0:
+        return _resolve_in_pa_path(pa_path, rel_mod)
+    empty = sb_new(0)
+    return sb_to_str(empty)
+
+
+def _collect_dotted_rel(src, pctx, start_ti, out_end_ti) -> String:
+    sb = sb_new(32)
+    ti = start_ti
+    nt = len(pctx.toks)
+    sb_push(mut(sb), _tok_text(src, pctx, ti))
+    ti = ti + 1
+    while ti + 1 < nt and int(pctx.toks[ti].kind) == TK_DOT and int(pctx.toks[ti + 1].kind) == TK_IDENT:
+        sb_push(mut(sb), "/")
+        sb_push(mut(sb), _tok_text(src, pctx, ti + 1))
+        ti = ti + 2
+    out_end_ti[0] = ti
+    return sb_to_str(sb)
 
 
 def _handle_libpa_import(src, pctx, mod_ti, inc_dir, stdlib_dir, st) -> void:
@@ -65,50 +129,145 @@ def _handle_libpa_import(src, pctx, mod_ti, inc_dir, stdlib_dir, st) -> void:
     rel = _join_pa_path("libpa", sub)
     pp = path_join(stdlib_dir, rel)
     if fs_exists(pp):
-        _load_mod_dfs(file_path=pp, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+        _load_mod_dfs(file_path=pp, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=0, is_stdlib=1, st=mut(st))
 
 
-def _handle_import_node(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, st) -> void:
+def _handle_plain_import(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, mod_aliases, st) -> void:
+    ex = int(nd.extra_start)
+    nt = len(pctx.toks)
+    for k in range(int(nd.extra_len)):
+        ti0 = int(pctx.extra[ex + k])
+        end_b = [0]
+        rel = _collect_dotted_rel(src=src, pctx=pctx, start_ti=ti0, out_end_ti=mut(end_b))
+        eti = end_b[0]
+        alias = _tok_text(src, pctx, ti0)
+        if eti + 1 < nt and int(pctx.toks[eti].kind) == KW_AS and int(pctx.toks[eti + 1].kind) == TK_IDENT:
+            alias = _tok_text(src, pctx, eti + 1)
+        dep = _resolve_mod_path(cur_dir=cur_dir, inc_dir=inc_dir, pa_path=st.pa_path, rel_mod=rel, dots=0)
+        if len(dep) > 0:
+            tmid = _load_mod_dfs(file_path=dep, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=0, is_stdlib=0, st=mut(st))
+            if tmid >= 0:
+                mod_aliases.set(alias, tmid)
+
+
+def _bind_from_items(src, pctx, nd, pkg_rel, dots, cur_dir, inc_dir, stdlib_dir, tmid, mod_aliases, sym_aliases, st) -> void:
+    ex = int(nd.extra_start)
+    nt = len(pctx.toks)
+    for k in range(int(nd.extra_len)):
+        sti = int(pctx.extra[ex + k])
+        sym = _tok_text(src, pctx, sti)
+        alias = sym
+        if sti + 2 < nt and int(pctx.toks[sti + 1].kind) == KW_AS and int(pctx.toks[sti + 2].kind) == TK_IDENT:
+            alias = _tok_text(src, pctx, sti + 2)
+        sub_sb = sb_new(len(pkg_rel) + len(sym) + 4)
+        if len(pkg_rel) > 0:
+            sb_push(mut(sub_sb), pkg_rel)
+            sb_push(mut(sub_sb), "/")
+        sb_push(mut(sub_sb), sym)
+        sub_dep = _resolve_mod_path(cur_dir=cur_dir, inc_dir=inc_dir, pa_path=st.pa_path, rel_mod=sb_view(sub_sb), dots=dots)
+        if len(sub_dep) > 0:
+            smid = _load_mod_dfs(file_path=sub_dep, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=0, is_stdlib=0, st=mut(st))
+            if smid >= 0:
+                mod_aliases.set(alias, smid)
+        elif tmid >= 0:
+            mangled = make_mangled_name(tmid, sym)
+            sym_aliases.set(alias, mangled)
+
+
+def _handle_from_import(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, mod_aliases, sym_aliases, st) -> void:
+    kw_ti = int(nd.tok_idx)
+    dots = 0
+    di = kw_ti + 1
+    while di < len(pctx.toks) and int(pctx.toks[di].kind) == TK_DOT:
+        dots = dots + 1
+        di = di + 1
     mod_ti = int(nd.a)
-    if mod_ti < 0:
-        return
-    mname = _tok_text(src, pctx, mod_ti)
-    if mname == "libpa":
+    if dots == 0 and mod_ti >= 0 and _tok_text(src, pctx, mod_ti) == "libpa":
         _handle_libpa_import(src=src, pctx=pctx, mod_ti=mod_ti, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
         return
-    dep_path = _resolve_local_mod(cur_dir=cur_dir, inc_dir=inc_dir, mod_name=mname)
-    if len(dep_path) > 0:
-        _load_mod_dfs(file_path=dep_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+    empty_sb = sb_new(0)
+    rel = sb_to_str(empty_sb)
+    if mod_ti >= 0:
+        end_b = [0]
+        rel = _collect_dotted_rel(src=src, pctx=pctx, start_ti=mod_ti, out_end_ti=mut(end_b))
+    tmid = -1
+    if len(rel) > 0:
+        dep = _resolve_mod_path(cur_dir=cur_dir, inc_dir=inc_dir, pa_path=st.pa_path, rel_mod=rel, dots=dots)
+        if len(dep) > 0:
+            tmid = _load_mod_dfs(file_path=dep, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=0, is_stdlib=0, st=mut(st))
+    _bind_from_items(
+        src=src,
+        pctx=pctx,
+        nd=nd,
+        pkg_rel=rel,
+        dots=dots,
+        cur_dir=cur_dir,
+        inc_dir=inc_dir,
+        stdlib_dir=stdlib_dir,
+        tmid=tmid,
+        mod_aliases=mut(mod_aliases),
+        sym_aliases=mut(sym_aliases),
+        st=mut(st),
+    )
 
 
-def _load_mod_dfs(file_path, inc_dir, stdlib_dir, st) -> void:
+def _load_mod_dfs(file_path, inc_dir, stdlib_dir, is_entry, is_stdlib, st) -> int:
     if st.visited.has(file_path):
-        return
-    st.visited.set(file_path, 1)
+        return st.visited[file_path]
+    mid = -1
+    if is_stdlib == 1:
+        mid = -2
+    elif is_entry == 0:
+        mid = int(st.next_mid)
+        st.next_mid = mid + 1
+    st.visited.set(file_path, mid)
+
     src = fs_read_text(file_path)
     pctx = parse_source(src)
     cur_dir = path_dirname(file_path)
+    mod_aliases = map_str_int()
+    sym_aliases = map_str_str()
 
     if len(pctx.nodes) > 0:
         mnd = pctx.nodes[len(pctx.nodes) - 1]
         ex = int(mnd.extra_start)
         for i in range(int(mnd.extra_len)):
-            sid = int(pctx.extra[ex + i])
-            nd = pctx.nodes[sid]
-            if int(nd.tag) == ND_IMPORT_FROM:
-                _handle_import_node(
+            nd = pctx.nodes[int(pctx.extra[ex + i])]
+            tg = int(nd.tag)
+            if tg == ND_IMPORT:
+                _handle_plain_import(
                     src=src,
                     pctx=pctx,
                     nd=nd,
                     cur_dir=cur_dir,
                     inc_dir=inc_dir,
                     stdlib_dir=stdlib_dir,
+                    mod_aliases=mut(mod_aliases),
+                    st=mut(st),
+                )
+            elif tg == ND_IMPORT_FROM:
+                _handle_from_import(
+                    src=src,
+                    pctx=pctx,
+                    nd=nd,
+                    cur_dir=cur_dir,
+                    inc_dir=inc_dir,
+                    stdlib_dir=stdlib_dir,
+                    mod_aliases=mut(mod_aliases),
+                    sym_aliases=mut(sym_aliases),
                     st=mut(st),
                 )
 
-    sb_push(mut(st.merged), src)
-    sb_push(mut(st.merged), "\n")
+    emit_rewritten_module(
+        src=src,
+        pctx=pctx,
+        mid=mid,
+        mod_aliases=mod_aliases,
+        sym_aliases=sym_aliases,
+        out=mut(st.merged),
+    )
     st.mod_count = st.mod_count + 1
+    return mid
 
 
 def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
@@ -116,11 +275,13 @@ def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
     st = LoadState(
         merged=sb_new(8192),
         visited=map_str_int(),
+        pa_path=env_get("PA_PATH"),
+        next_mid=0,
         uses_stdlib=0,
         uses_dl=0,
         mod_count=0,
     )
-    _load_mod_dfs(file_path=entry_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, st=mut(st))
+    _load_mod_dfs(file_path=entry_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=1, is_stdlib=0, st=mut(st))
     return LoadedProgram(
         merged_src=sb_to_str(st.merged),
         uses_stdlib=st.uses_stdlib,

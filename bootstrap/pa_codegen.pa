@@ -27,6 +27,7 @@ from pa_ast import (
     ND_SLICE,
     ND_STR,
     ND_SUBSCRIPT,
+    ND_TUPLE,
     ND_UNARY,
     ND_WHILE,
     TK_AMP,
@@ -168,7 +169,7 @@ def emit_addr(src, ctx, ic, cg, nid) -> int:
 
 # ---- Generic Vec[T] operations (any scalar or @struct T) -----------------
 
-def _emit_vec_fill_loop(src, ic, cg, ptr_r, cap_r, init_r, el_ty) -> void:
+def _emit_vec_fill_loop_ex(src, ctx, ic, cg, ptr_r, cap_r, el_nid, init_r, el_ty) -> void:
     idx_slot = cg_next_reg(mut(cg))
     lc = cg_next_lbl(mut(cg))
     lb = cg_next_lbl(mut(cg))
@@ -195,6 +196,9 @@ def _emit_vec_fill_loop(src, ic, cg, ptr_r, cap_r, init_r, el_ty) -> void:
     sb_push(mut(cg.ir), "\n")
     cg_emit_cbr(mut(cg), cmp, lb, le)
     cg_emit_lbl(mut(cg), lb)
+    val_r = init_r
+    if is_vec_ty(el_ty):
+        val_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=el_nid)
     ep = cg_next_reg(mut(cg))
     nxt = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
@@ -208,7 +212,7 @@ def _emit_vec_fill_loop(src, ic, cg, ptr_r, cap_r, init_r, el_ty) -> void:
     sb_push(mut(cg.ir), "\n  store ")
     cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=el_ty)
     sb_push(mut(cg.ir), " ")
-    cg_push_reg(mut(cg), init_r)
+    cg_push_reg(mut(cg), val_r)
     sb_push(mut(cg.ir), ", ptr ")
     cg_push_reg(mut(cg), ep)
     sb_push(mut(cg.ir), "\n  ")
@@ -230,8 +234,10 @@ def emit_vec_repeat(src, ctx, ic, cg, nid) -> int:
     el_ty = vec_elem_ty(ty)
     lst = ctx.nodes[int(nd.a)]
     el_nid = int(ctx.extra[int(lst.extra_start)])
-    init_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=el_nid)
-    init_r = cg_coerce(cg=mut(cg), r=init_r, from_ty=int(ic.expr_ty[el_nid]), to_ty=el_ty)
+    init_r = 0
+    if not is_vec_ty(el_ty):
+        init_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=el_nid)
+        init_r = cg_coerce(cg=mut(cg), r=init_r, from_ty=int(ic.expr_ty[el_nid]), to_ty=el_ty)
     cnt_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
     cnt_r = cg_coerce(cg=mut(cg), r=cnt_r, from_ty=int(ic.expr_ty[int(nd.b)]), to_ty=TY_I64)
     el_sz = cg_emit_sizeof(src=src, ic=ic, cg=mut(cg), ty=el_ty)
@@ -257,7 +263,7 @@ def emit_vec_repeat(src, ctx, ic, cg, nid) -> int:
     cg_push_reg(mut(cg), el_sz)
     sb_push(mut(cg.ir), ", i64 0, ptr @.s0)\n")
 
-    _emit_vec_fill_loop(src=src, ic=ic, cg=mut(cg), ptr_r=ptr_r, cap_r=cap_r, init_r=init_r, el_ty=el_ty)
+    _emit_vec_fill_loop_ex(src=src, ctx=ctx, ic=ic, cg=mut(cg), ptr_r=ptr_r, cap_r=cap_r, el_nid=el_nid, init_r=init_r, el_ty=el_ty)
 
     v0 = cg_next_reg(mut(cg))
     v1 = cg_next_reg(mut(cg))
@@ -671,10 +677,8 @@ def _emit_bounds_guard(cg, vp, vty, ir_) -> void:
     cg_emit_lbl(mut(cg), l_ok)
 
 
-def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
-    vty = int(ic.expr_ty[recv_nid])
+def _emit_one_elem_ptr(src, ctx, ic, cg, vp, vty, idx_nid) -> int:
     el_ty = seq_elem_ty(vty)
-    vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     ir_ = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=idx_nid)
     ir_ = cg_coerce(cg=mut(cg), r=ir_, from_ty=int(ic.expr_ty[idx_nid]), to_ty=TY_I64)
     if cg.dev_mode == 1:
@@ -703,6 +707,19 @@ def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
     cg_push_reg(mut(cg), ir_)
     sb_push(mut(cg.ir), "\n")
     return ep
+
+
+def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
+    cur_ty = int(ic.expr_ty[recv_nid])
+    cur_p = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
+    ind = ctx.nodes[idx_nid]
+    if int(ind.tag) == ND_TUPLE:
+        ex = int(ind.extra_start)
+        for k in range(int(ind.extra_len)):
+            cur_p = _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, idx_nid=int(ctx.extra[ex + k]))
+            cur_ty = seq_elem_ty(cur_ty)
+        return cur_p
+    return _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, idx_nid=idx_nid)
 
 
 # ---- Expression emission -------------------------------------------------
@@ -1786,7 +1803,7 @@ def _emit_subscript_expr(src, ctx, ic, cg, nid) -> int:
         kr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=sub_nid)
         return emit_map_index_get(cg=mut(cg), recv_ty=bt, m_r=mr, k_r=kr, k_ty=int(ic.expr_ty[sub_nid]))
     ep = emit_vec_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(nd.a), idx_nid=sub_nid)
-    el_ty = seq_elem_ty(bt)
+    el_ty = int(ic.expr_ty[nid])
     res = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), res)
@@ -1805,6 +1822,19 @@ def emit_expr(src, ctx, ic, cg, nid) -> int:
         return emit_literal_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     if tg == ND_NAME:
         nm = _cg_ts(src, ctx, int(nd.tok_idx))
+        if not cg.var_map.has(nm) and ic.const_f64_tok.has(nm):
+            ftok = ic.const_f64_tok[nm]
+            res = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), res)
+            if ftok < 0:
+                sb_push(mut(cg.ir), " = fsub double 0.0, ")
+                sb_push(mut(cg.ir), _cg_ts(src, ctx, (0 - ftok) - 1))
+            else:
+                sb_push(mut(cg.ir), " = fadd double 0.0, ")
+                sb_push(mut(cg.ir), _cg_ts(src, ctx, ftok - 1))
+            sb_push(mut(cg.ir), "\n")
+            return res
         if not cg.var_map.has(nm) and ic.const_map.has(nm):
             res = cg_next_reg(mut(cg))
             sb_push(mut(cg.ir), "  ")
@@ -1857,19 +1887,16 @@ def emit_expr(src, ctx, ic, cg, nid) -> int:
 
 # ---- Statement emission --------------------------------------------------
 
-def emit_assign(src, ctx, ic, cg, nid) -> void:
-    nd = ctx.nodes[nid]
-    tnd = ctx.nodes[int(nd.a)]
+def _emit_store_assign_target(src, ctx, ic, cg, lhs_nid, rhs_nid, vr, vt) -> void:
+    tnd = ctx.nodes[lhs_nid]
     tg = int(tnd.tag)
-    vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
-    vt = int(ic.expr_ty[int(nd.b)])
     if tg == ND_NAME:
         si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
         dt = int(cg.var_ty[si])
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=dt)
         if si >= cg.cur_param_count and int(cg.var_is_ptr_param[si]) == 0 and is_owned_ty(ic, dt):
             cg_emit_free_slot(src=src, ic=ic, cg=mut(cg), si=si, ty=dt)
-        rhs_tg = int(ctx.nodes[int(nd.b)].tag)
+        rhs_tg = int(ctx.nodes[rhs_nid].tag)
         if (rhs_tg == ND_NAME or rhs_tg == ND_ATTR) and (is_vec_ty(dt) or dt == TY_STRING or dt == TY_BYTES):
             vr = _emit_vec_clone(src=src, ic=ic, cg=mut(cg), vr=vr, vty=dt)
         sb_push(mut(cg.ir), "  store ")
@@ -1880,10 +1907,10 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         cg_push_slot(mut(cg), si)
         sb_push(mut(cg.ir), "\n")
         if is_owned_ty(ic, dt) and (not is_vec_ty(dt)) and dt != TY_STRING and dt != TY_BYTES and rhs_tg == ND_NAME:
-            _null_moved_local(src=src, ic=ic, cg=mut(cg), nm=_cg_ts(src, ctx, int(ctx.nodes[int(nd.b)].tok_idx)), ty=dt)
+            _null_moved_local(src=src, ic=ic, cg=mut(cg), nm=_cg_ts(src, ctx, int(ctx.nodes[rhs_nid].tok_idx)), ty=dt)
     elif tg == ND_ATTR:
-        fp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))
-        dt = int(ic.expr_ty[int(nd.a)])
+        fp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=lhs_nid)
+        dt = int(ic.expr_ty[lhs_nid])
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=dt)
         sb_push(mut(cg.ir), "  store ")
         cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=dt)
@@ -1906,7 +1933,7 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
             emit_map_method(cg=mut(cg), recv_ty=bt, m_r=mr, meth="set", regs=regs, tys=tys)
             return
         ep = emit_vec_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(tnd.a), idx_nid=int(tnd.b))
-        dt = int(ic.expr_ty[int(nd.a)])
+        dt = int(ic.expr_ty[lhs_nid])
         vr = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=dt)
         sb_push(mut(cg.ir), "  store ")
         cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=dt)
@@ -1915,6 +1942,39 @@ def emit_assign(src, ctx, ic, cg, nid) -> void:
         sb_push(mut(cg.ir), ", ptr ")
         cg_push_reg(mut(cg), ep)
         sb_push(mut(cg.ir), "\n")
+
+
+def emit_assign(src, ctx, ic, cg, nid) -> void:
+    nd = ctx.nodes[nid]
+    lhs_nid = int(nd.a)
+    rhs_nid = int(nd.b)
+    lnd = ctx.nodes[lhs_nid]
+    rnd = ctx.nodes[rhs_nid]
+    if int(lnd.tag) == ND_TUPLE and int(rnd.tag) == ND_TUPLE and int(lnd.extra_len) == int(rnd.extra_len):
+        n = int(lnd.extra_len)
+        lex = int(lnd.extra_start)
+        rex = int(rnd.extra_start)
+        vrs = [0] * 0
+        vts = [0] * 0
+        for k in range(n):
+            rk = int(ctx.extra[rex + k])
+            vrs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=rk))
+            vts.append(int(ic.expr_ty[rk]))
+        for k in range(n):
+            _emit_store_assign_target(
+                src=src,
+                ctx=ctx,
+                ic=ic,
+                cg=mut(cg),
+                lhs_nid=int(ctx.extra[lex + k]),
+                rhs_nid=int(ctx.extra[rex + k]),
+                vr=vrs[k],
+                vt=vts[k],
+            )
+        return
+    vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=rhs_nid)
+    vt = int(ic.expr_ty[rhs_nid])
+    _emit_store_assign_target(src=src, ctx=ctx, ic=ic, cg=mut(cg), lhs_nid=lhs_nid, rhs_nid=rhs_nid, vr=vr, vt=vt)
 
 
 def _aug_op_kind(op_s) -> int:
@@ -2291,19 +2351,27 @@ def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
     _emit_for_vec_step(cg=mut(cg), idx_slot=idx_slot, ls=ls, lc=lc, le=le)
 
 
+def _mark_priv_target(src, ctx, cg, tnid, priv_flags) -> void:
+    tnd = ctx.nodes[tnid]
+    if int(tnd.tag) == ND_NAME:
+        nm = _cg_ts(src, ctx, int(tnd.tok_idx))
+        if cg.var_map.has(nm):
+            si = cg.var_map[nm]
+            if si >= cg.cur_param_count:
+                priv_flags[si] = 1
+    elif int(tnd.tag) == ND_TUPLE:
+        ex = int(tnd.extra_start)
+        for k in range(int(tnd.extra_len)):
+            _mark_priv_target(src=src, ctx=ctx, cg=cg, tnid=int(ctx.extra[ex + k]), priv_flags=mut(priv_flags))
+
+
 def _mark_priv_in_block(src, ctx, cg, ex_start, ex_len, priv_flags) -> void:
     for i in range(ex_len):
         sid = int(ctx.extra[ex_start + i])
         nd = ctx.nodes[sid]
         tg = int(nd.tag)
         if tg == ND_ASSIGN or tg == ND_FOR:
-            tnd = ctx.nodes[int(nd.a)]
-            if int(tnd.tag) == ND_NAME:
-                nm = _cg_ts(src, ctx, int(tnd.tok_idx))
-                if cg.var_map.has(nm):
-                    si = cg.var_map[nm]
-                    if si >= cg.cur_param_count:
-                        priv_flags[si] = 1
+            _mark_priv_target(src=src, ctx=ctx, cg=cg, tnid=int(nd.a), priv_flags=mut(priv_flags))
         if tg == ND_IF or tg == ND_WHILE or tg == ND_FOR:
             _mark_priv_in_block(src=src, ctx=ctx, cg=cg, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), priv_flags=mut(priv_flags))
             if tg == ND_IF and int(nd.b) >= 0:

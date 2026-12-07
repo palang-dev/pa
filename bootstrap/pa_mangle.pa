@@ -1,0 +1,261 @@
+"""Stage 5 Bootstrap pure-Pa token-stream module mangler for symbol & namespace isolation."""
+
+from libpa.map import map_str_int
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
+from pa_ast import (
+    KW_CLASS,
+    KW_DEF,
+    KW_FROM,
+    KW_IMPORT,
+    ND_ASSIGN,
+    ND_FOR,
+    ND_FUNC_DEF,
+    ND_IF,
+    ND_MODULE,
+    ND_NAME,
+    ND_STRUCT_DEF,
+    ND_TUPLE,
+    ND_WHILE,
+    TK_ARROW,
+    TK_COLON,
+    TK_COMMA,
+    TK_DOT,
+    TK_EQ,
+    TK_IDENT,
+    TK_INDENT,
+    TK_LPAREN,
+    TK_NL,
+    TK_RPAREN,
+)
+
+
+def _tt(src, ctx, ti) -> str_view:
+    t = ctx.toks[ti]
+    s = int(t.start)
+    return src[s:s + int(t.length)]
+
+
+def make_mangled_name(mid, sym) -> String:
+    sb = sb_new(len(sym) + 12)
+    sb_push(mut(sb), "__pm")
+    sb_push_int(mut(sb), mid)
+    sb_push(mut(sb), "_")
+    sb_push(mut(sb), sym)
+    return sb_to_str(sb)
+
+
+def _collect_own_defs(src, pctx, mid) -> Map[str_view, int]:
+    defs = map_str_int()
+    if mid < 0 or len(pctx.nodes) == 0:
+        return defs
+    mod = pctx.nodes[len(pctx.nodes) - 1]
+    if int(mod.tag) != ND_MODULE:
+        return defs
+    ex = int(mod.extra_start)
+    for i in range(int(mod.extra_len)):
+        nd = pctx.nodes[int(pctx.extra[ex + i])]
+        tg = int(nd.tag)
+        if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
+            defs.set(_tt(src, pctx, int(nd.tok_idx)), 1)
+        elif tg == ND_ASSIGN:
+            tnd = pctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                defs.set(_tt(src, pctx, int(tnd.tok_idx)), 1)
+    return defs
+
+
+def _add_target_to_shadow(src, pctx, tnid, shadow) -> void:
+    tnd = pctx.nodes[tnid]
+    if int(tnd.tag) == ND_NAME:
+        shadow.set(_tt(src, pctx, int(tnd.tok_idx)), 1)
+    elif int(tnd.tag) == ND_TUPLE:
+        ex = int(tnd.extra_start)
+        for k in range(int(tnd.extra_len)):
+            _add_target_to_shadow(src=src, pctx=pctx, tnid=int(pctx.extra[ex + k]), shadow=mut(shadow))
+
+
+def _collect_if_shadows(src, pctx, if_nid, shadow) -> void:
+    nd = pctx.nodes[if_nid]
+    _collect_block_shadows(src=src, pctx=pctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), shadow=mut(shadow))
+    if int(nd.b) >= 0:
+        eb = pctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _collect_if_shadows(src=src, pctx=pctx, if_nid=int(nd.b), shadow=mut(shadow))
+        else:
+            _collect_block_shadows(src=src, pctx=pctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), shadow=mut(shadow))
+
+
+def _collect_block_shadows(src, pctx, ex_start, ex_len, shadow) -> void:
+    for i in range(ex_len):
+        sid = int(pctx.extra[ex_start + i])
+        nd = pctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_FOR:
+            _add_target_to_shadow(src=src, pctx=pctx, tnid=int(nd.a), shadow=mut(shadow))
+        if tg == ND_IF:
+            _collect_if_shadows(src=src, pctx=pctx, if_nid=sid, shadow=mut(shadow))
+        elif tg == ND_WHILE or tg == ND_FOR:
+            _collect_block_shadows(src=src, pctx=pctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), shadow=mut(shadow))
+
+
+def _populate_fn_shadow(src, pctx, name_ti, shadow) -> void:
+    shadow.clear()
+    if len(pctx.nodes) == 0:
+        return
+    mod = pctx.nodes[len(pctx.nodes) - 1]
+    ex = int(mod.extra_start)
+    for i in range(int(mod.extra_len)):
+        nd = pctx.nodes[int(pctx.extra[ex + i])]
+        if int(nd.tag) == ND_FUNC_DEF and int(nd.tok_idx) == name_ti:
+            fex = int(nd.extra_start)
+            pc = int(nd.a)
+            for j in range(pc):
+                pnd = pctx.nodes[int(pctx.extra[fex + j])]
+                shadow.set(_tt(src, pctx, int(pnd.tok_idx)), 1)
+            _collect_block_shadows(src=src, pctx=pctx, ex_start=fex + pc, ex_len=int(nd.extra_len) - pc, shadow=mut(shadow))
+            return
+
+
+def _skip_import_stmt_toks(pctx, i) -> int:
+    nt = len(pctx.toks)
+    j = i
+    pdepth = 0
+    while j < nt:
+        k = int(pctx.toks[j].kind)
+        if k == TK_LPAREN:
+            pdepth = pdepth + 1
+        elif k == TK_RPAREN and pdepth > 0:
+            pdepth = pdepth - 1
+        elif k == TK_NL and pdepth == 0:
+            return j + 1
+        j = j + 1
+    return j
+
+
+def _is_libpa_from_tok(src, pctx, i) -> bool:
+    if int(pctx.toks[i].kind) != KW_FROM:
+        return False
+    if i + 1 < len(pctx.toks) and int(pctx.toks[i + 1].kind) == TK_IDENT:
+        return _tt(src, pctx, i + 1) == "libpa"
+    return False
+
+
+def _flush_to(src, pos, target, out) -> int:
+    if target > pos:
+        sb_push(mut(out), src[pos:target])
+    return target
+
+
+def _emit_ident_rewrite(src, pctx, i, mid, pdepth, own_defs, sym_aliases, shadow, pos, out) -> int:
+    nt = len(pctx.toks)
+    t = pctx.toks[i]
+    nm = _tt(src, pctx, i)
+    prev_k = int(pctx.toks[i - 1].kind) if i > 0 else 0
+    next_k = int(pctx.toks[i + 1].kind) if i + 1 < nt else 0
+
+    if prev_k == TK_DOT:
+        return pos
+    if pdepth > 0 and next_k == TK_EQ:
+        return pos
+    if next_k == TK_COLON and (prev_k == TK_NL or prev_k == TK_INDENT or prev_k == TK_LPAREN or prev_k == TK_COMMA):
+        return pos
+    is_def_hdr = prev_k == KW_DEF or prev_k == KW_CLASS
+    if (not is_def_hdr) and shadow.has(nm):
+        return pos
+
+    if sym_aliases.has(nm) and not is_def_hdr:
+        _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
+        sb_push(mut(out), sym_aliases.get(nm, nm))
+        return int(t.start) + int(t.length)
+    if mid >= 0 and own_defs.has(nm):
+        _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
+        sb_push(mut(out), "__pm")
+        sb_push_int(mut(out), mid)
+        sb_push(mut(out), "_")
+        sb_push(mut(out), nm)
+        return int(t.start) + int(t.length)
+    return pos
+
+
+def _try_emit_qual_ref(src, pctx, i, mod_aliases, shadow, pos, out) -> int:
+    nt = len(pctx.toks)
+    prev_k = int(pctx.toks[i - 1].kind) if i > 0 else 0
+    if prev_k == TK_DOT or i + 2 >= nt:
+        return -1
+    if int(pctx.toks[i + 1].kind) != TK_DOT or int(pctx.toks[i + 2].kind) != TK_IDENT:
+        return -1
+    nm = _tt(src, pctx, i)
+    if (not mod_aliases.has(nm)) or shadow.has(nm):
+        return -1
+    t = pctx.toks[i]
+    attr_t = pctx.toks[i + 2]
+    _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
+    sb_push(mut(out), "__pm")
+    sb_push_int(mut(out), mod_aliases[nm])
+    sb_push(mut(out), "_")
+    sb_push(mut(out), _tt(src, pctx, i + 2))
+    return int(attr_t.start) + int(attr_t.length)
+
+
+def _is_local_import_start(src, pctx, i) -> bool:
+    t = pctx.toks[i]
+    k = int(t.kind)
+    if (k != KW_IMPORT and k != KW_FROM) or int(t.col) != 0:
+        return False
+    return not _is_libpa_from_tok(src, pctx, i)
+
+
+def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, out) -> void:
+    """Emit module source into `out`, rewriting top-level defs and qualified/aliased imports."""
+    if mid < 0 and len(mod_aliases) == 0 and len(sym_aliases) == 0:
+        sb_push(mut(out), src)
+        sb_push(mut(out), "\n")
+        return
+
+    own_defs = _collect_own_defs(src, pctx, mid)
+    shadow = map_str_int()
+    nt = len(pctx.toks)
+    pos = 0
+    pdepth = 0
+    i = 0
+    while i < nt:
+        t = pctx.toks[i]
+        k = int(t.kind)
+        if _is_local_import_start(src, pctx, i):
+            pos = _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
+            j = _skip_import_stmt_toks(pctx, i)
+            if j > i:
+                last_t = pctx.toks[j - 1]
+                pos = int(last_t.start) + int(last_t.length)
+            i = j
+            continue
+        if k == TK_LPAREN:
+            pdepth = pdepth + 1
+        elif k == TK_RPAREN and pdepth > 0:
+            pdepth = pdepth - 1
+        elif k == KW_DEF and i + 1 < nt and int(pctx.toks[i + 1].kind) == TK_IDENT:
+            _populate_fn_shadow(src=src, pctx=pctx, name_ti=i + 1, shadow=mut(shadow))
+        elif k == KW_CLASS and int(t.col) == 0:
+            shadow.clear()
+        elif k == TK_IDENT:
+            qpos = _try_emit_qual_ref(src=src, pctx=pctx, i=i, mod_aliases=mod_aliases, shadow=shadow, pos=pos, out=mut(out))
+            if qpos >= 0:
+                pos = qpos
+                i = i + 3
+                continue
+            pos = _emit_ident_rewrite(
+                src=src,
+                pctx=pctx,
+                i=i,
+                mid=mid,
+                pdepth=pdepth,
+                own_defs=own_defs,
+                sym_aliases=sym_aliases,
+                shadow=shadow,
+                pos=pos,
+                out=mut(out),
+            )
+        i = i + 1
+    if pos < len(src):
+        sb_push(mut(out), src[pos:len(src)])
+    sb_push(mut(out), "\n")

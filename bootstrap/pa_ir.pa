@@ -40,6 +40,7 @@ from pa_infer import (
     is_unsigned_ty,
     is_vec_ty,
     struct_has_owned,
+    vec_elem_ty,
 )
 
 
@@ -506,6 +507,66 @@ def _handle_dtor_name(ty) -> str_view:
     return "@pa_tcp_free"
 
 
+def _emit_free_nested_vec(cg, dp, ln) -> void:
+    idx_slot = cg_next_reg(mut(cg))
+    lc = cg_next_lbl(mut(cg))
+    lb = cg_next_lbl(mut(cg))
+    le = cg_next_lbl(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_br(mut(cg), lc)
+    cg_emit_lbl(mut(cg), lc)
+    iv = cg_next_reg(mut(cg))
+    cmp = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), " = load i64, ptr ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), cmp)
+    sb_push(mut(cg.ir), " = icmp slt i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), ln)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_cbr(mut(cg), cmp, lb, le)
+    cg_emit_lbl(mut(cg), lb)
+    row_p = cg_next_reg(mut(cg))
+    sub_slot = cg_next_reg(mut(cg))
+    sub_dp = cg_next_reg(mut(cg))
+    nxt = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), row_p)
+    sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+    cg_push_reg(mut(cg), dp)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), sub_slot)
+    sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+    cg_push_reg(mut(cg), row_p)
+    sb_push(mut(cg.ir), ", i32 0, i32 0\n  ")
+    cg_push_reg(mut(cg), sub_dp)
+    sb_push(mut(cg.ir), " = load ptr, ptr ")
+    cg_push_reg(mut(cg), sub_slot)
+    sb_push(mut(cg.ir), "\n  call void @free(ptr ")
+    cg_push_reg(mut(cg), sub_dp)
+    sb_push(mut(cg.ir), ")\n  ")
+    cg_push_reg(mut(cg), nxt)
+    sb_push(mut(cg.ir), " = add i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), ", 1\n  store i64 ")
+    cg_push_reg(mut(cg), nxt)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_br(mut(cg), lc)
+    cg_emit_lbl(mut(cg), le)
+
+
 def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
     """Emit deterministic RAII cleanup for an owned value stored at LLVM ptr `%t<ptr_reg>`."""
     if is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES:
@@ -519,7 +580,21 @@ def cg_emit_free_ptr(src, ic, cg, ptr_reg, ty) -> void:
         cg_push_reg(mut(cg), dp)
         sb_push(mut(cg.ir), " = load ptr, ptr ")
         cg_push_reg(mut(cg), dp_slot)
-        sb_push(mut(cg.ir), "\n  call void @free(ptr ")
+        sb_push(mut(cg.ir), "\n")
+        if is_vec_ty(ty) and is_vec_ty(vec_elem_ty(ty)):
+            ln_slot = cg_next_reg(mut(cg))
+            ln = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), ln_slot)
+            sb_push(mut(cg.ir), " = getelementptr inbounds %Vec, ptr ")
+            cg_push_reg(mut(cg), ptr_reg)
+            sb_push(mut(cg.ir), ", i32 0, i32 1\n  ")
+            cg_push_reg(mut(cg), ln)
+            sb_push(mut(cg.ir), " = load i64, ptr ")
+            cg_push_reg(mut(cg), ln_slot)
+            sb_push(mut(cg.ir), "\n")
+            _emit_free_nested_vec(cg=mut(cg), dp=dp, ln=ln)
+        sb_push(mut(cg.ir), "  call void @free(ptr ")
         cg_push_reg(mut(cg), dp)
         sb_push(mut(cg.ir), ")\n")
         return

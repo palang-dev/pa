@@ -67,6 +67,9 @@ jobs:
           PA_NATIVE: "1"
         run: |
           pytest -q \
+            tests/test_features.py \
+            tests/test_parallel_assign.py \
+            tests/test_modules.py \
             tests/test_owned_struct.py \
             tests/test_view_struct.py \
             tests/test_span_coercion.py \
