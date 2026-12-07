@@ -12,7 +12,7 @@ Full `pac`-compatible CLI subcommands:
 """
 
 from libpa.cli import cli_arg, cli_argc
-from libpa.io import fs_read_text, fs_remove, fs_write_text, write_stderr
+from libpa.io import fs_exists, fs_read_text, fs_remove, fs_write_text, write_stderr
 from libpa.json import (
     jw_begin_arr,
     jw_begin_obj,
@@ -277,10 +277,20 @@ def report_proc_fail(step, res) -> int:
     return rc if rc != 0 else 1
 
 
+def _is_macos() -> int:
+    if fs_exists("/System/Library/CoreServices/SystemVersion.plist"):
+        return 1
+    return 0
+
+
 def _append_shared_flags(cmd, opts, wrap_c) -> void:
     if int(opts.shared_mode) == 0:
         return
-    proc_arg(mut(cmd), "-shared")
+    if _is_macos() == 1:
+        proc_arg(mut(cmd), "-dynamiclib")
+        proc_arg(mut(cmd), "-Wl,-undefined,dynamic_lookup")
+    else:
+        proc_arg(mut(cmd), "-shared")
     proc_arg(mut(cmd), "-fPIC")
     interop_inc = "pa_lang"
     if int(opts.interop_inc_idx) >= 0:

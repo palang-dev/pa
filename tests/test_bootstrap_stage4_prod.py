@@ -15,6 +15,11 @@ import pytest
 
 from pa_lang.build import compile_pa
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="pac_mini POSIX linker / shebang PA_IR2OBJ targets POSIX (Linux/macOS)",
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PAC_MINI_PA = REPO_ROOT / "bootstrap" / "pac_mini.pa"
 RUNTIME_CORE_C = REPO_ROOT / "pa_lang" / "runtime_core.c"

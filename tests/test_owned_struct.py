@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -142,7 +143,8 @@ def trigger_or_sum(idx: int) -> int:
 """
     p = tmp_path / "owned_unwind.pa"
     p.write_text(src, encoding="utf-8")
-    so_path = compile_pa(str(p), out=str(tmp_path / "owned_unwind.so"), mode="dev", shared=True)
+    ext = ".pyd" if sys.platform == "win32" else ".so"
+    so_path = compile_pa(str(p), out=str(tmp_path / f"owned_unwind{ext}"), mode="dev", shared=True)
     spec = importlib.util.spec_from_file_location("owned_unwind", str(so_path))
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)

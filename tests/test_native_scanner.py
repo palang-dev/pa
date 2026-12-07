@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from pa_lang import _native_scanner as ns
+import pa_lang.validator as _validator_mod
+from pa_lang.build import compile_pa
 from pa_lang.validator import (
     _FLAG_EXACT_SIZE_OK,
     _NATIVE_REC_STRIDE,
@@ -18,6 +22,38 @@ from pa_lang.validator import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ns: Any = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _load_or_build_native_scanner(tmp_path_factory: pytest.TempPathFactory):
+    """Load prebuilt pa_lang._native_scanner or compile it on the fly for clean CI checkouts."""
+    global ns
+    prev_mod = _validator_mod._native_scanner_mod
+    try:
+        from pa_lang import _native_scanner as prebuilt
+
+        mod = prebuilt
+    except ImportError:
+        work = tmp_path_factory.mktemp("native_scanner")
+        ext = ".pyd" if sys.platform == "win32" else ".so"
+        out_path = compile_pa(
+            str(REPO_ROOT / "pa_lang" / "_native_scanner.pa"),
+            out=str(work / f"_native_scanner{ext}"),
+            mode="prod",
+            shared=True,
+        )
+        spec = importlib.util.spec_from_file_location("_native_scanner", str(out_path))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+    ns = mod
+    _validator_mod._native_scanner_mod = mod
+    try:
+        yield mod
+    finally:
+        _validator_mod._native_scanner_mod = prev_mod
 
 
 def _diag_key(d) -> tuple:
