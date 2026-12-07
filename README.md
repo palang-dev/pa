@@ -111,10 +111,10 @@ pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
 - **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (20 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
-- **Use the zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point)** via `--native` or `PA_NATIVE=1`:
+- **Zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point)** — enabled by default on POSIX for pure-Pa builds (with automatic fallback for `.paw` bridges, or opt out via `--python-backend` / `PA_NATIVE=0`):
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check --native --fix hello.pa && pac build --native --mode prod hello.pa -o hello
+  pac check hello.pa && pac build --mode prod hello.pa -o hello
   ```
 - **Enable AI coding skills & structured self-healing**:
   ```bash

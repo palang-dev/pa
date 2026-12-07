@@ -1,9 +1,10 @@
-"""Stage 5 Native Self-Hosted Backend bridge (`pac --native` / `PA_NATIVE=1`).
+"""Stage 5 Native Self-Hosted Backend bridge (default on POSIX; opt-out via `--python-backend` / `PA_NATIVE=0`).
 
 Discovers or builds-and-caches the zero-Python self-hosted `pac_mini` compiler
 (`bootstrap/pac_mini.pa`) and routes pure-Pa `check`, `build`, `run`, `test`,
-`sig`, and `init` commands through it with automatic fallback to the Python
-backend whenever `.paw` CPython-bridge modules are detected.
+`sig`, and `init` commands through it by default, with automatic fallback to
+the Python backend for `.paw` CPython bridges, unsafe `ptr[T]`/`alloc`/`free`,
+Windows toolchains, or wheel installs without `bootstrap/`.
 """
 
 from __future__ import annotations
@@ -69,28 +70,64 @@ def ensure_ir2obj_helper(cache_dir: Path | None = None) -> Path:
     return helper
 
 
-def find_or_build_pac_mini(cache_dir: Path | None = None) -> Path | None:
+def is_native_enabled(args=None) -> bool:
+    """Return True when the self-hosted native backend should be preferred (Stage 5 default)."""
+    if getattr(args, "python_backend", False):
+        return False
+    if getattr(args, "native", False):
+        return True
+    env = os.environ.get("PA_NATIVE", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    return True
+
+
+def is_native_explicit(args=None) -> bool:
+    """Return True only when the user explicitly forced native mode via `--native` or `PA_NATIVE=1`."""
+    if getattr(args, "python_backend", False):
+        return False
+    if getattr(args, "native", False):
+        return True
+    return os.environ.get("PA_NATIVE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: bool = True) -> Path | None:
     """Return path to native `pac_mini` binary (from PA_NATIVE_BIN, cache, or on-demand build)."""
     env_bin = os.environ.get("PA_NATIVE_BIN")
     if env_bin:
         p = Path(env_bin)
         if p.is_file() and os.access(p, os.X_OK):
             return p
+    if sys.platform == "win32":
+        return None
     if not PAC_MINI_PA.is_file():
         return None
     cdir = cache_dir or _default_cache_dir()
-    cdir.mkdir(parents=True, exist_ok=True)
-    exe = ".exe" if sys.platform == "win32" else ""
+    try:
+        cdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
     fp = _bootstrap_fingerprint()
-    cached = cdir / f"pac_mini-{fp}{exe}"
+    cached = cdir / f"pac_mini-{fp}"
     if cached.is_file() and os.access(cached, os.X_OK):
         return cached
+    if not build_if_missing:
+        return None
     from .build import compile_pa
 
-    tmp_out = cdir / f"pac_mini-{fp}.{os.getpid()}.tmp{exe}"
-    built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
-    os.replace(built, cached)
-    return cached
+    tmp_out = cdir / f"pac_mini-{fp}.{os.getpid()}.tmp"
+    try:
+        built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
+        os.replace(built, cached)
+        return cached
+    except Exception:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 def _resolve_pa_candidate(rel: str, search_dirs: list[Path]) -> tuple[Path | None, bool]:
@@ -246,8 +283,8 @@ def native_check(
     compact: bool = False,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
-    """Run native `pac_mini check` on `.pa` files. Returns None if unavailable or `.paw` present."""
-    if any(f.endswith(".paw") for f in files):
+    """Run native `pac_mini check` on `.pa` files. Returns None if unavailable or Python-only."""
+    if not files or any(f.endswith(".paw") or needs_python_backend(f) for f in files):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
@@ -401,6 +438,8 @@ def native_sig(
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Emit compact symbol signatures via self-hosted `pac_mini sig`."""
+    if os.path.isdir(target) or target.endswith(".paw"):
+        return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
@@ -410,7 +449,11 @@ def native_sig(
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
     cmd.append(target)
-    res = subprocess.run(cmd, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
     return res.returncode
 
 
@@ -419,5 +462,9 @@ def native_init(dir_path: str, *, pac_mini_bin: Path | None = None) -> int | Non
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
-    res = subprocess.run([str(bin_path), "init", dir_path], check=False)
+    res = subprocess.run([str(bin_path), "init", dir_path], capture_output=True, text=True, check=False)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
     return res.returncode

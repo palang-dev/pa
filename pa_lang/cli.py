@@ -27,12 +27,23 @@ def collect(paths: list) -> list:
 
 
 def _use_native(args) -> bool:
-    return bool(getattr(args, "native", False) or os.environ.get("PA_NATIVE") == "1")
+    from .native_backend import is_native_enabled
+    return is_native_enabled(args)
+
+
+def _native_explicit(args) -> bool:
+    from .native_backend import is_native_explicit
+    return is_native_explicit(args)
 
 
 def cmd_check(args) -> int:
     files = collect(args.paths)
-    if _use_native(args) and not args.allow_unsafe:
+    want_native = _use_native(args) and not args.allow_unsafe
+    if want_native and not _native_explicit(args):
+        # Preserve rich Python diagnostic tickets (rule_doc/fix_hint/summary/PA_E071 autofix)
+        if args.ai_diagnostic or args.compact or args.max_tickets is not None or args.fix or args.include:
+            want_native = False
+    if want_native:
         from .native_backend import native_check
         rc = native_check(
             files,
@@ -82,7 +93,14 @@ def cmd_check(args) -> int:
 
 
 def cmd_build(args) -> int:
-    if _use_native(args) and not args.allow_unsafe and not args.bounds_check and not args.relocatable:
+    if (
+        _use_native(args)
+        and not args.allow_unsafe
+        and not args.bounds_check
+        and not args.relocatable
+        and not args.python_home
+        and not args.python_path
+    ):
         from .native_backend import native_build
         nres = native_build(
             args.file,
@@ -194,7 +212,10 @@ def cmd_skill(args) -> int:
 
 
 def cmd_sig(args) -> int:
-    if _use_native(args):
+    want_native = _use_native(args)
+    if want_native and not _native_explicit(args) and args.json:
+        want_native = False
+    if want_native:
         from .native_backend import native_sig
         rc = native_sig(args.target, as_json=args.json, include_dirs=args.include or None)
         if rc is not None:
@@ -252,7 +273,8 @@ def main(argv=None) -> int:
     c.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     c.add_argument("--allow-unsafe", action="store_true", help="allow raw alloc/free pointers and audited unsafe .paw calls")
     c.add_argument("--strict", action="store_true", help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
-    c.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend")
+    c.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX)")
+    c.add_argument("--python-backend", action="store_true", help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     c.set_defaults(fn=cmd_check)
     b = sub.add_parser("build", help="compile a .pa file")
     b.add_argument("file")
@@ -273,7 +295,8 @@ def main(argv=None) -> int:
     b.add_argument("--abi3", action="store_true",
                    help="with --shared, target CPython Limited API (cp311-abi3, Py_LIMITED_API=0x030B0000)")
     b.add_argument("--emit-ir", action="store_true", help="print LLVM IR instead of linking")
-    b.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend (auto-falls back for .paw bridges)")
+    b.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX; auto-falls back for .paw)")
+    b.add_argument("--python-backend", action="store_true", help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     b.set_defaults(fn=cmd_build)
     r = sub.add_parser("run", help="compile a .pa file to a temp dir, execute it, and clean up")
     r.add_argument("file")
@@ -287,7 +310,9 @@ def main(argv=None) -> int:
     r.add_argument("--strict", action="store_true",
                    help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
     r.add_argument("--native", action="store_true",
-                   help="use the zero-Python self-hosted pac_mini backend (auto-falls back for .paw bridges)")
+                   help="force the zero-Python self-hosted pac_mini backend (default on POSIX; auto-falls back for .paw)")
+    r.add_argument("--python-backend", action="store_true",
+                   help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     r.add_argument("prog_args", nargs=argparse.REMAINDER, help="optional arguments forwarded after `--`")
     r.set_defaults(fn=cmd_run)
     d = sub.add_parser("doctor", help="diagnose the build environment, or why a built binary cannot start")
@@ -315,7 +340,8 @@ def main(argv=None) -> int:
     sg.add_argument("target", help=".pa/.paw file path, directory, or module name")
     sg.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
     sg.add_argument("--json", action="store_true", help="emit compact JSON symbol index")
-    sg.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend")
+    sg.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX)")
+    sg.add_argument("--python-backend", action="store_true", help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     sg.set_defaults(fn=cmd_sig)
     ts = sub.add_parser("test", help="discover and run `def test_*()` functions in a .pa file")
     ts.add_argument("file", help="path to .pa test file")
