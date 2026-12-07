@@ -47,6 +47,7 @@ from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
 from pa_loader import load_program
 from pa_parse import parse_source
+from pa_paths import find_asset, find_clang_bin, find_interop_inc, find_ir2obj_bin, resolve_exe_dir
 from pa_validate import diag_code_str, validate_ast
 
 CMD_BUILD = 0
@@ -308,9 +309,8 @@ def _append_shared_flags(cmd, opts, wrap_c) -> void:
     else:
         proc_arg(mut(cmd), "-shared")
     proc_arg(mut(cmd), "-fPIC")
-    interop_inc = "pa_lang"
-    if int(opts.interop_inc_idx) >= 0:
-        interop_inc = cli_arg(int(opts.interop_inc_idx))
+    exe_dir = resolve_exe_dir()
+    interop_inc = find_interop_inc(override_val=_opt_str(int(opts.interop_inc_idx), ""), exe_dir=exe_dir)
     proc_arg(mut(cmd), "-I")
     proc_arg(mut(cmd), interop_inc)
     if int(opts.py_inc_idx) >= 0:
@@ -426,8 +426,7 @@ def run_bench(in_path, inc_dir, stdlib_dir, iters) -> int:
     return 0
 
 
-def _build_with_ir2obj(opts, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, uses_dl, out_path) -> int:
-    ir2obj = cli_arg(int(opts.ir2obj_idx))
+def _build_with_ir2obj_bin(opts, ir2obj, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, uses_dl, out_path) -> int:
     if int(opts.cc_idx) >= 0:
         return link_with_ir2obj(
             opts=opts,
@@ -472,12 +471,9 @@ def _build_with_ir2obj(opts, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, u
 def build_native(opts, out_path, ir, wrap_c, uses_stdlib, uses_dl) -> int:
     ll_path = join_suffix(out_path, ".ll")
     fs_write_text(ll_path, ir)
-    rt_path = "pa_lang/runtime_core.c"
-    if int(opts.rt_idx) >= 0:
-        rt_path = cli_arg(int(opts.rt_idx))
-    stdlib_rt = "pa_lang/runtime_stdlib.c"
-    if int(opts.stdlib_rt_idx) >= 0:
-        stdlib_rt = cli_arg(int(opts.stdlib_rt_idx))
+    exe_dir = resolve_exe_dir()
+    rt_path = find_asset(override_val=_opt_str(int(opts.rt_idx), ""), rel_name="runtime_core.c", exe_dir=exe_dir)
+    stdlib_rt = find_asset(override_val=_opt_str(int(opts.stdlib_rt_idx), ""), rel_name="runtime_stdlib.c", exe_dir=exe_dir)
 
     if int(opts.clang_idx) >= 0:
         return link_with_clang(
@@ -492,8 +488,9 @@ def build_native(opts, out_path, ir, wrap_c, uses_stdlib, uses_dl) -> int:
             out_path=out_path,
         )
     if int(opts.ir2obj_idx) >= 0:
-        return _build_with_ir2obj(
+        return _build_with_ir2obj_bin(
             opts=opts,
+            ir2obj=cli_arg(int(opts.ir2obj_idx)),
             ll_path=ll_path,
             wrap_c=wrap_c,
             rt_path=rt_path,
@@ -502,7 +499,7 @@ def build_native(opts, out_path, ir, wrap_c, uses_stdlib, uses_dl) -> int:
             uses_dl=uses_dl,
             out_path=out_path,
         )
-    clang_found = proc_which("clang")
+    clang_found = find_clang_bin(override_val="", exe_dir=exe_dir)
     if len(clang_found) > 0:
         return link_with_clang(
             opts=opts,
@@ -515,7 +512,20 @@ def build_native(opts, out_path, ir, wrap_c, uses_stdlib, uses_dl) -> int:
             uses_dl=uses_dl,
             out_path=out_path,
         )
-    write_stderr("pac_mini: no clang found in PATH and no --ir2obj helper provided\n")
+    ir2obj_found = find_ir2obj_bin(override_val="", exe_dir=exe_dir)
+    if len(ir2obj_found) > 0:
+        return _build_with_ir2obj_bin(
+            opts=opts,
+            ir2obj=ir2obj_found,
+            ll_path=ll_path,
+            wrap_c=wrap_c,
+            rt_path=rt_path,
+            stdlib_rt=stdlib_rt,
+            uses_stdlib=uses_stdlib,
+            uses_dl=uses_dl,
+            out_path=out_path,
+        )
+    write_stderr("pac_mini: no clang found in PATH/PA_CLANG and no --ir2obj/PA_IR2OBJ helper provided\n")
     return 2
 
 
@@ -649,9 +659,11 @@ def main() -> int:
     if int(opts.cmd_kind) == CMD_VERSION:
         print("pac_mini 0.2.0 (self-hosted)")
         return 0
+    exe_dir = resolve_exe_dir()
+    std_dir = find_asset(override_val=_opt_str(int(opts.stdlib_dir_idx), ""), rel_name="stdlib", exe_dir=exe_dir)
     return _dispatch_cmd(
         opts=opts,
         argc=argc,
         inc_dir=_opt_str(int(opts.inc_idx), ""),
-        stdlib_dir=_opt_str(int(opts.stdlib_dir_idx), "pa_lang/stdlib"),
+        stdlib_dir=std_dir,
     )

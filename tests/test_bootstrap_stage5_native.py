@@ -587,4 +587,59 @@ def test_stage5_native_map_items_enumerate_and_rich_ai_diagnostics(
     assert [s["name"] for s in sig_payload[0]["symbols"]] == ["main"]
 
 
+def test_stage5_standalone_out_of_repo_bundle(
+    stage5_gen2_compiler: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Standalone `bin/pac_mini` + `share/pa/` runs from an unrelated CWD with zero --runtime/--stdlib flags."""
+    gen2, ir2obj = stage5_gen2_compiler
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from build_standalone_pac import stage_standalone_prefix
+
+    prefix = tmp_path / "standalone_prefix"
+    standalone_bin = stage_standalone_prefix(prefix, pac_mini_bin=gen2)
+
+    work = tmp_path / "unrelated_cwd"
+    work.mkdir()
+
+    env = {
+        "PATH": f"{prefix / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_path),
+        "PA_IR2OBJ": str(ir2obj),
+    }
+
+    # Invoked via bare `pac_mini` on PATH from unrelated CWD, ZERO --runtime/--stdlib flags
+    r_ver = subprocess.run(["pac_mini", "--version"], cwd=work, env=env, capture_output=True, text=True, check=True)
+    assert "pac_mini 0.2.0" in r_ver.stdout
+
+    r_sig = subprocess.run(["pac_mini", "sig", "libpa.arena"], cwd=work, env=env, capture_output=True, text=True, check=True)
+    assert "def arena_new(cap) -> Arena" in r_sig.stdout
+
+    # Run a program using bundled libpa.map + libpa.json from unrelated CWD with zero path flags
+    app = work / "standalone_app.pa"
+    app.write_text(
+        "from libpa.json import jw_begin_obj, jw_end_obj, jw_int_field, jw_new, jw_view\n"
+        "from libpa.map import map_str_int\n\n"
+        "def main() -> int:\n"
+        "    m = map_str_int()\n"
+        '    m["ok"] = 42\n'
+        "    jw = jw_new(64)\n"
+        "    jw_begin_obj(mut(jw))\n"
+        '    jw_int_field(mut(jw), "ans", m["ok"])\n'
+        "    jw_end_obj(mut(jw))\n"
+        "    print(jw_view(jw))\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    r_run = subprocess.run(
+        [str(standalone_bin), "run", "--mode", "prod", str(app)],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(r_run.stdout.strip()) == {"ans": 42}
+
+
+
 
