@@ -78,10 +78,13 @@ from pa_dev_opt import (
     opt_new,
 )
 from pa_dev_json import elf64_emit_stage6h_json
+from pa_dev_map import emit_stage6j_map_and_arena_rt
+from pa_dev_proc import emit_stage6j_proc_rt
 from pa_dev_rt import elf64_emit_stage6f_rt
 from pa_dev_sys import elf64_emit_stage6g_sys
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
 from pa_infer import (
+    TY_ARENA,
     TY_BOOL,
     TY_BYTES,
     TY_BYTES_VIEW,
@@ -89,6 +92,8 @@ from pa_infer import (
     TY_I32,
     TY_I64,
     TY_JSON_DOC,
+    TY_PROC_CMD,
+    TY_PROC_RES,
     TY_SB,
     TY_SPAN_BASE,
     TY_STR,
@@ -101,12 +106,14 @@ from pa_infer import (
     TY_VOID,
     is_float_ty,
     is_int_ty,
+    is_map_ty,
     is_span_ty,
     is_str_ty,
     is_struct_ty,
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    map_val_ty,
     parse_pa_int,
     seq_elem_ty,
     vec_elem_ty,
@@ -161,8 +168,10 @@ from pa_x64_asm import (
     x64_new,
     x64_new_lbl,
     x64_or_rr,
+    x64_patch_u32,
     x64_pop,
     x64_prologue,
+    x64_prologue_patchable,
     x64_push,
     x64_restore_callee_regs,
     x64_save_callee_regs,
@@ -280,6 +289,8 @@ def _is_byte_seq_ty(ty) -> bool:
 def _is_fast_ty(ic, ty) -> bool:
     if is_int_ty(ty) or ty == TY_BOOL or ty == TY_F64 or ty == TY_VOID or ty == TY_SB or ty == TY_JSON_DOC or is_str_ty(ty):
         return True
+    if is_map_ty(ty) or ty == TY_ARENA or ty == TY_PROC_CMD or ty == TY_PROC_RES:
+        return True
     if is_struct_ty(ty):
         st_id = ty - TY_STRUCT_BASE
         if st_id < 0 or st_id >= len(ic.structs):
@@ -324,8 +335,28 @@ def _is_fast_json_or_time_prim(cnm) -> bool:
     return cnm == "__pa_str_parse_f64"
 
 
+def _is_fast_map_arena_prim(cnm) -> bool:
+    if cnm == "__pa_map_str_i64" or cnm == "__pa_map_str_f64" or cnm == "__pa_map_str_str":
+        return True
+    if cnm == "__pa_map_i64_i64" or cnm == "__pa_map_i64_f64":
+        return True
+    if cnm == "__pa_arena_new" or cnm == "__pa_arena_alloc_bytes" or cnm == "__pa_arena_copy_bytes":
+        return True
+    return cnm == "__pa_arena_copy_str" or cnm == "__pa_arena_used" or cnm == "__pa_arena_capacity" or cnm == "__pa_arena_reset"
+
+
+def _is_fast_proc_prim(cnm) -> bool:
+    if cnm == "__pa_proc_cmd_new" or cnm == "__pa_proc_cmd_arg" or cnm == "__pa_proc_cmd_cwd" or cnm == "__pa_proc_cmd_env":
+        return True
+    if cnm == "__pa_proc_cmd_stdin" or cnm == "__pa_proc_cmd_timeout_ms" or cnm == "__pa_proc_cmd_max_output" or cnm == "__pa_proc_run":
+        return True
+    if cnm == "__pa_proc_ok" or cnm == "__pa_proc_exit_code" or cnm == "__pa_proc_timed_out":
+        return True
+    return cnm == "__pa_proc_stdout" or cnm == "__pa_proc_stderr" or cnm == "__pa_proc_stdout_bytes" or cnm == "__pa_proc_stderr_bytes" or cnm == "__pa_proc_error" or cnm == "__pa_proc_which"
+
+
 def _is_fast_prim(cnm) -> bool:
-    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm):
+    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm) or _is_fast_map_arena_prim(cnm) or _is_fast_proc_prim(cnm):
         return True
     if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_bytes_from_view":
         return True
@@ -367,7 +398,9 @@ def _is_fast_call(src, ctx, ic, nd) -> bool:
         return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 12
     if int(cal.tag) == ND_ATTR:
         meth = _ts(src, ctx, int(cal.tok_idx))
-        return meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve"
+        if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve":
+            return True
+        return meth == "set" or meth == "get" or meth == "has" or meth == "delete" or meth == "key_at" or meth == "val_at" or meth == "keys" or meth == "values"
     return False
 
 
@@ -752,11 +785,55 @@ def _emit_vec_elem_addr(src, ctx, ic, dcg, sub_nd) -> void:
     x64_add_rr(mut(dcg.buf), RAX, RCX)
 
 
+def _emit_dev_map_method(src, ctx, ic, dcg, nd, meth, recv_ty) -> void:
+    cal = ctx.nodes[int(nd.a)]
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    vty = map_val_ty(recv_ty)
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
+    if meth == "clear":
+        x64_mov_rr(mut(dcg.buf), RDI, RAX)
+        x64_call_name(mut(dcg.buf), "__rt_map_clear")
+        return
+    x64_push(mut(dcg.buf), RAX)
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+    if meth == "set" or meth == "get":
+        x64_push(mut(dcg.buf), RAX)
+        if nargs >= 2:
+            v_nid = int(ctx.extra[ex + 1])
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=v_nid)
+            if is_float_ty(vty):
+                _coerce_rax(mut(dcg.buf), int(ic.expr_ty[v_nid]), TY_F64)
+        else:
+            x64_mov_ri(mut(dcg.buf), RAX, 0)
+        x64_mov_rr(mut(dcg.buf), RDX, RAX)
+        x64_pop(mut(dcg.buf), RSI)
+        x64_pop(mut(dcg.buf), RDI)
+        x64_call_name(mut(dcg.buf), "__rt_map_set" if meth == "set" else "__rt_map_get")
+        return
+    x64_mov_rr(mut(dcg.buf), RSI, RAX)
+    x64_pop(mut(dcg.buf), RDI)
+    if meth == "has":
+        x64_call_name(mut(dcg.buf), "__rt_map_has")
+    elif meth == "delete":
+        x64_call_name(mut(dcg.buf), "__rt_map_delete")
+    elif meth == "reserve":
+        x64_call_name(mut(dcg.buf), "__rt_map_reserve")
+    elif meth == "key_at":
+        x64_call_name(mut(dcg.buf), "__rt_map_key_at")
+    elif meth == "val_at":
+        x64_call_name(mut(dcg.buf), "__rt_map_val_at")
+
+
 def _emit_dev_method_call(src, ctx, ic, dcg, nd) -> void:
     cal = ctx.nodes[int(nd.a)]
     ex = int(nd.extra_start)
     meth = _ts(src, ctx, int(cal.tok_idx))
-    is_u8 = _is_byte_seq_ty(int(ic.expr_ty[int(cal.a)]))
+    recv_ty = int(ic.expr_ty[int(cal.a)])
+    if is_map_ty(recv_ty):
+        _emit_dev_map_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_ty=recv_ty)
+        return
+    is_u8 = _is_byte_seq_ty(recv_ty)
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
     if meth == "append":
         x64_push(mut(dcg.buf), RAX)
@@ -798,9 +875,7 @@ def _emit_call_args_regs(src, ctx, ic, dcg, ex, nargs) -> void:
         k = k - 1
 
 
-def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
-    ex = int(nd.extra_start)
-    nargs = int(nd.extra_len)
+def _emit_dev_prim_inline(src, ctx, ic, dcg, cnm, ex) -> int:
     if cnm == "__pa_io_set_err":
         _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=2)
         x64_call_name(mut(dcg.buf), "__rt_io_set_err_msg")
@@ -829,11 +904,104 @@ def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
         x64_mov_ri(mut(dcg.buf), RSI, kind)
         x64_call_name(mut(dcg.buf), "__rt_fs_stat_query")
         return 1
+    return 0
+
+
+def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if _emit_dev_prim_inline(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex) == 1:
+        return 1
     if _emit_dev_sys_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
         return 1
     if _emit_dev_json_time_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
         return 1
+    if _emit_dev_map_proc_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
     return _emit_dev_prim_rt_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs)
+
+
+def _emit_dev_map_arena_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    if cnm == "__pa_map_str_i64" or cnm == "__pa_map_str_f64" or cnm == "__pa_map_str_str":
+        x64_mov_ri(mut(dcg.buf), RDI, 1)
+        x64_call_name(mut(dcg.buf), "__rt_map_new")
+        return 1
+    if cnm == "__pa_map_i64_i64" or cnm == "__pa_map_i64_f64":
+        x64_mov_ri(mut(dcg.buf), RDI, 0)
+        x64_call_name(mut(dcg.buf), "__rt_map_new")
+        return 1
+    rt = ""
+    if cnm == "__pa_arena_new":
+        rt = "__rt_arena_new"
+    elif cnm == "__pa_arena_alloc_bytes":
+        rt = "__rt_arena_alloc_bytes"
+    elif cnm == "__pa_arena_copy_bytes":
+        rt = "__rt_arena_copy_bytes"
+    elif cnm == "__pa_arena_copy_str":
+        rt = "__rt_arena_copy_str"
+    elif cnm == "__pa_arena_used":
+        rt = "__rt_arena_used"
+    elif cnm == "__pa_arena_capacity":
+        rt = "__rt_arena_capacity"
+    elif cnm == "__pa_arena_reset":
+        rt = "__rt_arena_reset"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
+
+
+def _emit_dev_proc_cmd_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    rt = ""
+    if cnm == "__pa_proc_cmd_new":
+        rt = "__rt_proc_cmd_new"
+    elif cnm == "__pa_proc_cmd_arg":
+        rt = "__rt_proc_cmd_arg"
+    elif cnm == "__pa_proc_cmd_cwd":
+        rt = "__rt_proc_cmd_cwd"
+    elif cnm == "__pa_proc_cmd_env":
+        rt = "__rt_proc_cmd_env"
+    elif cnm == "__pa_proc_cmd_stdin":
+        rt = "__rt_proc_cmd_stdin"
+    elif cnm == "__pa_proc_cmd_timeout_ms":
+        rt = "__rt_proc_cmd_timeout_ms"
+    elif cnm == "__pa_proc_cmd_max_output":
+        rt = "__rt_proc_cmd_max_output"
+    elif cnm == "__pa_proc_run":
+        rt = "__rt_proc_run"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
+
+
+def _emit_dev_map_proc_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    if _emit_dev_map_arena_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
+    if _emit_dev_proc_cmd_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
+    rt = ""
+    if cnm == "__pa_proc_ok":
+        rt = "__rt_proc_ok"
+    elif cnm == "__pa_proc_exit_code":
+        rt = "__rt_proc_exit_code"
+    elif cnm == "__pa_proc_timed_out":
+        rt = "__rt_proc_timed_out"
+    elif cnm == "__pa_proc_stdout" or cnm == "__pa_proc_stdout_bytes":
+        rt = "__rt_proc_stdout"
+    elif cnm == "__pa_proc_stderr" or cnm == "__pa_proc_stderr_bytes":
+        rt = "__rt_proc_stderr"
+    elif cnm == "__pa_proc_error":
+        rt = "__rt_proc_error"
+    elif cnm == "__pa_proc_which":
+        rt = "__rt_proc_which"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
 
 
 def _emit_dev_time_rand_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
@@ -1351,6 +1519,15 @@ def _emit_dev_subscript(src, ctx, ic, dcg, nd) -> void:
         x64_pop(mut(dcg.buf), RDI)
         x64_call_name(mut(dcg.buf), "__rt_str_slice")
         return
+    if is_map_ty(int(ic.expr_ty[int(nd.a)])):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+        x64_push(mut(dcg.buf), RAX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+        x64_mov_rr(mut(dcg.buf), RSI, RAX)
+        x64_pop(mut(dcg.buf), RDI)
+        x64_mov_ri(mut(dcg.buf), RDX, 0)
+        x64_call_name(mut(dcg.buf), "__rt_map_get")
+        return
     if _is_byte_seq_ty(int(ic.expr_ty[int(nd.a)])):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         x64_push(mut(dcg.buf), RAX)
@@ -1370,6 +1547,17 @@ def _emit_dev_attr_read(src, ctx, ic, dcg, nd) -> void:
     x64_load_mem64(mut(dcg.buf), RAX, RAX, fidx * 8)
 
 
+def _emit_dev_str_lit(src, ctx, dcg, nd) -> void:
+    ti0 = int(nd.tok_idx)
+    cnt = int(nd.a) if int(nd.a) > 1 else 1
+    start_off = len(dcg.buf.rodata)
+    for k in range(cnt):
+        _emit_unescaped_ro(mut(dcg.buf), _ts(src, ctx, ti0 + k))
+    x64_mov_ro_addr(mut(dcg.buf), RDI, start_off)
+    x64_mov_ri(mut(dcg.buf), RSI, len(dcg.buf.rodata) - start_off)
+    x64_call_name(mut(dcg.buf), "__rt_str_wrap")
+
+
 def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
@@ -1384,10 +1572,7 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
         x64_mov_ri(mut(dcg.buf), RAX, _f64_to_bits(fv))
         return
     if tg == ND_STR or tg == ND_BYTES:
-        info = _emit_unescaped_ro(mut(dcg.buf), _ts(src, ctx, int(nd.tok_idx)))
-        x64_mov_ro_addr(mut(dcg.buf), RDI, info[0])
-        x64_mov_ri(mut(dcg.buf), RSI, info[1])
-        x64_call_name(mut(dcg.buf), "__rt_str_wrap")
+        _emit_dev_str_lit(src=src, ctx=ctx, dcg=mut(dcg), nd=nd)
         return
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
@@ -1445,6 +1630,18 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
         x64_store_mem64(mut(dcg.buf), RAX, fidx * 8, RCX)
         return
     if int(tnd.tag) == ND_SUBSCRIPT:
+        if is_map_ty(int(ic.expr_ty[int(tnd.a)])):
+            if is_float_ty(map_val_ty(int(ic.expr_ty[int(tnd.a)]))):
+                _coerce_rax(mut(dcg.buf), rty, TY_F64)
+            x64_push(mut(dcg.buf), RAX)
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a))
+            x64_push(mut(dcg.buf), RAX)
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.b))
+            x64_mov_rr(mut(dcg.buf), RSI, RAX)
+            x64_pop(mut(dcg.buf), RDI)
+            x64_pop(mut(dcg.buf), RDX)
+            x64_call_name(mut(dcg.buf), "__rt_map_set")
+            return
         if _is_byte_seq_ty(int(ic.expr_ty[int(tnd.a)])):
             x64_push(mut(dcg.buf), RAX)
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a))
@@ -1693,7 +1890,18 @@ def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
     vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
     hdr_off = _alloc_anon_slot(mut(dcg))
     idx_off = _alloc_anon_slot(mut(dcg))
-    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+    it_nid = int(nd.b)
+    it_nd = ctx.nodes[it_nid]
+    map_mode = 0
+    if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_ATTR:
+        cal = ctx.nodes[int(it_nd.a)]
+        mnm = _ts(src, ctx, int(cal.tok_idx))
+        if is_map_ty(int(ic.expr_ty[int(cal.a)])) and (mnm == "keys" or mnm == "values"):
+            map_mode = 1 if mnm == "keys" else 2
+            it_nid = int(cal.a)
+    elif is_map_ty(int(ic.expr_ty[it_nid])):
+        map_mode = 1
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=it_nid)
     x64_store_mem64(mut(dcg.buf), RBP, hdr_off, RAX)
     x64_mov_ri(mut(dcg.buf), RAX, 0)
     x64_store_mem64(mut(dcg.buf), RBP, idx_off, RAX)
@@ -1707,7 +1915,11 @@ def _emit_dev_for_vec(src, ctx, ic, dcg, nd) -> void:
     x64_cmp_rr(mut(dcg.buf), RAX, RCX)
     x64_jcc(mut(dcg.buf), CC_GE, le)
     x64_load_mem64(mut(dcg.buf), RDX, RDI, 0)
-    if _is_byte_seq_ty(int(ic.expr_ty[int(nd.b)])):
+    if map_mode != 0:
+        x64_shl_imm(mut(dcg.buf), RAX, 4)
+        x64_add_rr(mut(dcg.buf), RDX, RAX)
+        x64_load_mem64(mut(dcg.buf), RAX, RDX, 0 if map_mode == 1 else 8)
+    elif _is_byte_seq_ty(int(ic.expr_ty[it_nid])):
         x64_add_rr(mut(dcg.buf), RDX, RAX)
         x64_load_mem8z(mut(dcg.buf), RAX, RDX, 0)
     else:
@@ -1843,8 +2055,7 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
         if int(loc.fn_idx) == fi:
             lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
             _alloc_slot(mut(dcg), lnm, int(loc.ty))
-    frame_sz = dcg.next_off + 256
-    x64_prologue(mut(dcg.buf), frame_sz)
+    frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
     x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
     for j in range(pcount):
         pr = ic.params[ps + j]
@@ -1859,10 +2070,12 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
     x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
     x64_epilogue(mut(dcg.buf))
+    aligned_frame = ((dcg.next_off + 31) // 16) * 16
+    x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
 
 
 def _detect_rt_needs(src, ctx, ic) -> int:
-    """Return bitmask: bit 0 = needs stage6g sys/time/rand/f64-parse, bit 1 = needs stage6h json."""
+    """Return bitmask: 1=sys/time/rand, 2=json, 4=map/arena, 8=process."""
     mask = 0
     for nid in range(len(ctx.nodes)):
         nd = ctx.nodes[nid]
@@ -1872,6 +2085,10 @@ def _detect_rt_needs(src, ctx, ic) -> int:
                 mask = mask | 1
             elif _is_fast_json_or_time_prim(cnm):
                 mask = mask | (3 if cnm == "__pa_json_parse" else 1)
+            elif _is_fast_map_arena_prim(cnm):
+                mask = mask | 4
+            elif _is_fast_proc_prim(cnm):
+                mask = mask | 9
     return mask
 
 
@@ -1898,6 +2115,10 @@ def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
         elf64_emit_stage6g_sys(mut(dcg.buf))
     if (rt_mask & 2) != 0:
         elf64_emit_stage6h_json(mut(dcg.buf))
+    if (rt_mask & 4) != 0:
+        emit_stage6j_map_and_arena_rt(mut(dcg.buf))
+    if (rt_mask & 8) != 0:
+        emit_stage6j_proc_rt(mut(dcg.buf))
     reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:

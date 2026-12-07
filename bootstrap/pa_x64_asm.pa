@@ -233,6 +233,13 @@ def x64_store_mem32(b, base, disp, src) -> void:
     _emit_mem_disp(mut(b), src, base, disp)
 
 
+def x64_load_mem16z(b, dst, base, disp) -> void:
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xB7)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
 def x64_load_mem8z(b, dst, base, disp) -> void:
     x64_u8(mut(b), _rex(1, dst, base))
     x64_u8(mut(b), 0x0F)
@@ -583,6 +590,18 @@ def x64_prologue(b, frame_bytes) -> void:
     aligned = ((frame_bytes + 15) // 16) * 16
     if aligned > 0:
         x64_sub_ri(mut(b), RSP, aligned)
+
+
+def x64_prologue_patchable(b) -> int:
+    """Emit prologue with placeholder 32-bit frame size; return imm32 offset for x64_patch_u32."""
+    x64_push(mut(b), RBP)
+    x64_mov_rr(mut(b), RBP, RSP)
+    x64_u8(mut(b), _rex(1, 0, RSP))
+    x64_u8(mut(b), 0x81)
+    x64_u8(mut(b), _modrm(3, 5, RSP))
+    imm_off = len(b.code)
+    x64_u32(mut(b), 0)
+    return imm_off
 
 
 def x64_epilogue(b) -> void:

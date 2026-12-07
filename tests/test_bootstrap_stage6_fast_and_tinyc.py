@@ -6,6 +6,7 @@ no gcc, no llvmlite, no libc) to prove zero-external-toolchain compilation.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import struct
@@ -150,19 +151,16 @@ def test_fast_dev_backend_runtime_faults(pac_mini_bin: Path, tmp_path: Path):
 def test_dual_engine_auto_fallback_and_fast_strict_rejection(pac_mini_bin: Path, tmp_path: Path):
     src = textwrap.dedent(
         """\
-        from libpa.map import map_str_int
-
         def main() -> int:
-            m = map_str_int()
-            m["ans"] = 42
-            print(m["ans"])
+            x = 2 ** 5 + 10
+            print(x)
             return 0
         """
     )
-    pa_file = tmp_path / "map_prog.pa"
+    pa_file = tmp_path / "pow_prog.pa"
     pa_file.write_text(src, encoding="utf-8")
 
-    # --backend fast must reject unsupported C-backed Map with exit code 2
+    # --backend fast must reject unsupported power operator (`**`) with exit code 2
     r_fast = subprocess.run(
         [
             str(pac_mini_bin),
@@ -171,8 +169,6 @@ def test_dual_engine_auto_fallback_and_fast_strict_rejection(pac_mini_bin: Path,
             "dev",
             "--backend",
             "fast",
-            "--stdlib-dir",
-            str(ROOT / "pa_lang" / "stdlib"),
             str(pa_file),
             "-o",
             str(tmp_path / "m_fast"),
@@ -1056,6 +1052,190 @@ def test_fast_dev_stage6i_arm64_elf64_and_macho64_cross_compile(pac_mini_bin: Pa
     assert b_x64.returncode == 0, b_x64.stderr
     r_x64 = subprocess.run([str(x64_bin)], capture_output=True, text=True, check=True)
     assert r_x64.stdout.strip() == "arm64:ok 55 100 50 7 5.0"
+
+
+def test_fast_dev_stage6j_map_arena_and_process(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6j zero-libc Map[K, V], Arena, and libpa.process parity vs LLVM -O2."""
+    src = textwrap.dedent(
+        """\
+        from libpa.map import map_str_int, map_str_float, map_str_str, map_int_int, map_int_float
+        from libpa.arena import arena_new, arena_alloc_bytes, arena_copy_str, arena_used, arena_capacity, arena_reset
+        from libpa.process import (
+            proc_cmd,
+            proc_arg,
+            proc_cwd,
+            proc_env,
+            proc_stdin,
+            proc_run,
+            proc_ok,
+            proc_exit_code,
+            proc_stdout,
+            proc_stderr,
+            proc_error,
+            proc_which,
+        )
+
+        def main() -> int:
+            # 1. All 5 Map[K, V] variants + subscript m[k]/m[k]=v + delete/rehash/clear/iterate
+            m1 = map_str_int()
+            m1.reserve(32)
+            m1["alpha"] = 10
+            m1["beta"] = 20
+            m1["gamma"] = 30
+            m1.set("delta", 40)
+            d1 = m1.delete("beta")
+            d2 = m1.delete("absent")
+            print("m1:", len(m1), m1["alpha"], m1.has("beta"), m1.get("gamma", -1), m1.get("beta", -9), d1, d2)
+            vsum = 0
+            for v in m1.values():
+                vsum += v
+            print("m1_vals:", vsum, m1.key_at(0), m1.val_at(0))
+            m1.clear()
+            print("m1_clr:", len(m1), m1.has("alpha"))
+
+            m2 = map_int_int()
+            for i in range(30):
+                m2[i * 10] = i * i
+            print("m2:", len(m2), m2[120], m2.has(290), m2.has(999))
+
+            m3 = map_str_str()
+            m3.set("lang", "pa")
+            m3["mode"] = "fast"
+            print("m3:", m3["lang"], m3.get("mode", ""))
+
+            m4 = map_str_float()
+            m4.set("pi", 3.25)
+            m4["two"] = 2
+            m5 = map_int_float()
+            m5[7] = 1.5
+            print("m45:", m4.get("pi", 0.0), m4["two"], m5[7])
+
+            # 2. Zero-libc libpa.arena
+            a = arena_new(64)
+            s1 = arena_copy_str(mut(a), "hello-arena")
+            sp = arena_alloc_bytes(mut(a), 100)
+            print("arena:", s1, len(sp), arena_used(a) >= 100, arena_capacity(a) >= 164)
+            arena_reset(mut(a))
+            print("arena_reset:", arena_used(a))
+
+            # 3. Zero-libc libpa.process (fork/execve/pipe/poll/wait4/env/stdin/cwd/which)
+            c = proc_cmd("sh")
+            proc_arg(mut(c), "-c")
+            proc_arg(mut(c), "cat; echo ENV=$STAGE6J_ENV; echo ERR >&2")
+            proc_env(mut(c), "STAGE6J_ENV", "zero-libc")
+            proc_stdin(mut(c), "in-line\\n")
+            res = proc_run(c)
+            print("proc:", proc_ok(res), proc_exit_code(res), len(proc_which("sh")) > 0)
+            print("proc_io:", proc_stdout(res), "|", proc_stderr(res))
+
+            bad = proc_cmd("definitely_nonexistent_stage6j_bin_xyz")
+            r_bad = proc_run(bad)
+            print("proc_bad:", proc_ok(r_bad), proc_exit_code(r_bad) != 0, len(proc_error(r_bad)) > 0)
+            return 0
+        """
+    )
+    pa_file = tmp_path / "stage6j_all.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    fast_bin = tmp_path / "stage6j_fast"
+    llvm_bin = tmp_path / "stage6j_llvm"
+
+    b_fast = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--stdlib",
+            str(ROOT / "pa_lang" / "stdlib"),
+            str(pa_file),
+            "-o",
+            str(fast_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_fast.returncode == 0, f"stage6j fast build failed:\n{b_fast.stderr}"
+
+    b_llvm = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", "--backend", "llvm", str(pa_file), "-o", str(llvm_bin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_llvm.returncode == 0, b_llvm.stderr
+
+    r_fast = subprocess.run([str(fast_bin)], env={"PATH": "/bin:/usr/bin"}, capture_output=True, text=True, check=True)
+    r_llvm = subprocess.run([str(llvm_bin)], env={"PATH": "/bin:/usr/bin"}, capture_output=True, text=True, check=True)
+    assert r_fast.stdout == r_llvm.stdout
+    assert "m1: 3 10 False 30 -9 True False" in r_fast.stdout
+    assert "ENV=zero-libc" in r_fast.stdout
+    assert "proc_bad: False True True" in r_fast.stdout
+
+
+def test_fast_dev_stage6j_pac_mini_zero_toolchain_3gen_selfhost(pac_mini_bin: Path, tmp_path: Path):
+    """Self-host ALL 35 modules of pac_mini via --backend fast (zero clang/gcc/llvm/libc) to a 3-gen fixed point."""
+    std_dir = str(ROOT / "pa_lang" / "stdlib")
+    boot_dir = str(ROOT / "bootstrap")
+    entry = str(ROOT / "bootstrap" / "pac_mini.pa")
+    env = _zero_toolchain_env()
+
+    g1 = tmp_path / "pac_mini_fast_g1"
+    g2 = tmp_path / "pac_mini_fast_g2"
+    g3 = tmp_path / "pac_mini_fast_g3"
+
+    t0 = time.perf_counter()
+    b1 = subprocess.run(
+        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", "-I", boot_dir, "--stdlib", std_dir, entry, "-o", str(g1)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    dt1_ms = (time.perf_counter() - t0) * 1000.0
+    assert b1.returncode == 0, f"fast self-host Gen 1 failed:\n{b1.stderr}"
+    assert dt1_ms < 10000.0, f"expected sub-second/fast Gen 1 self-compile, took {dt1_ms:.1f}ms"
+    assert g1.read_bytes()[:4] == b"\x7fELF"
+
+    b2 = subprocess.run(
+        [str(g1), "build", "--mode", "dev", "--backend", "fast", "-I", boot_dir, "--stdlib", std_dir, entry, "-o", str(g2)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b2.returncode == 0, f"fast self-host Gen 2 failed:\n{b2.stderr}"
+
+    b3 = subprocess.run(
+        [str(g2), "build", "--mode", "dev", "--backend", "fast", "-I", boot_dir, "--stdlib", std_dir, entry, "-o", str(g3)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b3.returncode == 0, f"fast self-host Gen 3 failed:\n{b3.stderr}"
+
+    # Bit-for-bit zero-toolchain fixed point: sha256(Gen 2) == sha256(Gen 3)
+    h2 = hashlib.sha256(g2.read_bytes()).hexdigest()
+    h3 = hashlib.sha256(g3.read_bytes()).hexdigest()
+    assert h2 == h3, f"fast self-host fixed point diverged: g2={h2} vs g3={h3}"
+
+    # Byte-for-byte LLVM IR parity across all 35 compiler modules between LLVM pac_mini and zero-libc fast g2
+    ir_llvm = tmp_path / "llvm_35mod.ll"
+    ir_fast = tmp_path / "fast_35mod.ll"
+    subprocess.run([str(pac_mini_bin), "build", "--emit-ir", "-I", boot_dir, "--stdlib", std_dir, entry, "-o", str(ir_llvm)], env=env, check=True)
+    subprocess.run([str(g2), "build", "--emit-ir", "-I", boot_dir, "--stdlib", std_dir, entry, "-o", str(ir_fast)], env=env, check=True)
+    assert hashlib.sha256(ir_llvm.read_bytes()).hexdigest() == hashlib.sha256(ir_fast.read_bytes()).hexdigest()
+
+    # Zero-libc fast g2 can compile and run programs end-to-end with zero external toolchain
+    demo = tmp_path / "demo_fast_g2.pa"
+    demo.write_text('def main() -> int:\n    print("zero-libc-selfhost", 6 * 7)\n    return 0\n', encoding="utf-8")
+    r_run = subprocess.run([str(g2), "run", "--mode", "dev", "--backend", "fast", str(demo)], env=env, capture_output=True, text=True, check=True)
+    assert r_run.stdout.strip() == "zero-libc-selfhost 42"
+
 
 
 
