@@ -93,31 +93,59 @@ def find_or_build_pac_mini(cache_dir: Path | None = None) -> Path | None:
     return cached
 
 
-def _ast_needs_python_backend(tree: ast.AST, cur_dir: Path, search_dirs: list[Path]) -> bool:
+def _resolve_pa_candidate(rel: str, search_dirs: list[Path]) -> tuple[Path | None, bool]:
+    """Return (pa_file, is_paw_hit) for a slash-separated module path across search_dirs."""
+    for sd in search_dirs:
+        if (sd / f"{rel}.paw").is_file():
+            return None, True
+        c1 = sd / f"{rel}.pa"
+        if c1.is_file():
+            return c1, False
+        c2 = sd / rel / "__init__.pa"
+        if c2.is_file():
+            return c2, False
+    return None, False
+
+
+def _ast_needs_python_backend(
+    tree: ast.AST, cur_dir: Path, search_dirs: list[Path], out_deps: list[Path]
+) -> bool:
+    all_dirs = [cur_dir, *search_dirs]
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            # Qualified `import mod` (mod.fn() / namespace isolation / .paw)
-            return True
-        if isinstance(node, ast.ImportFrom):
-            if node.level > 0:
-                return True
-            mod = node.module or ""
-            if mod.startswith("libpa."):
-                continue
-            if "." in mod:
-                return True
-            found_pa = False
-            for sd in (cur_dir, *search_dirs):
-                if (sd / f"{mod}.paw").is_file():
+            for al in node.names:
+                rel = al.name.replace(".", "/")
+                pa_f, is_paw = _resolve_pa_candidate(rel, all_dirs)
+                if is_paw or pa_f is None:
                     return True
-                if (sd / f"{mod}.pa").is_file():
-                    found_pa = True
-                    break
-            if not found_pa:
-                return True
-        elif isinstance(node, ast.Assign):
-            if any(isinstance(t, ast.Tuple) for t in node.targets):
-                return True
+                out_deps.append(pa_f)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level == 0 and mod.startswith("libpa."):
+                continue
+            base_dirs = all_dirs
+            if node.level > 0:
+                b = cur_dir
+                for _ in range(node.level - 1):
+                    b = b.parent
+                base_dirs = [b]
+            rel_mod = mod.replace(".", "/")
+            mod_pa: Path | None = None
+            if rel_mod:
+                mod_pa, is_paw = _resolve_pa_candidate(rel_mod, base_dirs)
+                if is_paw:
+                    return True
+                if mod_pa is not None:
+                    out_deps.append(mod_pa)
+            for al in node.names:
+                sub_rel = f"{rel_mod}/{al.name}" if rel_mod else al.name
+                sub_pa, sub_paw = _resolve_pa_candidate(sub_rel, base_dirs)
+                if sub_paw:
+                    return True
+                if sub_pa is not None:
+                    out_deps.append(sub_pa)
+                elif mod_pa is None:
+                    return True
         elif isinstance(node, ast.For):
             if isinstance(node.target, ast.Tuple):
                 return True
@@ -125,8 +153,6 @@ def _ast_needs_python_backend(tree: ast.AST, cur_dir: Path, search_dirs: list[Pa
                 if node.iter.func.attr in ("keys", "values", "items"):
                     return True
         elif isinstance(node, ast.Subscript):
-            if isinstance(node.slice, ast.Tuple):
-                return True
             if isinstance(node.value, ast.Name) and node.value.id == "ptr":
                 return True
         elif isinstance(node, ast.Call):
@@ -138,8 +164,8 @@ def _ast_needs_python_backend(tree: ast.AST, cur_dir: Path, search_dirs: list[Pa
 def needs_python_backend(pa_path: str, include_dirs: list[str] | None = None) -> bool:
     """Return True if `pa_path` (or any local `.pa` import) uses Python-backend-only features."""
     visited: set[Path] = set()
-    dirs = [Path(d) for d in (include_dirs or [])]
-    seen_funcs: dict[str, Path] = {}
+    pa_env = [Path(p) for p in os.environ.get("PA_PATH", "").split(os.pathsep) if p]
+    dirs = [Path(d) for d in (include_dirs or [])] + pa_env
 
     def _walk(fp: Path) -> bool:
         rp = fp.resolve()
@@ -151,26 +177,12 @@ def needs_python_backend(pa_path: str, include_dirs: list[str] | None = None) ->
             tree = ast.parse(text, str(rp))
         except (OSError, SyntaxError):
             return False
-        if _ast_needs_python_backend(tree, rp.parent, dirs):
+        deps: list[Path] = []
+        if _ast_needs_python_backend(tree, rp.parent, dirs, deps):
             return True
-        # Detect cross-module top-level function name collisions (requires module mangling)
-        for stmt in tree.body:
-            if isinstance(stmt, ast.FunctionDef):
-                prev = seen_funcs.get(stmt.name)
-                if prev is not None and prev != rp:
-                    return True
-                seen_funcs[stmt.name] = rp
-        for stmt in tree.body:
-            if isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
-                mod = stmt.module or ""
-                if mod.startswith("libpa."):
-                    continue
-                for sd in (rp.parent, *dirs):
-                    cand_pa = sd / f"{mod}.pa"
-                    if cand_pa.is_file():
-                        if _walk(cand_pa):
-                            return True
-                        break
+        for dep in deps:
+            if _walk(dep):
+                return True
         return False
 
     return _walk(Path(pa_path))
