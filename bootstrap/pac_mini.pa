@@ -1,19 +1,16 @@
-"""Stage 3 Bootstrap standalone zero-Python multi-module mini-compiler CLI (`pac_mini`).
+"""Stage 4 Bootstrap standalone zero-Python self-hosting compiler CLI (`pac_mini`).
 
-Compiles single-file and multi-module `.pa` programs end-to-end without Python:
-  1. Multi-Module Loader (bootstrap/pa_loader.pa — topological DFS import merge)
+Compiles single-file, multi-module, @parallel, and @export (--shared CPython .so) `.pa` programs:
+  1. Multi-Module Loader (bootstrap/pa_loader.pa)
   2. Lex + Parse (bootstrap/pa_lex.pa, bootstrap/pa_parse.pa)
   3. Static Validation (bootstrap/pa_validate.pa, bootstrap/pa_safety.pa)
-  4. Bidirectional Fixed-Point Type Inference (bootstrap/pa_infer.pa)
-  5. Opaque-Pointer LLVM IR + libpa.* Stdlib Emission (bootstrap/pa_ir.pa, pa_stdlib_emit.pa, pa_codegen.pa)
+  4. Bidirectional Type Inference (bootstrap/pa_infer.pa)
+  5. LLVM IR + Math/SIMD + @parallel + libpa.* + @export CPython C-API Wrappers
   6. Native Backend Invocation via libpa.process (clang or ir2obj + cc)
-
-Build:
-    pac build bootstrap/pac_mini.pa --mode prod -o bootstrap/pac_mini
 
 Usage:
     ./pac_mini --emit-ir [-o out.ll] [-I dir] <input.pa>
-    ./pac_mini <input.pa> -o <out> [-I dir] [--clang <path>] [--ir2obj <path>] [--cc <path>] [--runtime <path>] [--stdlib-rt <path>]
+    ./pac_mini [--shared --py-include <inc>] <input.pa> -o <out> [--clang <path> | --ir2obj <path>]
     ./pac_mini --bench <iters> <input.pa>
 """
 
@@ -31,6 +28,7 @@ from libpa.json import (
     jw_str_field,
     jw_view,
 )
+from libpa.path import path_basename
 from libpa.process import (
     proc_arg,
     proc_cmd,
@@ -43,7 +41,8 @@ from libpa.process import (
 )
 from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
-from pa_codegen import emit_llvm_ir
+from pa_codegen import emit_llvm_ir, emit_llvm_ir_ex
+from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
 from pa_loader import load_program
 from pa_parse import parse_source
@@ -61,11 +60,14 @@ class CliOpts:
     rt_idx: int32
     stdlib_rt_idx: int32
     stdlib_dir_idx: int32
+    py_inc_idx: int32
+    interop_inc_idx: int32
     emit_ir: int32
+    shared_mode: int32
     bench_iters: int32
 
 
-def _parse_flag_arg(opts, a, val_idx) -> bool:
+def _parse_flag_a(opts, a, val_idx) -> bool:
     if a == "-o":
         opts.out_idx = int32(val_idx)
         return True
@@ -81,6 +83,10 @@ def _parse_flag_arg(opts, a, val_idx) -> bool:
     if a == "--ir2obj":
         opts.ir2obj_idx = int32(val_idx)
         return True
+    return False
+
+
+def _parse_flag_b(opts, a, val_idx) -> bool:
     if a == "--runtime":
         opts.rt_idx = int32(val_idx)
         return True
@@ -89,6 +95,12 @@ def _parse_flag_arg(opts, a, val_idx) -> bool:
         return True
     if a == "--stdlib":
         opts.stdlib_dir_idx = int32(val_idx)
+        return True
+    if a == "--py-include":
+        opts.py_inc_idx = int32(val_idx)
+        return True
+    if a == "--interop-inc":
+        opts.interop_inc_idx = int32(val_idx)
         return True
     if a == "--bench":
         opts.bench_iters = int32(str_parse_i64(cli_arg(val_idx)))
@@ -107,7 +119,10 @@ def parse_opts(argc) -> CliOpts:
         rt_idx=-1,
         stdlib_rt_idx=-1,
         stdlib_dir_idx=-1,
+        py_inc_idx=-1,
+        interop_inc_idx=-1,
         emit_ir=0,
+        shared_mode=0,
         bench_iters=0,
     )
     i = 1
@@ -115,7 +130,9 @@ def parse_opts(argc) -> CliOpts:
         a = cli_arg(i)
         if a == "--emit-ir":
             opts.emit_ir = 1
-        elif i + 1 < argc and _parse_flag_arg(mut(opts), a, i + 1):
+        elif a == "--shared":
+            opts.shared_mode = 1
+        elif i + 1 < argc and (_parse_flag_a(mut(opts), a, i + 1) or _parse_flag_b(mut(opts), a, i + 1)):
             i = i + 1
         else:
             opts.in_idx = int32(i)
@@ -157,6 +174,15 @@ def join_suffix(base, suffix) -> String:
     return sb_to_str(sb)
 
 
+def _extract_mod_name(out_path) -> str_view:
+    base = path_basename(out_path)
+    n = len(base)
+    for i in range(n):
+        if int(base[i]) == 46:
+            return base[0:i]
+    return base
+
+
 def report_proc_fail(step, res) -> int:
     write_stderr("pac_mini: ")
     write_stderr(step)
@@ -175,7 +201,23 @@ def report_proc_fail(step, res) -> int:
     return rc if rc != 0 else 1
 
 
-def link_with_clang(clang_bin, ll_path, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
+def _append_shared_flags(cmd, opts, wrap_c) -> void:
+    if int(opts.shared_mode) == 0:
+        return
+    proc_arg(mut(cmd), "-shared")
+    proc_arg(mut(cmd), "-fPIC")
+    interop_inc = "pa_lang"
+    if int(opts.interop_inc_idx) >= 0:
+        interop_inc = cli_arg(int(opts.interop_inc_idx))
+    proc_arg(mut(cmd), "-I")
+    proc_arg(mut(cmd), interop_inc)
+    if int(opts.py_inc_idx) >= 0:
+        proc_arg(mut(cmd), "-I")
+        proc_arg(mut(cmd), cli_arg(int(opts.py_inc_idx)))
+    proc_arg(mut(cmd), wrap_c)
+
+
+def link_with_clang(opts, clang_bin, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
     cmd = proc_cmd(clang_bin)
     proc_arg(mut(cmd), "-O2")
     proc_arg(mut(cmd), "-DPA_MODE_PROD=1")
@@ -184,6 +226,7 @@ def link_with_clang(clang_bin, ll_path, rt_path, stdlib_rt, uses_stdlib, out_pat
     proc_arg(mut(cmd), ll_path)
     proc_arg(mut(cmd), "-x")
     proc_arg(mut(cmd), "c")
+    _append_shared_flags(cmd=mut(cmd), opts=opts, wrap_c=wrap_c)
     proc_arg(mut(cmd), rt_path)
     if uses_stdlib == 1:
         proc_arg(mut(cmd), stdlib_rt)
@@ -197,7 +240,7 @@ def link_with_clang(clang_bin, ll_path, rt_path, stdlib_rt, uses_stdlib, out_pat
     return 0
 
 
-def link_with_ir2obj(ir2obj_bin, cc_bin, ll_path, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
+def link_with_ir2obj(opts, ir2obj_bin, cc_bin, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
     obj_path = join_suffix(out_path, ".o")
     c1 = proc_cmd(ir2obj_bin)
     proc_arg(mut(c1), ll_path)
@@ -209,6 +252,7 @@ def link_with_ir2obj(ir2obj_bin, cc_bin, ll_path, rt_path, stdlib_rt, uses_stdli
     c2 = proc_cmd(cc_bin)
     proc_arg(mut(c2), "-O2")
     proc_arg(mut(c2), "-DPA_MODE_PROD=1")
+    _append_shared_flags(cmd=mut(c2), opts=opts, wrap_c=wrap_c)
     proc_arg(mut(c2), obj_path)
     proc_arg(mut(c2), rt_path)
     if uses_stdlib == 1:
@@ -249,13 +293,15 @@ def run_bench(in_path, inc_dir, stdlib_dir, iters) -> int:
     return 0
 
 
-def _build_with_ir2obj(opts, ll_path, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
+def _build_with_ir2obj(opts, ll_path, wrap_c, rt_path, stdlib_rt, uses_stdlib, out_path) -> int:
     ir2obj = cli_arg(int(opts.ir2obj_idx))
     if int(opts.cc_idx) >= 0:
         return link_with_ir2obj(
+            opts=opts,
             ir2obj_bin=ir2obj,
             cc_bin=cli_arg(int(opts.cc_idx)),
             ll_path=ll_path,
+            wrap_c=wrap_c,
             rt_path=rt_path,
             stdlib_rt=stdlib_rt,
             uses_stdlib=uses_stdlib,
@@ -264,18 +310,22 @@ def _build_with_ir2obj(opts, ll_path, rt_path, stdlib_rt, uses_stdlib, out_path)
     gcc_found = proc_which("gcc")
     if len(gcc_found) > 0:
         return link_with_ir2obj(
+            opts=opts,
             ir2obj_bin=ir2obj,
             cc_bin=gcc_found,
             ll_path=ll_path,
+            wrap_c=wrap_c,
             rt_path=rt_path,
             stdlib_rt=stdlib_rt,
             uses_stdlib=uses_stdlib,
             out_path=out_path,
         )
     return link_with_ir2obj(
+        opts=opts,
         ir2obj_bin=ir2obj,
         cc_bin="cc",
         ll_path=ll_path,
+        wrap_c=wrap_c,
         rt_path=rt_path,
         stdlib_rt=stdlib_rt,
         uses_stdlib=uses_stdlib,
@@ -283,7 +333,7 @@ def _build_with_ir2obj(opts, ll_path, rt_path, stdlib_rt, uses_stdlib, out_path)
     )
 
 
-def build_native(opts, out_path, ir, uses_stdlib) -> int:
+def build_native(opts, out_path, ir, wrap_c, uses_stdlib) -> int:
     ll_path = join_suffix(out_path, ".ll")
     fs_write_text(ll_path, ir)
     rt_path = "pa_lang/runtime_core.c"
@@ -295,8 +345,10 @@ def build_native(opts, out_path, ir, uses_stdlib) -> int:
 
     if int(opts.clang_idx) >= 0:
         return link_with_clang(
+            opts=opts,
             clang_bin=cli_arg(int(opts.clang_idx)),
             ll_path=ll_path,
+            wrap_c=wrap_c,
             rt_path=rt_path,
             stdlib_rt=stdlib_rt,
             uses_stdlib=uses_stdlib,
@@ -306,6 +358,7 @@ def build_native(opts, out_path, ir, uses_stdlib) -> int:
         return _build_with_ir2obj(
             opts=opts,
             ll_path=ll_path,
+            wrap_c=wrap_c,
             rt_path=rt_path,
             stdlib_rt=stdlib_rt,
             uses_stdlib=uses_stdlib,
@@ -314,8 +367,10 @@ def build_native(opts, out_path, ir, uses_stdlib) -> int:
     clang_found = proc_which("clang")
     if len(clang_found) > 0:
         return link_with_clang(
+            opts=opts,
             clang_bin=clang_found,
             ll_path=ll_path,
+            wrap_c=wrap_c,
             rt_path=rt_path,
             stdlib_rt=stdlib_rt,
             uses_stdlib=uses_stdlib,
@@ -328,7 +383,7 @@ def build_native(opts, out_path, ir, uses_stdlib) -> int:
 def main() -> int:
     argc = cli_argc()
     if argc < 2:
-        write_stderr("usage: pac_mini [--emit-ir] [--bench N] [-o out] <input.pa>\n")
+        write_stderr("usage: pac_mini [--emit-ir] [--shared] [--bench N] [-o out] <input.pa>\n")
         return 2
     opts = parse_opts(argc)
     if int(opts.in_idx) < 0:
@@ -353,7 +408,7 @@ def main() -> int:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)
-    ir = emit_llvm_ir(loaded.merged_src, pctx, ic)
+    ir = emit_llvm_ir_ex(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode))
     if int(opts.emit_ir) == 1:
         if int(opts.out_idx) >= 0:
             fs_write_text(cli_arg(int(opts.out_idx)), ir)
@@ -364,4 +419,11 @@ def main() -> int:
     out_path = "a.out"
     if int(opts.out_idx) >= 0:
         out_path = cli_arg(int(opts.out_idx))
-    return build_native(opts=opts, out_path=out_path, ir=ir, uses_stdlib=loaded.uses_stdlib)
+    wrap_c = join_suffix(out_path, "_wrappers.c")
+    if int(opts.shared_mode) == 1:
+        py_mod = ""
+        if int(opts.py_inc_idx) >= 0:
+            py_mod = _extract_mod_name(out_path)
+        wsrc = emit_export_wrappers_c(src=loaded.merged_src, ic=ic, vctx=vctx, py_mod_name=py_mod)
+        fs_write_text(wrap_c, wsrc)
+    return build_native(opts=opts, out_path=out_path, ir=ir, wrap_c=wrap_c, uses_stdlib=loaded.uses_stdlib)

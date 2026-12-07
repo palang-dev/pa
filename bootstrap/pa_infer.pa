@@ -12,6 +12,7 @@ from pa_ast import (
     ND_BOOLOP,
     ND_CALL,
     ND_COMPARE,
+    ND_DECORATOR,
     ND_EXPR_STMT,
     ND_FLOAT,
     ND_FOR,
@@ -44,6 +45,9 @@ TY_BOOL = 3
 TY_VOID = 4
 TY_I32 = 5
 TY_U8 = 6
+TY_F32 = 7
+TY_U32 = 8
+TY_U64 = 9
 
 # String type codes
 TY_STR = 10
@@ -57,12 +61,13 @@ TY_MAP_INT_INT = 23
 TY_PROC_CMD = 24
 TY_PROC_RES = 25
 
-# Composite type bases: Struct(id) = 1000 + id; Vec[T] = 10000 + T
+# Composite type bases: Struct(id)=1000+id; Vec[T]=10000+T; Span[T]=20000+T
 TY_STRUCT_BASE = 1000
 TY_VEC_BASE = 10000
 TY_VEC_I64 = 10001
 TY_VEC_F64 = 10002
 TY_VEC_I32 = 10005
+TY_SPAN_BASE = 20000
 
 
 @struct
@@ -98,6 +103,7 @@ class FnSig:
     param_start: int32
     param_len: int32
     ret_ty: int32
+    is_exported: int32
 
 
 @struct
@@ -121,12 +127,30 @@ def _ts(src, ctx, tok_idx) -> str_view:
 
 
 def is_vec_ty(ty) -> bool:
-    return ty >= TY_VEC_BASE
+    return ty >= TY_VEC_BASE and ty < TY_SPAN_BASE
 
 
 def vec_elem_ty(ty) -> int:
-    if ty >= TY_VEC_BASE:
+    if ty >= TY_VEC_BASE and ty < TY_SPAN_BASE:
         return ty - TY_VEC_BASE
+    return TY_UNK
+
+
+def is_span_ty(ty) -> bool:
+    return ty >= TY_SPAN_BASE
+
+
+def span_elem_ty(ty) -> int:
+    if ty >= TY_SPAN_BASE:
+        return ty - TY_SPAN_BASE
+    return TY_UNK
+
+
+def seq_elem_ty(ty) -> int:
+    if is_vec_ty(ty):
+        return ty - TY_VEC_BASE
+    if is_span_ty(ty):
+        return ty - TY_SPAN_BASE
     return TY_UNK
 
 
@@ -143,7 +167,30 @@ def is_handle_ty(ty) -> bool:
 
 
 def is_int_ty(ty) -> bool:
-    return ty == TY_I64 or ty == TY_I32 or ty == TY_U8
+    return ty == TY_I64 or ty == TY_I32 or ty == TY_U8 or ty == TY_U32 or ty == TY_U64
+
+
+def is_unsigned_ty(ty) -> bool:
+    return ty == TY_U8 or ty == TY_U32 or ty == TY_U64
+
+
+def is_float_ty(ty) -> bool:
+    return ty == TY_F64 or ty == TY_F32
+
+
+def is_scalar_ty(ty) -> bool:
+    return is_int_ty(ty) or is_float_ty(ty) or ty == TY_BOOL
+
+
+def is_scalar_struct(ic, ty) -> bool:
+    if not is_struct_ty(ty):
+        return False
+    sd = ic.structs[ty - TY_STRUCT_BASE]
+    fs = int(sd.field_start)
+    for i in range(int(sd.field_len)):
+        if not is_scalar_ty(int(ic.fields[fs + i].ty)):
+            return False
+    return int(sd.field_len) > 0
 
 
 def struct_has_owned(ic, st_id) -> bool:
@@ -169,6 +216,10 @@ def is_owned_ty(ic, ty) -> bool:
 def promote_ty(a, b) -> int:
     if a == TY_F64 or b == TY_F64:
         return TY_F64
+    if a == TY_F32 or b == TY_F32:
+        return TY_F32
+    if a == TY_U64 or b == TY_U64:
+        return TY_U64
     if is_int_ty(a) or is_int_ty(b):
         return TY_I64
     if a == TY_BOOL or b == TY_BOOL:
@@ -185,8 +236,14 @@ def _parse_ann_scalar(nm) -> int:
         return TY_I32
     if nm == "uint8" or nm == "u8":
         return TY_U8
+    if nm == "uint32" or nm == "u32":
+        return TY_U32
+    if nm == "uint" or nm == "uint64" or nm == "u64":
+        return TY_U64
     if nm == "float" or nm == "float64" or nm == "f64":
         return TY_F64
+    if nm == "float32" or nm == "f32":
+        return TY_F32
     if nm == "bool":
         return TY_BOOL
     if nm == "void" or nm == "None":
@@ -224,6 +281,10 @@ def _parse_ann_subscript(src, ctx, ic, nd) -> int:
         et = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
         if et != TY_UNK:
             return TY_VEC_BASE + et
+    if hnm == "span" or hnm == "Span":
+        et = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
+        if et != TY_UNK:
+            return TY_SPAN_BASE + et
     if hnm == "Map":
         sub = ctx.nodes[int(nd.b)]
         if int(sub.extra_len) >= 1:
@@ -368,7 +429,25 @@ def collect_sigs(src, ctx, ic) -> void:
                 pty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(pnd.a))
                 ic.params.append(VarSlot(fn_idx=int32(fidx), name_start=ptok.start, name_len=ptok.length, ty=int32(pty), is_param=int32(1)))
             rty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
-            ic.funcs.append(FnSig(node_id=int32(sid), name_start=t.start, name_len=t.length, param_start=int32(pstart), param_len=nd.a, ret_ty=int32(rty)))
+            ic.funcs.append(FnSig(node_id=int32(sid), name_start=t.start, name_len=t.length, param_start=int32(pstart), param_len=nd.a, ret_ty=int32(rty), is_exported=int32(0)))
+
+    # Pass 3: mark @export functions from ND_DECORATOR nodes
+    for nid in range(len(ctx.nodes)):
+        dnd = ctx.nodes[nid]
+        if int(dnd.tag) != ND_DECORATOR:
+            continue
+        owner_id = int(dnd.b)
+        dec_nd = ctx.nodes[int(dnd.a)]
+        dname = ""
+        if int(dec_nd.tag) == ND_NAME:
+            dname = _ts(src, ctx, int(dec_nd.tok_idx))
+        elif int(dec_nd.tag) == ND_CALL and int(ctx.nodes[int(dec_nd.a)].tag) == ND_NAME:
+            dname = _ts(src, ctx, int(ctx.nodes[int(dec_nd.a)].tok_idx))
+        if dname == "export":
+            for fi in range(len(ic.funcs)):
+                if int(ic.funcs[fi].node_id) == owner_id:
+                    ic.funcs[fi].is_exported = int32(1)
+                    break
 
 
 def _widen_param_ty(cur_pt, arg_ty) -> int:
@@ -447,24 +526,63 @@ def _infer_libpa_call_rest(cname) -> int:
     return -1
 
 
-def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
-    if cname == "mut" and nargs >= 1:
-        return arg_tys[0]
-    if cname == "int" or cname == "len":
+def _infer_math_call(cname, nargs, arg_tys) -> int:
+    if cname == "isnan" or cname == "isinf" or cname == "isfinite":
+        return TY_BOOL
+    if cname == "dot" or cname == "l2_sq":
+        if nargs >= 2:
+            e0 = seq_elem_ty(arg_tys[0])
+            e1 = seq_elem_ty(arg_tys[1])
+            if e0 == TY_F32 and e1 == TY_F32:
+                return TY_F32
+        return TY_F64
+    if cname == "sin" or cname == "cos" or cname == "tan" or cname == "asin" or cname == "acos" or cname == "atan":
+        return TY_F64
+    if cname == "sinh" or cname == "cosh" or cname == "tanh" or cname == "sqrt" or cname == "cbrt":
+        return TY_F64
+    if cname == "exp" or cname == "expm1" or cname == "log" or cname == "log2" or cname == "log10" or cname == "log1p":
+        return TY_F64
+    if cname == "floor" or cname == "ceil" or cname == "round" or cname == "trunc":
+        return TY_F64
+    if cname == "atan2" or cname == "pow" or cname == "hypot" or cname == "copysign" or cname == "fma":
+        return TY_F64
+    return -1
+
+
+def _infer_cast_builtin(cname) -> int:
+    if cname == "int" or cname == "int64" or cname == "i64" or cname == "len":
         return TY_I64
-    if cname == "int32":
+    if cname == "int32" or cname == "i32":
         return TY_I32
     if cname == "uint8" or cname == "u8":
         return TY_U8
-    if cname == "float":
+    if cname == "uint32" or cname == "u32":
+        return TY_U32
+    if cname == "uint" or cname == "uint64" or cname == "u64":
+        return TY_U64
+    if cname == "float" or cname == "float64" or cname == "f64":
         return TY_F64
+    if cname == "float32" or cname == "f32":
+        return TY_F32
     if cname == "bool":
         return TY_BOOL
+    return -1
+
+
+def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
+    if cname == "mut" and nargs >= 1:
+        return arg_tys[0]
+    ct = _infer_cast_builtin(cname)
+    if ct >= 0:
+        return ct
     if cname == "print":
         return TY_VOID
     if (cname == "abs" or cname == "min" or cname == "max") and nargs >= 1:
         t0 = arg_tys[0]
         return promote_ty(t0, arg_tys[1]) if nargs >= 2 else t0
+    mt = _infer_math_call(cname=cname, nargs=nargs, arg_tys=arg_tys)
+    if mt >= 0:
+        return mt
     if ic.struct_map.has(cname):
         return TY_STRUCT_BASE + ic.struct_map[cname]
     l1 = _infer_libpa_call_io_json(cname)
@@ -551,7 +669,7 @@ def _infer_subscript(src, ctx, ic, fn_idx, nd, changed_box) -> int:
         return TY_U8
     if bt == TY_MAP_STR_INT or bt == TY_MAP_INT_INT:
         return TY_I64
-    return vec_elem_ty(bt)
+    return seq_elem_ty(bt)
 
 
 def _infer_expr_compound(src, ctx, ic, fn_idx, nid, changed_box) -> int:
@@ -637,10 +755,11 @@ def _infer_for_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
     var_ty = TY_I64
     is_range = False
     if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_NAME:
-        if _ts(src, ctx, int(ctx.nodes[int(it_nd.a)].tok_idx)) == "range":
+        cnm = _ts(src, ctx, int(ctx.nodes[int(it_nd.a)].tok_idx))
+        if cnm == "range" or cnm == "parallel":
             is_range = True
     if not is_range:
-        et = vec_elem_ty(it_ty)
+        et = seq_elem_ty(it_ty)
         if et != TY_UNK:
             var_ty = et
         else:

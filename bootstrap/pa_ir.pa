@@ -3,6 +3,7 @@
 from libpa.string import sb_push, sb_push_byte, sb_push_int
 from pa_infer import (
     TY_BOOL,
+    TY_F32,
     TY_F64,
     TY_I32,
     TY_I64,
@@ -15,12 +16,17 @@ from pa_infer import (
     TY_STR,
     TY_STRING,
     TY_STRUCT_BASE,
+    TY_U32,
+    TY_U64,
     TY_U8,
     TY_VOID,
+    is_float_ty,
     is_handle_ty,
     is_int_ty,
+    is_span_ty,
     is_str_ty,
     is_struct_ty,
+    is_unsigned_ty,
     is_vec_ty,
     struct_has_owned,
 )
@@ -30,7 +36,9 @@ from pa_infer import (
 class CgCtx:
     ir: StrBuf
     globals: StrBuf
+    outlined: StrBuf
     str_count: int
+    par_count: int
     reg: int
     lbl: int
     var_map: Map[str_view, int]
@@ -97,19 +105,21 @@ def cg_is_agg(ty) -> bool:
 
 
 def cg_push_ty_buf(src, ic, buf, ty) -> void:
-    if ty == TY_I64:
+    if ty == TY_I64 or ty == TY_U64:
         sb_push(mut(buf), "i64")
-    elif ty == TY_I32:
+    elif ty == TY_I32 or ty == TY_U32:
         sb_push(mut(buf), "i32")
     elif ty == TY_U8:
         sb_push(mut(buf), "i8")
     elif ty == TY_F64:
         sb_push(mut(buf), "double")
+    elif ty == TY_F32:
+        sb_push(mut(buf), "float")
     elif ty == TY_BOOL:
         sb_push(mut(buf), "i1")
     elif ty == TY_VOID:
         sb_push(mut(buf), "void")
-    elif ty == TY_STR:
+    elif ty == TY_STR or is_span_ty(ty):
         sb_push(mut(buf), "%View")
     elif ty == TY_STRING or is_vec_ty(ty):
         sb_push(mut(buf), "%Vec")
@@ -144,29 +154,42 @@ def cg_emit_sizeof(src, ic, cg, ty) -> int:
     return sz
 
 
+def _int_bits(ty) -> int:
+    if ty == TY_U8:
+        return 8
+    if ty == TY_I32 or ty == TY_U32:
+        return 32
+    return 64
+
+
+def _int_llvm(ty) -> str_view:
+    if ty == TY_U8:
+        return "i8"
+    if ty == TY_I32 or ty == TY_U32:
+        return "i32"
+    return "i64"
+
+
 def _coerce_int_width(cg, r, from_ty, to_ty) -> int:
+    fb = _int_bits(from_ty)
+    tb = _int_bits(to_ty)
+    if fb == tb:
+        return r
     out = cg_next_reg(mut(cg))
     sb_push(mut(cg.ir), "  ")
     cg_push_reg(mut(cg), out)
-    if from_ty == TY_I64 and to_ty == TY_I32:
-        sb_push(mut(cg.ir), " = trunc i64 ")
-    elif from_ty == TY_I64 and to_ty == TY_U8:
-        sb_push(mut(cg.ir), " = trunc i64 ")
-    elif from_ty == TY_I32 and to_ty == TY_U8:
-        sb_push(mut(cg.ir), " = trunc i32 ")
-    elif from_ty == TY_I32 and to_ty == TY_I64:
-        sb_push(mut(cg.ir), " = sext i32 ")
-    elif from_ty == TY_U8 and to_ty == TY_I64:
-        sb_push(mut(cg.ir), " = zext i8 ")
+    if fb > tb:
+        sb_push(mut(cg.ir), " = trunc ")
+    elif is_unsigned_ty(from_ty):
+        sb_push(mut(cg.ir), " = zext ")
     else:
-        sb_push(mut(cg.ir), " = zext i8 ")
+        sb_push(mut(cg.ir), " = sext ")
+    sb_push(mut(cg.ir), _int_llvm(from_ty))
+    sb_push(mut(cg.ir), " ")
     cg_push_reg(mut(cg), r)
-    if to_ty == TY_I64:
-        sb_push(mut(cg.ir), " to i64\n")
-    elif to_ty == TY_I32:
-        sb_push(mut(cg.ir), " to i32\n")
-    else:
-        sb_push(mut(cg.ir), " to i8\n")
+    sb_push(mut(cg.ir), " to ")
+    sb_push(mut(cg.ir), _int_llvm(to_ty))
+    sb_push(mut(cg.ir), "\n")
     return out
 
 
@@ -178,16 +201,14 @@ def _coerce_to_bool(cg, r, from_ty) -> int:
         sb_push(mut(cg.ir), " = fcmp one double ")
         cg_push_reg(mut(cg), r)
         sb_push(mut(cg.ir), ", 0.0\n")
-    elif from_ty == TY_I32:
-        sb_push(mut(cg.ir), " = icmp ne i32 ")
+    elif from_ty == TY_F32:
+        sb_push(mut(cg.ir), " = fcmp one float ")
         cg_push_reg(mut(cg), r)
-        sb_push(mut(cg.ir), ", 0\n")
-    elif from_ty == TY_U8:
-        sb_push(mut(cg.ir), " = icmp ne i8 ")
-        cg_push_reg(mut(cg), r)
-        sb_push(mut(cg.ir), ", 0\n")
+        sb_push(mut(cg.ir), ", 0.0\n")
     else:
-        sb_push(mut(cg.ir), " = icmp ne i64 ")
+        sb_push(mut(cg.ir), " = icmp ne ")
+        sb_push(mut(cg.ir), _int_llvm(from_ty))
+        sb_push(mut(cg.ir), " ")
         cg_push_reg(mut(cg), r)
         sb_push(mut(cg.ir), ", 0\n")
     return out
@@ -238,10 +259,25 @@ def _coerce_bool_to_num(cg, r, to_ty) -> int:
     return z
 
 
+def _coerce_float_conv(cg, r, from_ty, to_ty) -> int:
+    out = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), out)
+    if from_ty == TY_F32 and to_ty == TY_F64:
+        sb_push(mut(cg.ir), " = fpext float ")
+        cg_push_reg(mut(cg), r)
+        sb_push(mut(cg.ir), " to double\n")
+        return out
+    sb_push(mut(cg.ir), " = fptrunc double ")
+    cg_push_reg(mut(cg), r)
+    sb_push(mut(cg.ir), " to float\n")
+    return out
+
+
 def cg_coerce(cg, r, from_ty, to_ty) -> int:
     if from_ty == to_ty or to_ty == 0 or from_ty == 0:
         return r
-    if from_ty == TY_STRING and to_ty == TY_STR:
+    if (from_ty == TY_STRING and to_ty == TY_STR) or (is_vec_ty(from_ty) and is_span_ty(to_ty)):
         return _coerce_string_to_view(mut(cg), r)
     if to_ty == TY_BOOL:
         return _coerce_to_bool(mut(cg), r, from_ty)
@@ -249,23 +285,38 @@ def cg_coerce(cg, r, from_ty, to_ty) -> int:
         return _coerce_bool_to_num(mut(cg), r, to_ty)
     if is_int_ty(from_ty) and is_int_ty(to_ty):
         return _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
-    if is_int_ty(from_ty) and to_ty == TY_F64:
-        i64_r = r if from_ty == TY_I64 else _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=TY_I64)
+    if is_float_ty(from_ty) and is_float_ty(to_ty):
+        return _coerce_float_conv(cg=mut(cg), r=r, from_ty=from_ty, to_ty=to_ty)
+    if is_int_ty(from_ty) and is_float_ty(to_ty):
+        wide = _coerce_int_width(cg=mut(cg), r=r, from_ty=from_ty, to_ty=(TY_U64 if is_unsigned_ty(from_ty) else TY_I64))
         out = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), out)
-        sb_push(mut(cg.ir), " = sitofp i64 ")
-        cg_push_reg(mut(cg), i64_r)
-        sb_push(mut(cg.ir), " to double\n")
+        if is_unsigned_ty(from_ty):
+            sb_push(mut(cg.ir), " = uitofp i64 ")
+        else:
+            sb_push(mut(cg.ir), " = sitofp i64 ")
+        cg_push_reg(mut(cg), wide)
+        if to_ty == TY_F32:
+            sb_push(mut(cg.ir), " to float\n")
+        else:
+            sb_push(mut(cg.ir), " to double\n")
         return out
-    if from_ty == TY_F64 and is_int_ty(to_ty):
+    if is_float_ty(from_ty) and is_int_ty(to_ty):
         out = cg_next_reg(mut(cg))
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), out)
-        sb_push(mut(cg.ir), " = fptosi double ")
+        if is_unsigned_ty(to_ty):
+            sb_push(mut(cg.ir), " = fptoui ")
+        else:
+            sb_push(mut(cg.ir), " = fptosi ")
+        if from_ty == TY_F32:
+            sb_push(mut(cg.ir), "float ")
+        else:
+            sb_push(mut(cg.ir), "double ")
         cg_push_reg(mut(cg), r)
         sb_push(mut(cg.ir), " to i64\n")
-        return out if to_ty == TY_I64 else _coerce_int_width(cg=mut(cg), r=out, from_ty=TY_I64, to_ty=to_ty)
+        return out if (to_ty == TY_I64 or to_ty == TY_U64) else _coerce_int_width(cg=mut(cg), r=out, from_ty=TY_I64, to_ty=to_ty)
     return r
 
 
