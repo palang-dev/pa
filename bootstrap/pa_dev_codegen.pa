@@ -77,6 +77,7 @@ from pa_dev_opt import (
     opt_fits_i32,
     opt_new,
 )
+from pa_dev_json import elf64_emit_stage6h_json
 from pa_dev_rt import elf64_emit_stage6f_rt
 from pa_dev_sys import elf64_emit_stage6g_sys
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
@@ -87,6 +88,7 @@ from pa_infer import (
     TY_F64,
     TY_I32,
     TY_I64,
+    TY_JSON_DOC,
     TY_SB,
     TY_SPAN_BASE,
     TY_STR,
@@ -177,6 +179,7 @@ from pa_x64_asm import (
     x64_sub_ri,
     x64_sub_rr,
     x64_test_rr,
+    x64_udiv,
     x64_xor_rr,
 )
 
@@ -275,7 +278,7 @@ def _is_byte_seq_ty(ty) -> bool:
 
 
 def _is_fast_ty(ic, ty) -> bool:
-    if is_int_ty(ty) or ty == TY_BOOL or ty == TY_F64 or ty == TY_VOID or ty == TY_SB or is_str_ty(ty):
+    if is_int_ty(ty) or ty == TY_BOOL or ty == TY_F64 or ty == TY_VOID or ty == TY_SB or ty == TY_JSON_DOC or is_str_ty(ty):
         return True
     if is_struct_ty(ty):
         st_id = ty - TY_STRUCT_BASE
@@ -309,8 +312,20 @@ def _is_fast_sys_prim(cnm) -> bool:
     return False
 
 
+def _is_fast_json_or_time_prim(cnm) -> bool:
+    if cnm == "__pa_time_now_ns" or cnm == "__pa_time_unix_ns" or cnm == "__pa_time_sleep_ns":
+        return True
+    if cnm == "__pa_rand_seed" or cnm == "__pa_rand_u64" or cnm == "__pa_rand_f64" or cnm == "__pa_csprng_u64" or cnm == "__pa_csprng_bytes":
+        return True
+    if cnm == "__pa_json_parse" or cnm == "__pa_json_ok" or cnm == "__pa_json_error" or cnm == "__pa_json_root":
+        return True
+    if cnm == "__pa_json_type" or cnm == "__pa_json_len" or cnm == "__pa_json_at" or cnm == "__pa_json_key_at" or cnm == "__pa_json_val_at" or cnm == "__pa_json_str":
+        return True
+    return cnm == "__pa_str_parse_f64"
+
+
 def _is_fast_prim(cnm) -> bool:
-    if _is_fast_sys_prim(cnm):
+    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm):
         return True
     if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_bytes_from_view":
         return True
@@ -539,8 +554,12 @@ def _emit_int_binop(b, opk, is_uns) -> void:
         x64_jcc(mut(b), CC_NE, lbl_ok)
         x64_call_name(mut(b), "__rt_fault_div0")
         x64_bind_lbl(mut(b), lbl_ok)
-        x64_cqo(mut(b))
-        x64_idiv(mut(b), RCX)
+        if is_uns == 1:
+            x64_mov_ri(mut(b), RDX, 0)
+            x64_udiv(mut(b), RCX)
+        else:
+            x64_cqo(mut(b))
+            x64_idiv(mut(b), RCX)
         if opk == TK_PERCENT:
             x64_mov_rr(mut(b), RAX, RDX)
     elif opk == TK_AMP:
@@ -812,7 +831,67 @@ def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
         return 1
     if _emit_dev_sys_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
         return 1
+    if _emit_dev_json_time_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
     return _emit_dev_prim_rt_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs)
+
+
+def _emit_dev_time_rand_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    rt = ""
+    if cnm == "__pa_time_now_ns":
+        rt = "__rt_time_now_ns"
+    elif cnm == "__pa_time_unix_ns":
+        rt = "__rt_time_unix_ns"
+    elif cnm == "__pa_time_sleep_ns":
+        rt = "__rt_time_sleep_ns"
+    elif cnm == "__pa_rand_seed":
+        rt = "__rt_rand_seed"
+    elif cnm == "__pa_rand_u64":
+        rt = "__rt_rand_u64"
+    elif cnm == "__pa_rand_f64":
+        rt = "__rt_rand_f64"
+    elif cnm == "__pa_csprng_u64":
+        rt = "__rt_csprng_u64"
+    elif cnm == "__pa_csprng_bytes":
+        rt = "__rt_csprng_bytes"
+    elif cnm == "__pa_str_parse_f64":
+        rt = "__rt_str_parse_f64"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
+
+
+def _emit_dev_json_time_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    if _emit_dev_time_rand_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
+    rt = ""
+    if cnm == "__pa_json_parse":
+        rt = "__rt_json_parse"
+    elif cnm == "__pa_json_ok":
+        rt = "__rt_json_ok"
+    elif cnm == "__pa_json_error":
+        rt = "__rt_json_error"
+    elif cnm == "__pa_json_root":
+        rt = "__rt_json_root"
+    elif cnm == "__pa_json_type":
+        rt = "__rt_json_type"
+    elif cnm == "__pa_json_len":
+        rt = "__rt_json_len"
+    elif cnm == "__pa_json_at":
+        rt = "__rt_json_at"
+    elif cnm == "__pa_json_key_at":
+        rt = "__rt_json_key_at"
+    elif cnm == "__pa_json_val_at":
+        rt = "__rt_json_val_at"
+    elif cnm == "__pa_json_str":
+        rt = "__rt_json_str"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
 
 
 def _emit_dev_sys_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
@@ -1782,6 +1861,20 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     x64_epilogue(mut(dcg.buf))
 
 
+def _detect_rt_needs(src, ctx, ic) -> int:
+    """Return bitmask: bit 0 = needs stage6g sys/time/rand/f64-parse, bit 1 = needs stage6h json."""
+    mask = 0
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+            cnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+            if _is_fast_sys_prim(cnm) or cnm == "__pa_io_set_err" or cnm == "__pa_sb_push_f64":
+                mask = mask | 1
+            elif _is_fast_json_or_time_prim(cnm):
+                mask = mask | (3 if cnm == "__pa_json_parse" else 1)
+    return mask
+
+
 def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
     """Compile typed Flat AST directly to a standalone Linux x86-64 ELF64 binary."""
     dcg = DevCg(
@@ -1798,9 +1891,13 @@ def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
         epilogue_lbl=0,
         cur_ret_ty=TY_VOID,
     )
+    rt_mask = _detect_rt_needs(src=src, ctx=ctx, ic=ic)
     elf64_emit_runtime_and_start(mut(dcg.buf))
     elf64_emit_stage6f_rt(mut(dcg.buf))
-    elf64_emit_stage6g_sys(mut(dcg.buf))
+    if (rt_mask & 1) != 0:
+        elf64_emit_stage6g_sys(mut(dcg.buf))
+    if (rt_mask & 2) != 0:
+        elf64_emit_stage6h_json(mut(dcg.buf))
     reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:

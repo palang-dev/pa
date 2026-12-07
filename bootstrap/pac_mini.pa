@@ -39,6 +39,8 @@ from libpa.process import (
 )
 from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
+from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
+from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
 from pa_autofix import autofix_source
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
@@ -83,6 +85,7 @@ class CliOpts:
     fix_mode: int32
     mode_dev: int32
     backend_mode: int32
+    target_idx: int32
     json_out: int32
     ai_diag: int32
     compact_out: int32
@@ -106,6 +109,9 @@ def _parse_flag_a(opts, a, val_idx) -> bool:
         return True
     if a == "--ir2obj":
         opts.ir2obj_idx = int32(val_idx)
+        return True
+    if a == "--target":
+        opts.target_idx = int32(val_idx)
         return True
     return False
 
@@ -224,6 +230,7 @@ def parse_opts(argc) -> CliOpts:
         fix_mode=0,
         mode_dev=0,
         backend_mode=0,
+        target_idx=-1,
         json_out=0,
         ai_diag=0,
         compact_out=0,
@@ -552,6 +559,60 @@ def _is_linux_x64() -> bool:
     return fs_exists("/lib64/ld-linux-x86-64.so.2") or fs_exists("/lib/x86_64-linux-gnu/libc.so.6")
 
 
+def _is_linux_aarch64() -> bool:
+    if fs_exists("/System/Library/CoreServices/SystemVersion.plist"):
+        return False
+    return fs_exists("/lib/ld-linux-aarch64.so.1") or fs_exists("/lib/aarch64-linux-gnu/libc.so.6")
+
+
+def _resolve_fast_target(opts) -> int:
+    """Return fast-backend target ID: 1=x86_64-linux, 2=aarch64-linux, 3=aarch64-macos, 0=none, -1=unknown."""
+    if int(opts.target_idx) >= 0:
+        tv = cli_arg(int(opts.target_idx))
+        if tv == "x86_64-linux":
+            return 1
+        if tv == "aarch64-linux" or tv == "arm64-linux":
+            return 2
+        if tv == "aarch64-macos" or tv == "arm64-macos":
+            return 3
+        return -1
+    if _is_linux_x64():
+        return 1
+    if _is_linux_aarch64():
+        return 2
+    if _is_macos() == 1 and int(opts.backend_mode) == 1:
+        return 3
+    return 0
+
+
+def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
+    """Attempt zero-toolchain fast backend; return -1 to fall back to LLVM, >=0 as final exit code."""
+    if int(opts.emit_ir) != 0 or int(opts.shared_mode) != 0:
+        return -1
+    bm = int(opts.backend_mode)
+    has_explicit_target = int(opts.target_idx) >= 0
+    if bm == 2:
+        return -1
+    if bm == 0 and int(opts.mode_dev) == 0 and not has_explicit_target:
+        return -1
+    tgt = _resolve_fast_target(opts)
+    if tgt < 0:
+        write_stderr("pac_mini: unsupported --target (expected x86_64-linux, aarch64-linux, or aarch64-macos)\n")
+        return 2
+    if tgt == 0:
+        return -1
+    if tgt == 1:
+        if can_dev_fast_compile(src=loaded.merged_src, ctx=pctx, ic=ic, uses_stdlib=loaded.uses_stdlib) == 1:
+            return build_dev_fast_elf64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path)
+    elif can_arm64_fast_compile(src=loaded.merged_src, ctx=pctx, ic=ic, uses_stdlib=loaded.uses_stdlib) == 1:
+        tos = A64_OS_MACOS if tgt == 3 else A64_OS_LINUX
+        return build_dev_fast_arm64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path, target_os=tos)
+    if bm == 1 or has_explicit_target:
+        write_stderr("pac_mini: --backend fast does not support this program (use --backend llvm or auto)\n")
+        return 2
+    return -1
+
+
 def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     pctx = parse_source(loaded.merged_src)
@@ -560,14 +621,9 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)
-    if int(opts.emit_ir) == 0 and int(opts.shared_mode) == 0 and _is_linux_x64():
-        bm = int(opts.backend_mode)
-        if bm == 1 or (bm == 0 and int(opts.mode_dev) == 1):
-            if can_dev_fast_compile(src=loaded.merged_src, ctx=pctx, ic=ic, uses_stdlib=loaded.uses_stdlib) == 1:
-                return build_dev_fast_elf64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path)
-            if bm == 1:
-                write_stderr("pac_mini: --backend fast does not support this program (use --backend llvm or auto)\n")
-                return 2
+    fast_rc = _try_fast_compile(opts=opts, loaded=loaded, pctx=pctx, ic=ic, out_path=out_path)
+    if fast_rc >= 0:
+        return fast_rc
 
     ir = emit_llvm_ir_mode(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode), dev_mode=int(opts.mode_dev))
     if int(opts.emit_ir) == 1:

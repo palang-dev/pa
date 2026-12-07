@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import struct
 import subprocess
 import sys
 import textwrap
@@ -776,6 +777,287 @@ def test_fast_dev_stage6g_cli_fs_env_path_and_json_writer(pac_mini_bin: Path, tm
     assert r_fast.stderr == r_llvm.stderr == "stderr-ok\n"
     assert '"bad":null' in r_fast.stdout
     assert '"items":[1,"a\\"b"]' in r_fast.stdout
+
+
+def test_fast_dev_stage6h_json_parse_time_and_rand(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6h zero-libc RFC 8259 json_parse, libpa.time, and libpa.rand in fast mode."""
+    src = textwrap.dedent(
+        """\
+        from libpa.json import (
+            JSON_NULL,
+            JSON_BOOL,
+            JSON_NUMBER,
+            JSON_STRING,
+            JSON_ARRAY,
+            JSON_OBJECT,
+            json_parse,
+            json_ok,
+            json_root,
+            json_type,
+            json_len,
+            json_at,
+            json_key_at,
+            json_val_at,
+            json_str,
+            json_get,
+            json_i64,
+            json_f64,
+            json_bool,
+            json_unescape,
+        )
+        from libpa.time import now_ns, unix_ns, sleep_ms, elapsed_ms, unix_to_iso8601, unix_to_iso8601_ms
+        from libpa.rand import rng_new, rng_u64, rng_f64, rng_range, csprng_u64, csprng_bytes, rand_seed, rand_u64
+        from libpa.string import str_parse_f64
+
+        def main() -> int:
+            # 1. Zero-copy RFC 8259 JSON tape parser (nested objects/arrays/escapes/numbers/bools/null)
+            raw = "{\\"name\\":\\"pa\\\\n\\\\u0041\\",\\"count\\":-42,\\"pi\\":3.25,\\"sci\\":1.5e2,\\"ok\\":true,\\"off\\":false,\\"nil\\":null,\\"arr\\":[10,20,30]}"
+            doc = json_parse(raw)
+            r = json_root(doc)
+            print("jok:", json_ok(doc), json_type(doc, r) == JSON_OBJECT, json_len(doc, r))
+            t_nm = json_get(doc, r, "name")
+            t_cnt = json_get(doc, r, "count")
+            t_pi = json_get(doc, r, "pi")
+            t_sci = json_get(doc, r, "sci")
+            t_ok = json_get(doc, r, "ok")
+            t_off = json_get(doc, r, "off")
+            t_nil = json_get(doc, r, "nil")
+            t_arr = json_get(doc, r, "arr")
+            print("jvals:", json_unescape(doc, t_nm), json_i64(doc, t_cnt), json_f64(doc, t_pi), json_f64(doc, t_sci), json_bool(doc, t_ok), json_bool(doc, t_off), json_type(doc, t_nil) == JSON_NULL)
+            print("jarr:", json_len(doc, t_arr), json_i64(doc, json_at(doc, t_arr, 0)), json_i64(doc, json_at(doc, t_arr, 2)), json_key_at(doc, r, 0), json_str(doc, json_val_at(doc, r, 1)))
+            bad = json_parse("{\\"unclosed\\": [1, 2")
+            print("jbad:", json_ok(bad))
+
+            # 2. str_parse_f64 (including negative & scientific notation)
+            print("f64:", str_parse_f64("-12.5"), str_parse_f64("2.5e-1"))
+
+            # 3. libpa.time (direct SYS_clock_gettime + SYS_nanosleep + pure-Pa ISO-8601)
+            t0 = now_ns()
+            sleep_ms(5)
+            t1 = now_ns()
+            un = unix_ns()
+            print("time_ok:", t1 > t0, elapsed_ms(t0, t1) >= 1.0, un > 1700000000000000000)
+            print("iso:", unix_to_iso8601(0), unix_to_iso8601_ms(1700000000123000000))
+
+            # 4. libpa.rand (pure-Pa Xoshiro256** + SYS_getrandom CSPRNG)
+            rng = rng_new(12345)
+            u1 = rng_u64(mut(rng))
+            u2 = rng_u64(mut(rng))
+            rf = rng_f64(mut(rng))
+            rr = rng_range(mut(rng), 10, 20)
+            print("rng:", u1, u2, rf >= 0.0 and rf < 1.0, rr >= 10 and rr < 20)
+            c1 = csprng_u64()
+            c2 = csprng_u64()
+            buf = [u8(0)] * 16
+            rc_cs = csprng_bytes(mut(buf))
+            nz = 0
+            for b in buf:
+                if int(b) != 0:
+                    nz += 1
+            rand_seed(42)
+            du1 = rand_u64()
+            rand_seed(42)
+            du2 = rand_u64()
+            print("csprng:", c1 != c2, rc_cs == 16, nz > 0, du1 == du2)
+            return 0
+        """
+    )
+    pa_file = tmp_path / "stage6h_all.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    fast_bin = tmp_path / "stage6h_fast"
+    llvm_bin = tmp_path / "stage6h_llvm"
+
+    b_fast = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--stdlib-dir",
+            str(ROOT / "pa_lang" / "stdlib"),
+            str(pa_file),
+            "-o",
+            str(fast_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_fast.returncode == 0, f"stage6h fast build failed:\n{b_fast.stderr}"
+
+    b_llvm = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", "--backend", "llvm", str(pa_file), "-o", str(llvm_bin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_llvm.returncode == 0, b_llvm.stderr
+
+    r_fast = subprocess.run([str(fast_bin)], capture_output=True, text=True, check=True)
+    r_llvm = subprocess.run([str(llvm_bin)], capture_output=True, text=True, check=True)
+    assert r_fast.stdout == r_llvm.stdout
+    assert "jok: True True 8" in r_fast.stdout
+    assert "jbad: False" in r_fast.stdout
+    assert "iso: 1970-01-01T00:00:00Z 2023-11-14T22:13:20.123Z" in r_fast.stdout
+    assert "csprng: True True True True" in r_fast.stdout
+
+
+def test_fast_dev_stage6i_arm64_elf64_and_macho64_cross_compile(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6i zero-toolchain ARM64 backend: Linux aarch64 ELF64 & macOS Apple Silicon arm64 Mach-O64."""
+    src = textwrap.dedent(
+        """\
+        @struct
+        class Point:
+            x: int
+            y: int
+
+        def fib(n) -> int:
+            if n <= 1:
+                return n
+            return fib(n - 1) + fib(n - 2)
+
+        def sum_bce(xs) -> int:
+            acc = 0
+            for i in range(len(xs)):
+                acc += xs[i]
+            return acc
+
+        def main() -> int:
+            p = Point(x=3, y=4)
+            v = [10, 20, 30, 40]
+            v.append(50)
+            last = v.pop()
+            msg = "arm64:" + "ok"
+            hyp = sqrt(float(p.x * p.x + p.y * p.y))
+            print(msg, fib(10), sum_bce(v), last, abs(-7), hyp)
+            return 0
+        """
+    )
+    pa_file = tmp_path / "stage6i_arm64.pa"
+    pa_file.write_text(src, encoding="utf-8")
+
+    # 1. Cross-compile to Linux aarch64 static ELF64 with ZERO external toolchain
+    elf_bin = tmp_path / "stage6i_aarch64_linux"
+    t0 = time.perf_counter()
+    b_elf = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--target",
+            "aarch64-linux",
+            str(pa_file),
+            "-o",
+            str(elf_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    elf_ms = (time.perf_counter() - t0) * 1000.0
+    assert b_elf.returncode == 0, f"aarch64-linux fast build failed:\n{b_elf.stderr}"
+    assert elf_ms < 2000.0, f"expected millisecond aarch64-linux build, took {elf_ms:.1f}ms"
+
+    elf_data = elf_bin.read_bytes()
+    assert len(elf_data) < 16384, f"expected compact aarch64 ELF64, got {len(elf_data)} bytes"
+    assert elf_data[:4] == b"\x7fELF"
+    assert elf_data[4] == 2 and elf_data[5] == 1  # ELFCLASS64, ELFDATA2LSB
+    e_type, e_machine, _, e_entry, e_phoff = struct.unpack_from("<HHIQQ", elf_data, 16)
+    assert e_type == 2, f"expected ET_EXEC(2), got {e_type}"
+    assert e_machine == 183, f"expected EM_AARCH64(183), got {e_machine}"
+    assert e_phoff == 64
+    assert e_entry == 0x400100
+    # Inspect AArch64 instructions in ELF64 .text (starts at offset 0x100)
+    insns_elf = [struct.unpack_from("<I", elf_data, off)[0] for off in range(0x100, len(elf_data) - 3, 4)]
+    assert 0xD4000001 in insns_elf, "missing Linux AArch64 SVC #0"
+    assert 0xD65F03C0 in insns_elf, "missing AArch64 RET"
+    assert 0xA9BF7BFD in insns_elf, "missing AArch64 STP X29, X30, [SP, #-16]!"
+    assert 0x1E61C000 in insns_elf, "missing AArch64 FSQRT D0, D0"
+    assert any((w & 0x9F000000) == 0x90000000 for w in insns_elf), "missing PIE-safe ADRP"
+    assert any((w & 0xFC000000) == 0x94000000 for w in insns_elf), "missing BL call"
+    assert any((w & 0xFFE0FC00) == 0xF8607800 for w in insns_elf), "missing BCE LDR Xt, [Xn, Xm, LSL #3]"
+
+    # 2. Cross-compile to macOS Apple Silicon arm64 Mach-O64 with ZERO external toolchain
+    macho_bin = tmp_path / "stage6i_aarch64_macos"
+    t1 = time.perf_counter()
+    b_macho = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--target",
+            "aarch64-macos",
+            str(pa_file),
+            "-o",
+            str(macho_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    macho_ms = (time.perf_counter() - t1) * 1000.0
+    assert b_macho.returncode == 0, f"aarch64-macos fast build failed:\n{b_macho.stderr}"
+    assert macho_ms < 2000.0, f"expected millisecond aarch64-macos build, took {macho_ms:.1f}ms"
+
+    mdata = macho_bin.read_bytes()
+    assert len(mdata) % 0x4000 == 0 and len(mdata) <= 32768, f"expected 16KB-aligned Mach-O64, got {len(mdata)}B"
+    magic, cputype, cpusub, filetype, ncmds, sizeofcmds, flags, _ = struct.unpack_from("<IIIIIIII", mdata, 0)
+    assert magic == 0xFEEDFACF, f"expected MH_MAGIC_64, got {hex(magic)}"
+    assert cputype == 0x0100000C, f"expected CPU_TYPE_ARM64, got {hex(cputype)}"
+    assert cpusub == 0
+    assert filetype == 2, f"expected MH_EXECUTE(2), got {filetype}"
+    assert ncmds == 10 and sizeofcmds == 688
+    assert (flags & 0x00200000) != 0, "expected MH_PIE flag"
+
+    # Walk all 10 Mach-O64 load commands
+    off = 32
+    seen_cmds: list[int] = []
+    seen_segs: list[str] = []
+    for _ in range(ncmds):
+        cmd_id, cmdsize = struct.unpack_from("<II", mdata, off)
+        seen_cmds.append(cmd_id)
+        if cmd_id == 0x19:  # LC_SEGMENT_64
+            segname = mdata[off + 8 : off + 24].split(b"\x00", 1)[0].decode("ascii")
+            seen_segs.append(segname)
+        off += cmdsize
+    assert off == 32 + sizeofcmds
+    assert seen_segs == ["__PAGEZERO", "__TEXT", "__DATA", "__LINKEDIT"]
+    assert seen_cmds == [0x19, 0x19, 0x19, 0x19, 0x0E, 0x0C, 0x32, 0x80000028, 0x02, 0x0B]
+    assert b"/usr/lib/dyld" in mdata[: 32 + sizeofcmds]
+    assert b"/usr/lib/libSystem.B.dylib" in mdata[: 32 + sizeofcmds]
+
+    insns_macho = [struct.unpack_from("<I", mdata, p)[0] for p in range(0x1000, len(mdata) - 3, 4)]
+    assert 0xD4001001 in insns_macho, "missing macOS AArch64 SVC #0x80"
+    assert 0xD65F03C0 in insns_macho, "missing AArch64 RET"
+    assert 0x1E61C000 in insns_macho, "missing AArch64 FSQRT D0, D0"
+    assert any((w & 0x9F000000) == 0x90000000 for w in insns_macho), "missing PIE-safe ADRP"
+    assert any((w & 0xFFE0FC00) == 0xF8607800 for w in insns_macho), "missing BCE LDR Xt, [Xn, Xm, LSL #3]"
+
+    # 3. Also verify exact x86_64-linux execution of the same source program
+    x64_bin = tmp_path / "stage6i_x86_64_linux"
+    b_x64 = subprocess.run(
+        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", "--target", "x86_64-linux", str(pa_file), "-o", str(x64_bin)],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_x64.returncode == 0, b_x64.stderr
+    r_x64 = subprocess.run([str(x64_bin)], capture_output=True, text=True, check=True)
+    assert r_x64.stdout.strip() == "arm64:ok 55 100 50 7 5.0"
+
+
 
 
 

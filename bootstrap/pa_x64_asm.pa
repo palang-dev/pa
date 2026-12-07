@@ -46,7 +46,8 @@ RT_ENVP = 32
 RT_IO_ERR = 40
 RT_IO_ERR_PTR = 48
 RT_IO_ERR_LEN = 56
-RT_GLOBALS_BASE = 64
+RT_RAND_STATE = 64
+RT_GLOBALS_BASE = 128
 
 
 @struct
@@ -328,6 +329,12 @@ def x64_idiv(b, reg) -> void:
     x64_u8(mut(b), _rex(1, 0, reg))
     x64_u8(mut(b), 0xF7)
     x64_u8(mut(b), _modrm(3, 7, reg))
+
+
+def x64_udiv(b, reg) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xF7)
+    x64_u8(mut(b), _modrm(3, 6, reg))
 
 
 def x64_shift_cl(b, subop, reg) -> void:

@@ -8,6 +8,7 @@ callee-saved registers (`RBX, R12..R15`) for Stage 6e LSRA.
 from pa_tables import sym_set
 from pa_x64_asm import (
     CC_E,
+    CC_G,
     CC_GE,
     CC_L,
     CC_LE,
@@ -24,6 +25,7 @@ from pa_x64_asm import (
     RSI,
     RT_ARGC,
     RT_IO_ERR,
+    RT_RAND_STATE,
     x64_add_ri,
     x64_add_rodata_raw,
     x64_add_rr,
@@ -34,6 +36,8 @@ from pa_x64_asm import (
     x64_cmp_rr,
     x64_epilogue,
     x64_f64_to_i64_rax,
+    x64_i64_to_f64_rax,
+    x64_imul_rr,
     x64_jcc,
     x64_jmp,
     x64_lea_disp,
@@ -44,9 +48,11 @@ from pa_x64_asm import (
     x64_mov_ri,
     x64_mov_ro_addr,
     x64_mov_rr,
+    x64_neg,
     x64_new_lbl,
     x64_prologue,
     x64_rep_movsb,
+    x64_shr_imm,
     x64_sse_binop,
     x64_store_mem8,
     x64_store_mem64,
@@ -55,6 +61,8 @@ from pa_x64_asm import (
     x64_syscall,
     x64_test_rr,
     x64_u8,
+    x64_udiv,
+    x64_xor_rr,
 )
 
 
@@ -618,8 +626,361 @@ def _emit_sys_sb_push_f64(b) -> void:
     x64_epilogue(mut(b))
 
 
+def _emit_sys_time_and_rand(b) -> void:
+    # __rt_clock_ns(clk_id=rdi) -> rax = sec * 1_000_000_000 + nsec (SYS_clock_gettime=228)
+    sym_set(mut(b.fn_offs), "__rt_clock_ns", len(b.code))
+    x64_prologue(mut(b), 32)
+    x64_lea_disp(mut(b), RSI, RBP, -16)
+    x64_mov_ri(mut(b), RAX, 228)
+    x64_syscall(mut(b))
+    x64_load_mem64(mut(b), RAX, RBP, -16)
+    x64_mov_ri(mut(b), RCX, 1000000000)
+    x64_imul_rr(mut(b), RAX, RCX)
+    x64_load_mem64(mut(b), RDX, RBP, -8)
+    x64_add_rr(mut(b), RAX, RDX)
+    x64_epilogue(mut(b))
+
+    sym_set(mut(b.fn_offs), "__rt_time_now_ns", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_mov_ri(mut(b), RDI, 1)
+    x64_call_name(mut(b), "__rt_clock_ns")
+    x64_epilogue(mut(b))
+
+    sym_set(mut(b.fn_offs), "__rt_time_unix_ns", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_mov_ri(mut(b), RDI, 0)
+    x64_call_name(mut(b), "__rt_clock_ns")
+    x64_epilogue(mut(b))
+
+    # __rt_time_sleep_ns(ns=rdi): SYS_nanosleep=35
+    sym_set(mut(b.fn_offs), "__rt_time_sleep_ns", len(b.code))
+    x64_prologue(mut(b), 32)
+    lbl_sd = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDI, 0)
+    x64_jcc(mut(b), CC_LE, lbl_sd)
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_mov_ri(mut(b), RCX, 1000000000)
+    x64_udiv(mut(b), RCX)
+    x64_store_mem64(mut(b), RBP, -16, RAX)
+    x64_store_mem64(mut(b), RBP, -8, RDX)
+    x64_lea_disp(mut(b), RDI, RBP, -16)
+    x64_mov_ri(mut(b), RSI, 0)
+    x64_mov_ri(mut(b), RAX, 35)
+    x64_syscall(mut(b))
+    x64_bind_lbl(mut(b), lbl_sd)
+    x64_epilogue(mut(b))
+
+    # __rt_csprng_u64() -> rax (SYS_getrandom=318)
+    sym_set(mut(b.fn_offs), "__rt_csprng_u64", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_lea_disp(mut(b), RDI, RBP, -8)
+    x64_mov_ri(mut(b), RSI, 8)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_mov_ri(mut(b), RAX, 318)
+    x64_syscall(mut(b))
+    x64_load_mem64(mut(b), RAX, RBP, -8)
+    x64_epilogue(mut(b))
+
+    # __rt_csprng_bytes(buf=rdi) -> rax = bytes filled (or -errno)
+    sym_set(mut(b.fn_offs), "__rt_csprng_bytes", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_load_mem64(mut(b), RSI, RDI, 8)
+    x64_load_mem64(mut(b), RDI, RDI, 0)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_mov_ri(mut(b), RAX, 318)
+    x64_syscall(mut(b))
+    x64_epilogue(mut(b))
+
+
+def _emit_sys_prng_default(b) -> void:
+    # __rt_rand_seed(seed=rdi): stores SplitMix64 state in RT_RAND_STATE
+    sym_set(mut(b.fn_offs), "__rt_rand_seed", len(b.code))
+    x64_mov_data_addr(mut(b), R8, RT_RAND_STATE)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_store_mem64(mut(b), R8, 0, RAX)
+    x64_store_mem64(mut(b), R8, 8, RDI)
+    x64_u8(mut(b), 0xC3)
+
+    # __rt_rand_u64() -> rax (SplitMix64 generator, auto-seeded via SYS_getrandom)
+    sym_set(mut(b.fn_offs), "__rt_rand_u64", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_mov_data_addr(mut(b), R8, RT_RAND_STATE)
+    x64_load_mem64(mut(b), RAX, R8, 0)
+    lbl_rdy = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_rdy)
+    x64_call_name(mut(b), "__rt_csprng_u64")
+    x64_mov_data_addr(mut(b), R8, RT_RAND_STATE)
+    x64_mov_ri(mut(b), RCX, 1)
+    x64_store_mem64(mut(b), R8, 0, RCX)
+    x64_store_mem64(mut(b), R8, 8, RAX)
+    x64_bind_lbl(mut(b), lbl_rdy)
+    x64_load_mem64(mut(b), RAX, R8, 8)
+    x64_mov_ri(mut(b), RCX, -7046029254386353131)
+    x64_add_rr(mut(b), RAX, RCX)
+    x64_store_mem64(mut(b), R8, 8, RAX)
+    x64_mov_rr(mut(b), RCX, RAX)
+    x64_shr_imm(mut(b), RCX, 30)
+    x64_xor_rr(mut(b), RAX, RCX)
+    x64_mov_ri(mut(b), RCX, -4658895280553007687)
+    x64_imul_rr(mut(b), RAX, RCX)
+    x64_mov_rr(mut(b), RCX, RAX)
+    x64_shr_imm(mut(b), RCX, 27)
+    x64_xor_rr(mut(b), RAX, RCX)
+    x64_mov_ri(mut(b), RCX, -7723592293110705685)
+    x64_imul_rr(mut(b), RAX, RCX)
+    x64_mov_rr(mut(b), RCX, RAX)
+    x64_shr_imm(mut(b), RCX, 31)
+    x64_xor_rr(mut(b), RAX, RCX)
+    x64_epilogue(mut(b))
+
+    # __rt_rand_f64() -> rax = f64 bits in [0.0, 1.0)
+    sym_set(mut(b.fn_offs), "__rt_rand_f64", len(b.code))
+    x64_prologue(mut(b), 16)
+    x64_call_name(mut(b), "__rt_rand_u64")
+    x64_shr_imm(mut(b), RAX, 11)
+    x64_i64_to_f64_rax(mut(b))
+    x64_mov_ri(mut(b), RCX, 0x3CA0000000000000)
+    x64_sse_binop(mut(b), 0x59)
+    x64_epilogue(mut(b))
+
+
+def _emit_sys_parse_f64(b) -> void:
+    # __rt_str_parse_f64(s=rdi, use_def=rsi, def_val=rdx) -> rax = f64 bits
+    # Stack: [rbp-8]=use_def, [rbp-16]=def_val, [rbp-24]=val_f64, [rbp-32]=neg, [rbp-40]=scale_f64, [rbp-48]=has_dig
+    sym_set(mut(b.fn_offs), "__rt_str_parse_f64", len(b.code))
+    x64_prologue(mut(b), 64)
+    x64_store_mem64(mut(b), RBP, -8, RSI)
+    x64_store_mem64(mut(b), RBP, -16, RDX)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_store_mem64(mut(b), RBP, -32, RAX)
+    x64_store_mem64(mut(b), RBP, -48, RAX)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    x64_mov_ri(mut(b), RCX, 0)
+    # Skip leading whitespace
+    lbl_ws = x64_new_lbl(mut(b))
+    lbl_sg = x64_new_lbl(mut(b))
+    lbl_wi = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_ws)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_sg)
+    x64_mov_rr(mut(b), RAX, R8)
+    x64_add_rr(mut(b), RAX, RCX)
+    x64_load_mem8z(mut(b), RAX, RAX, 0)
+    x64_cmp_ri(mut(b), RAX, 32)
+    x64_jcc(mut(b), CC_E, lbl_wi)
+    x64_cmp_ri(mut(b), RAX, 9)
+    x64_jcc(mut(b), CC_E, lbl_wi)
+    x64_cmp_ri(mut(b), RAX, 10)
+    x64_jcc(mut(b), CC_E, lbl_wi)
+    x64_cmp_ri(mut(b), RAX, 13)
+    x64_jcc(mut(b), CC_NE, lbl_sg)
+    x64_bind_lbl(mut(b), lbl_wi)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_ws)
+    # Optional sign
+    x64_bind_lbl(mut(b), lbl_sg)
+    lbl_bad = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_bad)
+    x64_mov_rr(mut(b), RAX, R8)
+    x64_add_rr(mut(b), RAX, RCX)
+    x64_load_mem8z(mut(b), RAX, RAX, 0)
+    lbl_ip = x64_new_lbl(mut(b))
+    lbl_pl = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RAX, 45)
+    x64_jcc(mut(b), CC_NE, lbl_pl)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_store_mem64(mut(b), RBP, -32, RAX)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_ip)
+    x64_bind_lbl(mut(b), lbl_pl)
+    x64_cmp_ri(mut(b), RAX, 43)
+    x64_jcc(mut(b), CC_NE, lbl_ip)
+    x64_add_ri(mut(b), RCX, 1)
+    # Integer digits
+    lbl_fr = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_ip)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_fr)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    x64_sub_ri(mut(b), RDI, 48)
+    x64_cmp_ri(mut(b), RDI, 0)
+    x64_jcc(mut(b), CC_L, lbl_fr)
+    x64_cmp_ri(mut(b), RDI, 9)
+    x64_jcc(mut(b), CC_G, lbl_fr)
+    x64_store_mem64(mut(b), RBP, -56, RCX)
+    x64_load_mem64(mut(b), RAX, RBP, -24)
+    x64_mov_ri(mut(b), RCX, 0x4024000000000000)
+    x64_sse_binop(mut(b), 0x59)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_i64_to_f64_rax(mut(b))
+    x64_load_mem64(mut(b), RCX, RBP, -24)
+    x64_sse_binop(mut(b), 0x58)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_store_mem64(mut(b), RBP, -48, RAX)
+    x64_load_mem64(mut(b), RCX, RBP, -56)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_ip)
+    _emit_sys_parse_f64_tail(b=mut(b), lbl_fr=lbl_fr, lbl_bad=lbl_bad)
+
+
+def _emit_sys_parse_f64_tail(b, lbl_fr, lbl_bad) -> void:
+    # Optional .frac + optional e/E[+-]exp + sign finish
+    lbl_exp = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_fr)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_exp)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    x64_cmp_ri(mut(b), RDI, 46)
+    x64_jcc(mut(b), CC_NE, lbl_exp)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_mov_ri(mut(b), RAX, 0x3FB999999999999A)
+    x64_store_mem64(mut(b), RBP, -40, RAX)
+    lbl_flp = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_flp)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_exp)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    x64_sub_ri(mut(b), RDI, 48)
+    x64_cmp_ri(mut(b), RDI, 0)
+    x64_jcc(mut(b), CC_L, lbl_exp)
+    x64_cmp_ri(mut(b), RDI, 9)
+    x64_jcc(mut(b), CC_G, lbl_exp)
+    x64_store_mem64(mut(b), RBP, -56, RCX)
+    x64_mov_rr(mut(b), RAX, RDI)
+    x64_i64_to_f64_rax(mut(b))
+    x64_load_mem64(mut(b), RCX, RBP, -40)
+    x64_sse_binop(mut(b), 0x59)
+    x64_load_mem64(mut(b), RCX, RBP, -24)
+    x64_sse_binop(mut(b), 0x58)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_load_mem64(mut(b), RAX, RBP, -40)
+    x64_mov_ri(mut(b), RCX, 0x4024000000000000)
+    x64_sse_binop(mut(b), 0x5E)
+    x64_store_mem64(mut(b), RBP, -40, RAX)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_store_mem64(mut(b), RBP, -48, RAX)
+    x64_load_mem64(mut(b), RCX, RBP, -56)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_flp)
+    _emit_sys_parse_f64_exp(b=mut(b), lbl_exp=lbl_exp, lbl_bad=lbl_bad)
+
+
+def _emit_sys_parse_f64_exp(b, lbl_exp, lbl_bad) -> void:
+    # Optional exponent e/E + sign finish
+    lbl_fin = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_exp)
+    x64_load_mem64(mut(b), RAX, RBP, -48)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_bad)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_fin)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    lbl_ek = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDI, 101)
+    x64_jcc(mut(b), CC_E, lbl_ek)
+    x64_cmp_ri(mut(b), RDI, 69)
+    x64_jcc(mut(b), CC_NE, lbl_fin)
+    x64_bind_lbl(mut(b), lbl_ek)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_mov_ri(mut(b), R10, 0)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_fin)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    lbl_ed = x64_new_lbl(mut(b))
+    lbl_ep = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDI, 45)
+    x64_jcc(mut(b), CC_NE, lbl_ep)
+    x64_mov_ri(mut(b), R10, 1)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_ed)
+    x64_bind_lbl(mut(b), lbl_ep)
+    x64_cmp_ri(mut(b), RDI, 43)
+    x64_jcc(mut(b), CC_NE, lbl_ed)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_bind_lbl(mut(b), lbl_ed)
+    x64_mov_ri(mut(b), R11, 0)
+    lbl_el = x64_new_lbl(mut(b))
+    lbl_ea = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_el)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_ea)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_load_mem8z(mut(b), RDI, RDI, 0)
+    x64_sub_ri(mut(b), RDI, 48)
+    x64_cmp_ri(mut(b), RDI, 0)
+    x64_jcc(mut(b), CC_L, lbl_ea)
+    x64_cmp_ri(mut(b), RDI, 9)
+    x64_jcc(mut(b), CC_G, lbl_ea)
+    x64_mov_ri(mut(b), RDX, 10)
+    x64_imul_rr(mut(b), R11, RDX)
+    x64_add_rr(mut(b), R11, RDI)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_el)
+    x64_bind_lbl(mut(b), lbl_ea)
+    lbl_es = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_es)
+    x64_cmp_ri(mut(b), R11, 0)
+    x64_jcc(mut(b), CC_LE, lbl_fin)
+    x64_load_mem64(mut(b), RAX, RBP, -24)
+    x64_mov_ri(mut(b), RCX, 0x4024000000000000)
+    lbl_emul = x64_new_lbl(mut(b))
+    lbl_edone = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), R10, R10)
+    x64_jcc(mut(b), CC_E, lbl_emul)
+    x64_sse_binop(mut(b), 0x5E)
+    x64_jmp(mut(b), lbl_edone)
+    x64_bind_lbl(mut(b), lbl_emul)
+    x64_sse_binop(mut(b), 0x59)
+    x64_bind_lbl(mut(b), lbl_edone)
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_sub_ri(mut(b), R11, 1)
+    x64_jmp(mut(b), lbl_es)
+    _emit_sys_parse_f64_fin(b=mut(b), lbl_fin=lbl_fin, lbl_bad=lbl_bad)
+
+
+def _emit_sys_parse_f64_fin(b, lbl_fin, lbl_bad) -> void:
+    x64_bind_lbl(mut(b), lbl_fin)
+    x64_load_mem64(mut(b), RAX, RBP, -24)
+    x64_load_mem64(mut(b), RCX, RBP, -32)
+    lbl_ret = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RCX, RCX)
+    x64_jcc(mut(b), CC_E, lbl_ret)
+    x64_mov_ri(mut(b), RCX, 1 << 63)
+    x64_xor_rr(mut(b), RAX, RCX)
+    x64_bind_lbl(mut(b), lbl_ret)
+    x64_epilogue(mut(b))
+    x64_bind_lbl(mut(b), lbl_bad)
+    x64_load_mem64(mut(b), RAX, RBP, -8)
+    lbl_flt = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_flt)
+    x64_load_mem64(mut(b), RAX, RBP, -16)
+    x64_epilogue(mut(b))
+    x64_bind_lbl(mut(b), lbl_flt)
+    x64_call_name(mut(b), "__rt_fault_oob")
+    x64_epilogue(mut(b))
+
+
 def elf64_emit_stage6g_sys(b) -> void:
-    """Emit Stage 6g Linux x86-64 syscall micro-runtime for cli/env/io/f64 StrBuf."""
+    """Emit Stage 6g/6h Linux x86-64 syscall micro-runtime for cli/env/io/time/rand/f64."""
     _emit_sys_cstr_and_err(mut(b))
     _emit_sys_cli_and_env(mut(b))
     _emit_sys_env_wrappers(mut(b))
@@ -630,3 +991,6 @@ def elf64_emit_stage6g_sys(b) -> void:
     _emit_sys_fs_meta(mut(b))
     _emit_sys_fs_ops(mut(b))
     _emit_sys_sb_push_f64(mut(b))
+    _emit_sys_time_and_rand(mut(b))
+    _emit_sys_prng_default(mut(b))
+    _emit_sys_parse_f64(mut(b))
