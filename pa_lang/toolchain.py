@@ -210,7 +210,20 @@ def toolchain_root() -> Path:
     env = os.environ.get("PA_TOOLCHAIN_DIR")
     if env:
         return Path(env)
-    return Path(__file__).resolve().parent / "_toolchain"
+    local = Path(__file__).resolve().parent / "_toolchain"
+    if (local / "bin").is_dir():
+        return local
+    try:
+        import pa_toolchain  # type: ignore[import-not-found]
+
+        ext_root = pa_toolchain.toolchain_dir()
+        if ext_root is not None:
+            p = Path(ext_root)
+            if (p / "bin").is_dir():
+                return p
+    except Exception:
+        pass
+    return local
 
 
 def _find_resource_dir(root: Path) -> Optional[Path]:

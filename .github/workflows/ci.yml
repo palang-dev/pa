@@ -105,3 +105,8 @@ jobs:
         run: |
           python -m zipfile -l dist/*.whl | grep -E "runtime_(bridge|core)\.c"
           python -m zipfile -l dist/*.whl | grep -E "SKILL\.md"
+      - name: Split pure-Python pa-compiler-core & pa-compiler meta packages
+        run: |
+          python scripts/build_distributions.py --target all-pure --output dist_split
+          python scripts/check_wheel_size.py dist_split/pa_compiler_core-*.whl --max-mb 5 --forbid-binaries
+          twine check dist_split/*

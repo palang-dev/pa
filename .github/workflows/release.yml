@@ -21,7 +21,9 @@ jobs:
           test "v$VERSION" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != version v$VERSION"; exit 1; }
       - run: python -m pip install -e ".[dev,release,web]" numpy pillow
       - run: pytest -q
-      - run: python -m build --sdist && twine check dist/*
+      - run: python scripts/build_distributions.py --target all-pure --output dist
+      - run: python scripts/check_wheel_size.py dist/pa_compiler_core-*.whl --max-mb 5 --forbid-binaries
+      - run: twine check dist/*
       - run: npm ci && npx @vscode/vsce package -o ../dist/pa-lang-${GITHUB_REF_NAME#v}.vsix
         working-directory: vscode-pa
       - uses: actions/upload-artifact@v4
@@ -114,20 +116,45 @@ jobs:
           path: build/bundled_toolchain
           key: pa-llvm-19.1.7-${{ matrix.plat_tag }}-${{ hashFiles('scripts/build_llvm_toolchain.py', 'pa_lang/runtime_core.c') }}
 
-      - name: Build platform wheel & enforce <95MB PyPI size gate
+      - name: Download pure-Python core & meta packages for smoke test
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-sdist-vsix
+          path: build/pure_dist
+
+      - name: Compile prebuilt self-hosted pac_mini for POSIX pa-toolchain wheel
+        if: runner.os != 'Windows'
         shell: bash
-        env:
-          PA_BUNDLE_TOOLCHAIN_DIR: ${{ github.workspace }}/build/bundled_toolchain
-          PA_WHEEL_PLAT_NAME: ${{ matrix.plat_tag }}
+        run: |
+          ${{ matrix.python_bin }} -m venv build/pm_venv
+          build/pm_venv/bin/python -m pip install --no-deps build/pure_dist/pa_compiler_core-*.whl
+          PA_TOOLCHAIN_DIR="${{ github.workspace }}/build/bundled_toolchain" \
+            build/pm_venv/bin/python -c \
+            "from pa_lang.build import compile_pa; compile_pa('bootstrap/pac_mini.pa', out='build/pac_mini', mode='prod')"
+          test -x build/pac_mini
+
+      - name: Build pa-toolchain platform wheel & enforce <95MB PyPI size gate
+        shell: bash
         run: |
           rm -rf dist
-          ${{ matrix.python_bin }} -m build --wheel --no-isolation
-          ${{ matrix.python_bin }} scripts/check_wheel_size.py dist/*.whl --max-mb 95 --require-toolchain
+          PM_ARGS=""
+          if [ -f build/pac_mini ]; then
+            PM_ARGS="--pac-mini-bin build/pac_mini"
+          fi
+          ${{ matrix.python_bin }} scripts/build_distributions.py \
+            --target toolchain \
+            --toolchain-dir "${{ github.workspace }}/build/bundled_toolchain" \
+            --plat-tag "${{ matrix.plat_tag }}" \
+            $PM_ARGS \
+            --output dist
+          ${{ matrix.python_bin }} scripts/check_wheel_size.py dist/pa_toolchain-*.whl --max-mb 95 --require-toolchain
           ${{ matrix.python_bin }} -m twine check dist/*.whl
 
-      - name: Zero-dependency smoke test (no llvmlite)
+      - name: Zero-dependency smoke test (split pa-compiler -> pa-compiler-core + pa-toolchain, no llvmlite)
         shell: bash
         run: |
+          mkdir -p build/smoke_findlinks
+          cp build/pure_dist/*.whl dist/*.whl build/smoke_findlinks/
           ${{ matrix.python_bin }} -m venv smoke_venv
           if [ "${{ runner.os }}" = "Windows" ]; then
             PY=smoke_venv/Scripts/python.exe
@@ -136,8 +163,8 @@ jobs:
             PY=smoke_venv/bin/python
             PAC=smoke_venv/bin/pac
           fi
-          $PY -m pip install dist/*.whl
-          $PY -c "import importlib.util; assert importlib.util.find_spec('llvmlite') is None"
+          $PY -m pip install --find-links build/smoke_findlinks pa-compiler
+          $PY -c "import importlib.util, pa_toolchain; assert importlib.util.find_spec('llvmlite') is None; assert pa_toolchain.toolchain_dir() is not None"
           $PAC doctor
           printf 'def main() -> int:\n    print(40 + 2)\n    return 0\n' > smoke_hello.pa
           OUT=$($PAC run --mode prod smoke_hello.pa | tr -d '\r')

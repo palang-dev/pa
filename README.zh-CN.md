@@ -70,7 +70,9 @@
 ### 1. 安装与环境检查
 
 ```bash
-pip install pa-compiler
+pip install pa-compiler          # 开箱即用：自动安装 pa-compiler-core + pa-toolchain（内置裁剪 LLVM 19）
+# 若不希望安装任何预编译二进制（~350 KB 纯 Python，配合系统 clang/gcc 或 [llvmlite]）：
+# pip install pa-compiler-core
 pac doctor
 ```
 

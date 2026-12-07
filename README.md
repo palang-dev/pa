@@ -70,7 +70,9 @@ Requires Linux x86-64, macOS (arm64 / x86-64), or Windows x64 with CPython 3.10â
 ### 1. Install & Verify
 
 ```bash
-pip install pa-compiler
+pip install pa-compiler          # out-of-the-box: installs pa-compiler-core + pa-toolchain (bundled LLVM 19)
+# or, for zero native binaries (~350 KB pure Python using system clang/gcc or [llvmlite]):
+# pip install pa-compiler-core
 pac doctor
 ```
 
