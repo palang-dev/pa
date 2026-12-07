@@ -22,6 +22,7 @@ class LoadedProgram:
 class LoadState:
     merged: StrBuf
     visited: Map[str_view, int]
+    reexports: Map[str_view, str_view]
     pa_path: String
     next_mid: int
     uses_stdlib: int
@@ -171,7 +172,10 @@ def _bind_from_items(src, pctx, nd, pkg_rel, dots, cur_dir, inc_dir, stdlib_dir,
                 mod_aliases.set(alias, smid)
         elif tmid >= 0:
             mangled = make_mangled_name(tmid, sym)
-            sym_aliases.set(alias, mangled)
+            if st.reexports.has(mangled):
+                sym_aliases.set(alias, st.reexports.get(mangled, mangled))
+            else:
+                sym_aliases.set(alias, mangled)
 
 
 def _handle_from_import(src, pctx, nd, cur_dir, inc_dir, stdlib_dir, mod_aliases, sym_aliases, st) -> void:
@@ -258,12 +262,18 @@ def _load_mod_dfs(file_path, inc_dir, stdlib_dir, is_entry, is_stdlib, st) -> in
                     st=mut(st),
                 )
 
+    if mid >= 0:
+        for ri in range(len(sym_aliases)):
+            rkey = make_mangled_name(mid, sym_aliases.key_at(ri))
+            st.reexports.set(rkey, sym_aliases.val_at(ri))
+
     emit_rewritten_module(
         src=src,
         pctx=pctx,
         mid=mid,
         mod_aliases=mod_aliases,
         sym_aliases=sym_aliases,
+        reexports=st.reexports,
         out=mut(st.merged),
     )
     st.mod_count = st.mod_count + 1
@@ -275,6 +285,7 @@ def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
     st = LoadState(
         merged=sb_new(8192),
         visited=map_str_int(),
+        reexports=map_str_str(),
         pa_path=env_get("PA_PATH"),
         next_mid=0,
         uses_stdlib=0,

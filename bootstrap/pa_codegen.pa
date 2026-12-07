@@ -76,6 +76,8 @@ from pa_infer import (
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    map_key_is_str,
+    map_val_ty,
     parse_pa_int,
     seq_elem_ty,
     vec_elem_ty,
@@ -103,7 +105,13 @@ from pa_ir import (
     cg_unescaped_len_ex,
 )
 from pa_math_emit import emit_math_call, emit_math_decls, emit_vec_reduce
-from pa_stdlib_emit import emit_map_index_get, emit_map_method, emit_stdlib_call_ex, emit_stdlib_decls
+from pa_stdlib_emit import (
+    emit_map_at_method,
+    emit_map_index_get,
+    emit_map_method,
+    emit_stdlib_call_ex,
+    emit_stdlib_decls,
+)
 
 
 def _cg_ts(src, ctx, tok_idx) -> str_view:
@@ -2351,6 +2359,162 @@ def emit_for_vec_stmt(src, ctx, ic, cg, nid) -> void:
     _emit_for_vec_step(cg=mut(cg), idx_slot=idx_slot, ls=ls, lc=lc, le=le)
 
 
+def _emit_idx_loop_start(cg, stop_r, out_idx, out_lbls) -> int:
+    idx_slot = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), " = alloca i64\n  store i64 0, ptr ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), "\n")
+    lc = cg_next_lbl(mut(cg))
+    lb = cg_next_lbl(mut(cg))
+    ls = cg_next_lbl(mut(cg))
+    le = cg_next_lbl(mut(cg))
+    cg_emit_br(mut(cg), lc)
+    cg_emit_lbl(mut(cg), lc)
+    iv = cg_next_reg(mut(cg))
+    cmp = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), " = load i64, ptr ")
+    cg_push_reg(mut(cg), idx_slot)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), cmp)
+    sb_push(mut(cg.ir), " = icmp slt i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), stop_r)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_cbr(mut(cg), cmp, lb, le)
+    cg_emit_lbl(mut(cg), lb)
+    out_idx[0] = idx_slot
+    out_lbls[0] = lc
+    out_lbls[1] = ls
+    out_lbls[2] = le
+    return iv
+
+
+def emit_for_enum_stmt(src, ctx, ic, cg, nid) -> void:
+    nd = ctx.nodes[nid]
+    it_nd = ctx.nodes[int(nd.b)]
+    tnd = ctx.nodes[int(nd.a)]
+    si0 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx))]
+    si1 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx))]
+    seq_nid = int(ctx.extra[int(it_nd.extra_start)])
+    vty = int(ic.expr_ty[seq_nid])
+    el_ty = TY_U8 if is_str_ty(vty) else seq_elem_ty(vty)
+    start_r = 0
+    has_start = 0
+    if int(it_nd.extra_len) >= 2:
+        st_nid = int(ctx.extra[int(it_nd.extra_start) + 1])
+        start_r = cg_coerce(cg=mut(cg), r=emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=st_nid), from_ty=int(ic.expr_ty[st_nid]), to_ty=TY_I64)
+        has_start = 1
+    dp_b = [0]
+    st_b = [0]
+    _emit_for_seq_hdr(src=src, ctx=ctx, ic=ic, cg=mut(cg), seq_nid=seq_nid, vty=vty, out_dp=mut(dp_b), out_stop=mut(st_b))
+    idx_b = [0]
+    lbls = [0, 0, 0]
+    iv = _emit_idx_loop_start(cg=mut(cg), stop_r=st_b[0], out_idx=mut(idx_b), out_lbls=mut(lbls))
+    i_val = iv
+    if has_start == 1:
+        i_val = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), i_val)
+        sb_push(mut(cg.ir), " = add i64 ")
+        cg_push_reg(mut(cg), iv)
+        sb_push(mut(cg.ir), ", ")
+        cg_push_reg(mut(cg), start_r)
+        sb_push(mut(cg.ir), "\n")
+    ep = cg_next_reg(mut(cg))
+    ev = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  store i64 ")
+    cg_push_reg(mut(cg), i_val)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_slot(mut(cg), si0)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), ep)
+    sb_push(mut(cg.ir), " = getelementptr inbounds ")
+    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=el_ty)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), dp_b[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), iv)
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), ev)
+    sb_push(mut(cg.ir), " = load ")
+    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=el_ty)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), ep)
+    sb_push(mut(cg.ir), "\n  store ")
+    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=el_ty)
+    sb_push(mut(cg.ir), " ")
+    cg_push_reg(mut(cg), ev)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_slot(mut(cg), si1)
+    sb_push(mut(cg.ir), "\n")
+    cg.loop_cont.append(int32(lbls[1]))
+    cg.loop_end.append(int32(lbls[2]))
+    emit_block(src=src, ctx=ctx, ic=ic, cg=mut(cg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    cg.loop_cont.pop()
+    cg.loop_end.pop()
+    cg_emit_br(mut(cg), lbls[1])
+    _emit_for_vec_step(cg=mut(cg), idx_slot=idx_b[0], ls=lbls[1], lc=lbls[0], le=lbls[2])
+
+
+def _store_slot_val(src, ic, cg, si, vr, vty) -> void:
+    cv = cg_coerce(cg=mut(cg), r=vr, from_ty=vty, to_ty=int(cg.var_ty[si]))
+    sb_push(mut(cg.ir), "  store ")
+    cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=int(cg.var_ty[si]))
+    sb_push(mut(cg.ir), " ")
+    cg_push_reg(mut(cg), cv)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_slot(mut(cg), si)
+    sb_push(mut(cg.ir), "\n")
+
+
+def _map_at_meth(kind) -> str_view:
+    if kind == 0:
+        return "key_at"
+    return "val_at"
+
+
+def emit_for_map_stmt(src, ctx, ic, cg, nid, m_nid, kind) -> void:
+    nd = ctx.nodes[nid]
+    m_ty = int(ic.expr_ty[m_nid])
+    m_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=m_nid)
+    stop_r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), stop_r)
+    sb_push(mut(cg.ir), " = call i64 @pa_map_len(ptr ")
+    cg_push_reg(mut(cg), m_r)
+    sb_push(mut(cg.ir), ")\n")
+    idx_b = [0]
+    lbls = [0, 0, 0]
+    iv = _emit_idx_loop_start(cg=mut(cg), stop_r=stop_r, out_idx=mut(idx_b), out_lbls=mut(lbls))
+    tnd = ctx.nodes[int(nd.a)]
+    k_ty = TY_STR if map_key_is_str(m_ty) else TY_I64
+    v_ty = map_val_ty(m_ty)
+    if kind == 2:
+        si0 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start)])].tok_idx))]
+        si1 = cg.var_map[_cg_ts(src, ctx, int(ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])].tok_idx))]
+        kr = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth="key_at", idx_r=iv)
+        vr = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth="val_at", idx_r=iv)
+        _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si0, vr=kr, vty=k_ty)
+        _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si1, vr=vr, vty=v_ty)
+    else:
+        si = cg.var_map[_cg_ts(src, ctx, int(tnd.tok_idx))]
+        meth = _map_at_meth(kind)
+        r = emit_map_at_method(cg=mut(cg), recv_ty=m_ty, m_r=m_r, meth=meth, idx_r=iv)
+        _store_slot_val(src=src, ic=ic, cg=mut(cg), si=si, vr=r, vty=k_ty if kind == 0 else v_ty)
+    cg.loop_cont.append(int32(lbls[1]))
+    cg.loop_end.append(int32(lbls[2]))
+    emit_block(src=src, ctx=ctx, ic=ic, cg=mut(cg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    cg.loop_cont.pop()
+    cg.loop_end.pop()
+    cg_emit_br(mut(cg), lbls[1])
+    _emit_for_vec_step(cg=mut(cg), idx_slot=idx_b[0], ls=lbls[1], lc=lbls[0], le=lbls[2])
+
+
 def _mark_priv_target(src, ctx, cg, tnid, priv_flags) -> void:
     tnd = ctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
@@ -2555,15 +2719,37 @@ def emit_for_parallel_stmt(src, ctx, ic, cg, nid) -> void:
 
 
 def emit_for_stmt(src, ctx, ic, cg, nid) -> void:
-    it_nd = ctx.nodes[int(ctx.nodes[nid].b)]
-    if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_NAME:
-        cnm = _cg_ts(src, ctx, int(ctx.nodes[int(it_nd.a)].tok_idx))
-        if cnm == "range":
-            emit_for_range_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
-            return
-        if cnm == "parallel":
-            emit_for_parallel_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
-            return
+    it_nid = int(ctx.nodes[nid].b)
+    it_nd = ctx.nodes[it_nid]
+    if int(it_nd.tag) == ND_CALL:
+        cal = ctx.nodes[int(it_nd.a)]
+        if int(cal.tag) == ND_NAME:
+            cnm = _cg_ts(src, ctx, int(cal.tok_idx))
+            if cnm == "range":
+                emit_for_range_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
+                return
+            if cnm == "parallel":
+                emit_for_parallel_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
+                return
+            if cnm == "enumerate":
+                emit_for_enum_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
+                return
+        elif int(cal.tag) == ND_ATTR:
+            meth = _cg_ts(src, ctx, int(cal.tok_idx))
+            m_nid = int(cal.a)
+            if is_map_ty(int(ic.expr_ty[m_nid])):
+                if meth == "keys":
+                    emit_for_map_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, m_nid=m_nid, kind=0)
+                    return
+                if meth == "values":
+                    emit_for_map_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, m_nid=m_nid, kind=1)
+                    return
+                if meth == "items":
+                    emit_for_map_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, m_nid=m_nid, kind=2)
+                    return
+    if is_map_ty(int(ic.expr_ty[it_nid])):
+        emit_for_map_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, m_nid=it_nid, kind=0)
+        return
     emit_for_vec_stmt(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
 
 

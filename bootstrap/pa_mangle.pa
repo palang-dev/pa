@@ -177,7 +177,7 @@ def _emit_ident_rewrite(src, pctx, i, mid, pdepth, own_defs, sym_aliases, shadow
     return pos
 
 
-def _try_emit_qual_ref(src, pctx, i, mod_aliases, shadow, pos, out) -> int:
+def _try_emit_qual_ref(src, pctx, i, mod_aliases, reexports, shadow, pos, out) -> int:
     nt = len(pctx.toks)
     prev_k = int(pctx.toks[i - 1].kind) if i > 0 else 0
     if prev_k == TK_DOT or i + 2 >= nt:
@@ -190,10 +190,11 @@ def _try_emit_qual_ref(src, pctx, i, mod_aliases, shadow, pos, out) -> int:
     t = pctx.toks[i]
     attr_t = pctx.toks[i + 2]
     _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
-    sb_push(mut(out), "__pm")
-    sb_push_int(mut(out), mod_aliases[nm])
-    sb_push(mut(out), "_")
-    sb_push(mut(out), _tt(src, pctx, i + 2))
+    mangled = make_mangled_name(mod_aliases[nm], _tt(src, pctx, i + 2))
+    if reexports.has(mangled):
+        sb_push(mut(out), reexports.get(mangled, mangled))
+    else:
+        sb_push(mut(out), mangled)
     return int(attr_t.start) + int(attr_t.length)
 
 
@@ -205,7 +206,7 @@ def _is_local_import_start(src, pctx, i) -> bool:
     return not _is_libpa_from_tok(src, pctx, i)
 
 
-def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, out) -> void:
+def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, reexports, out) -> void:
     """Emit module source into `out`, rewriting top-level defs and qualified/aliased imports."""
     if mid < 0 and len(mod_aliases) == 0 and len(sym_aliases) == 0:
         sb_push(mut(out), src)
@@ -238,7 +239,16 @@ def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, out) -> void
         elif k == KW_CLASS and int(t.col) == 0:
             shadow.clear()
         elif k == TK_IDENT:
-            qpos = _try_emit_qual_ref(src=src, pctx=pctx, i=i, mod_aliases=mod_aliases, shadow=shadow, pos=pos, out=mut(out))
+            qpos = _try_emit_qual_ref(
+                src=src,
+                pctx=pctx,
+                i=i,
+                mod_aliases=mod_aliases,
+                reexports=reexports,
+                shadow=shadow,
+                pos=pos,
+                out=mut(out),
+            )
             if qpos >= 0:
                 pos = qpos
                 i = i + 3

@@ -1072,7 +1072,56 @@ def infer_if(src, ctx, ic, fn_idx, if_nid, changed_box) -> void:
             infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), changed_box=mut(changed_box))
 
 
+def _bind_tuple2_for(src, ctx, ic, fn_idx, tnd, t0, t1, changed_box) -> void:
+    if int(tnd.tag) != ND_TUPLE or int(tnd.extra_len) != 2:
+        return
+    e0 = ctx.nodes[int(ctx.extra[int(tnd.extra_start)])]
+    e1 = ctx.nodes[int(ctx.extra[int(tnd.extra_start) + 1])]
+    if int(e0.tag) == ND_NAME:
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(e0.tok_idx)], ty=t0):
+            changed_box[0] = 1
+    if int(e1.tag) == ND_NAME:
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(e1.tok_idx)], ty=t1):
+            changed_box[0] = 1
+
+
+def _infer_for_special(src, ctx, ic, fn_idx, nd, changed_box) -> bool:
+    it_nd = ctx.nodes[int(nd.b)]
+    if int(it_nd.tag) != ND_CALL:
+        return False
+    cal = ctx.nodes[int(it_nd.a)]
+    tnd = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == "enumerate" and int(it_nd.extra_len) >= 1:
+        seq_nid = int(ctx.extra[int(it_nd.extra_start)])
+        seq_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=seq_nid, changed_box=mut(changed_box))
+        if int(it_nd.extra_len) >= 2:
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[int(it_nd.extra_start) + 1]), changed_box=mut(changed_box))
+        el_ty = TY_U8 if is_str_ty(seq_ty) else seq_elem_ty(seq_ty)
+        _bind_tuple2_for(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, tnd=tnd, t0=TY_I64, t1=el_ty, changed_box=mut(changed_box))
+        return True
+    if int(cal.tag) != ND_ATTR:
+        return False
+    meth = _ts(src, ctx, int(cal.tok_idx))
+    if meth != "keys" and meth != "values" and meth != "items":
+        return False
+    m_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(cal.a), changed_box=mut(changed_box))
+    if not is_map_ty(m_ty):
+        return False
+    k_ty = TY_STR if map_key_is_str(m_ty) else TY_I64
+    v_ty = map_val_ty(m_ty)
+    if meth == "items":
+        _bind_tuple2_for(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, tnd=tnd, t0=k_ty, t1=v_ty, changed_box=mut(changed_box))
+    elif int(tnd.tag) == ND_NAME:
+        bt = k_ty if meth == "keys" else v_ty
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=bt):
+            changed_box[0] = 1
+    return True
+
+
 def _infer_for_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
+    if _infer_for_special(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box)):
+        infer_block(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), changed_box=mut(changed_box))
+        return
     it_nid = int(nd.b)
     it_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=it_nid, changed_box=mut(changed_box))
     it_nd = ctx.nodes[it_nid]
@@ -1083,14 +1132,13 @@ def _infer_for_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
         if cnm == "range" or cnm == "parallel":
             is_range = True
     if not is_range:
-        if is_str_ty(it_ty):
+        if is_map_ty(it_ty):
+            var_ty = TY_STR if map_key_is_str(it_ty) else TY_I64
+        elif is_str_ty(it_ty):
             var_ty = TY_U8
         else:
             et = seq_elem_ty(it_ty)
-            if et != TY_UNK:
-                var_ty = et
-            else:
-                var_ty = TY_UNK
+            var_ty = et if et != TY_UNK else TY_UNK
     tnd = ctx.nodes[int(nd.a)]
     if int(tnd.tag) == ND_NAME:
         if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=var_ty):

@@ -42,6 +42,7 @@ from libpa.time import now_ns
 from pa_autofix import autofix_source
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
+from pa_diag_fmt import emit_check_output
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
 from pa_loader import load_program
@@ -78,6 +79,9 @@ class CliOpts:
     fix_mode: int32
     mode_dev: int32
     json_out: int32
+    ai_diag: int32
+    compact_out: int32
+    max_tickets: int32
     prog_args_idx: int32
     bench_iters: int32
 
@@ -123,6 +127,9 @@ def _parse_flag_b(opts, a, val_idx) -> bool:
     if a == "--mode":
         opts.mode_dev = int32(1) if cli_arg(val_idx) == "dev" else int32(0)
         return True
+    if a == "--max-tickets":
+        opts.max_tickets = int32(str_parse_i64(cli_arg(val_idx)))
+        return True
     return False
 
 
@@ -167,6 +174,12 @@ def _parse_bool_flag(opts, a) -> bool:
     if a == "--json":
         opts.json_out = 1
         return True
+    if a == "--ai-diagnostic":
+        opts.ai_diag = 1
+        return True
+    if a == "--compact":
+        opts.compact_out = 1
+        return True
     if a == "--version":
         opts.cmd_kind = int32(CMD_VERSION)
         return True
@@ -194,6 +207,9 @@ def parse_opts(argc) -> CliOpts:
         fix_mode=0,
         mode_dev=0,
         json_out=0,
+        ai_diag=0,
+        compact_out=0,
+        max_tickets=-1,
         prog_args_idx=-1,
         bench_iters=0,
     )
@@ -363,42 +379,12 @@ def link_with_ir2obj(opts, ir2obj_bin, cc_bin, ll_path, wrap_c, rt_path, stdlib_
     return 0
 
 
-def _sev_str(is_err) -> str_view:
-    if is_err == 1:
-        return "error"
-    return "warning"
-
-
-def _emit_check_report(in_path, vctx, fixed_cnt) -> int:
-    err_cnt = 0
-    warn_cnt = 0
-    for d in vctx.diags:
-        if int(d.is_error) == 1:
-            err_cnt = err_cnt + 1
-        else:
-            warn_cnt = warn_cnt + 1
-    jw = jw_new(512)
-    jw_begin_obj(mut(jw))
-    jw_str_field(mut(jw), "file", in_path)
-    jw_int_field(mut(jw), "errors", err_cnt)
-    jw_int_field(mut(jw), "warnings", warn_cnt)
-    jw_int_field(mut(jw), "fixed", fixed_cnt)
-    jw_key(mut(jw), "diagnostics")
-    jw_begin_arr(mut(jw))
-    for d in vctx.diags:
-        jw_begin_obj(mut(jw))
-        jw_str_field(mut(jw), "code", diag_code_str(int(d.code_id)))
-        jw_str_field(mut(jw), "severity", _sev_str(int(d.is_error)))
-        jw_int_field(mut(jw), "line", int(d.line))
-        jw_int_field(mut(jw), "col", int(d.col))
-        jw_end_obj(mut(jw))
-    jw_end_arr(mut(jw))
-    jw_end_obj(mut(jw))
-    print(jw_view(jw))
-    return 1 if err_cnt > 0 else 0
-
-
-def run_check_cmd(in_path, strict, do_fix) -> int:
+def run_check_cmd(opts, in_path) -> int:
+    strict = int(opts.strict_mode) == 1
+    do_fix = int(opts.fix_mode)
+    ai_d = int(opts.ai_diag)
+    comp = int(opts.compact_out)
+    mt = int(opts.max_tickets)
     src = fs_read_text(in_path)
     pctx = parse_source(src)
     vctx = validate_ast(src=src, path=in_path, ctx=pctx, strict=strict)
@@ -410,8 +396,8 @@ def run_check_cmd(in_path, strict, do_fix) -> int:
             fs_write_text(in_path, fx.source)
             pctx2 = parse_source(fx.source)
             vctx2 = validate_ast(src=fx.source, path=in_path, ctx=pctx2, strict=strict)
-            return _emit_check_report(in_path=in_path, vctx=vctx2, fixed_cnt=fixed_cnt)
-    return _emit_check_report(in_path=in_path, vctx=vctx, fixed_cnt=fixed_cnt)
+            return emit_check_output(in_path=in_path, vctx=vctx2, fixed_cnt=fixed_cnt, ai_diag=ai_d, compact=comp, max_tickets=mt)
+    return emit_check_output(in_path=in_path, vctx=vctx, fixed_cnt=fixed_cnt, ai_diag=ai_d, compact=comp, max_tickets=mt)
 
 
 def run_bench(in_path, inc_dir, stdlib_dir, iters) -> int:
@@ -636,7 +622,7 @@ def _dispatch_cmd(opts, argc, inc_dir, stdlib_dir) -> int:
         return 2
     in_path = cli_arg(int(opts.in_idx))
     if ck == CMD_CHECK:
-        return run_check_cmd(in_path=in_path, strict=(int(opts.strict_mode) == 1), do_fix=int(opts.fix_mode))
+        return run_check_cmd(opts=opts, in_path=in_path)
     if ck == CMD_SIG:
         return run_sig_cmd(target=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, as_json=int(opts.json_out))
     if ck == CMD_RUN:

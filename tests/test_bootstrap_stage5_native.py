@@ -468,3 +468,123 @@ def test_stage5_default_native_and_python_backend_opt_out(
     assert "arena_new" in r_sig.stdout
 
 
+def test_stage5_native_map_items_enumerate_and_rich_ai_diagnostics(
+    stage5_gen2_compiler: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Gen 2 pac_mini compiles Map .items()/.keys()/.values()/bare-map & enumerate() loops and emits rich AI/compact diagnostics."""
+    gen2, _ = stage5_gen2_compiler
+    env = dict(os.environ)
+    env["PA_NATIVE_BIN"] = str(gen2)
+
+    # 1. Native Map .items() / .keys() / .values() / bare-map + enumerate(xs[, start])
+    iter_pa = tmp_path / "map_enum_iter.pa"
+    iter_pa.write_text(
+        "from libpa.map import map_int_float, map_str_int\n\n"
+        "def main() -> int:\n"
+        "    ms = map_str_int()\n"
+        '    ms["a"] = 10\n'
+        '    ms["bb"] = 20\n'
+        '    ms["ccc"] = 30\n'
+        "    klen_sum = 0\n"
+        "    v_sum = 0\n"
+        "    for k, v in ms.items():\n"
+        "        klen_sum += len(k)\n"
+        "        v_sum += v\n"
+        "    bare_klen = 0\n"
+        "    for k2 in ms:\n"
+        "        bare_klen += len(k2)\n"
+        "    keys_len = 0\n"
+        "    for k3 in ms.keys():\n"
+        "        keys_len += len(k3)\n"
+        "    vals_sum = 0\n"
+        "    for v2 in ms.values():\n"
+        "        vals_sum += v2\n"
+        "    mf = map_int_float()\n"
+        "    mf[2] = 1.5\n"
+        "    mf[4] = 2.5\n"
+        "    f_acc = 0.0\n"
+        "    for ik, fv in mf.items():\n"
+        "        f_acc += float(ik) * fv\n"
+        "    xs = [100, 200, 300]\n"
+        "    e_sum = 0\n"
+        "    for idx, val in enumerate(xs):\n"
+        "        e_sum += idx * val\n"
+        "    s_acc = 0\n"
+        '    for pos, ch in enumerate("ab", 10):\n'
+        "        s_acc += pos + int(ch)\n"
+        "    print(klen_sum, v_sum, bare_klen, keys_len, vals_sum, int(f_acc), e_sum, s_acc)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    assert needs_python_backend(str(iter_pa)) is False
+
+    r_run = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "run", "--native", str(iter_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    # klen=1+2+3=6, v=60, bare=6, keys=6, vals=60, f_acc=2*1.5+4*2.5=13, e_sum=0*100+1*200+2*300=800, s_acc=(10+97)+(11+98)=216
+    assert r_run.stdout.strip() == "6 60 6 6 60 13 800 216"
+
+    # 2. Native rich --compact & --ai-diagnostic tickets (with root-cause priority & rule_doc)
+    bad_pa = tmp_path / "bad_diag.pa"
+    bad_pa.write_text(
+        "import math\n\n"
+        "def f(xs) -> int:\n"
+        "    return xs[-1]\n",
+        encoding="utf-8",
+    )
+    # Direct standalone pac_mini --compact defaults to --max-tickets 1 and picks upstream PA_E001 over PA_E073
+    r_comp = subprocess.run(
+        [str(gen2), "check", "--compact", str(bad_pa)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_comp.returncode == 1
+    comp_items = json.loads(r_comp.stdout)
+    assert len(comp_items) == 1
+    assert comp_items[0]["code"] == "PA_E001"
+    assert comp_items[0]["rule_doc"] == "skills/rules/PA_E001_host_isolation.md"
+    assert len(comp_items[0]["summary"]) > 10
+
+    # Standalone pac_mini --ai-diagnostic returns full structured tickets for all diagnostics
+    r_ai = subprocess.run(
+        [str(gen2), "check", "--ai-diagnostic", str(bad_pa)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ai.returncode == 1
+    ai_items = json.loads(r_ai.stdout)
+    assert {t["code"] for t in ai_items} == {"PA_E001", "PA_E073"}
+    assert all("location" in t and "repair_plan" in t and "category" in t for t in ai_items)
+
+    # CLI `pac check --native --ai-diagnostic --compact` matches compact schema
+    r_cli = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "check", "--native", "--ai-diagnostic", "--compact", str(bad_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_cli.returncode == 1
+    cli_items = json.loads(r_cli.stdout)
+    assert len(cli_items) == 1 and cli_items[0]["code"] == "PA_E001" and "rule_doc" in cli_items[0]
+
+    # 3. Default `pac sig --json` runs natively via pac_mini and emits [{"module", "symbols"}]
+    r_sig_j = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "sig", "--json", str(iter_pa)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sig_payload = json.loads(r_sig_j.stdout)
+    assert len(sig_payload) == 1 and sig_payload[0]["module"] == "map_enum_iter"
+    assert [s["name"] for s in sig_payload[0]["symbols"]] == ["main"]
+
+
+

@@ -590,6 +590,10 @@ def _emit_map_at_method(cg, recv_ty, m_r, meth, idx_r) -> int:
     return res
 
 
+def emit_map_at_method(cg, recv_ty, m_r, meth, idx_r) -> int:
+    return _emit_map_at_method(cg=mut(cg), recv_ty=recv_ty, m_r=m_r, meth=meth, idx_r=idx_r)
+
+
 def emit_map_method(cg, recv_ty, m_r, meth, regs, tys) -> int:
     if meth == "clear":
         sb_push(mut(cg.ir), "  call void @pa_map_clear(ptr ")

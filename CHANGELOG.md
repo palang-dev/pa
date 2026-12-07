@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [SemVer](https://semver.org/) (`0.x` = alpha, the language and ABI may still change).
 
+## [Unreleased]
+
+### Added & Improved
+- **Native Map & `enumerate` iteration (`bootstrap/pa_infer.pa`, `bootstrap/pa_codegen.pa`, `bootstrap/pa_stdlib_emit.pa`)**: self-hosted `pac_mini` now natively compiles `for k, v in m.items()`, `for k in m.keys()`, `for v in m.values()`, bare `for k in m`, and `for i, x in enumerate(seq[, start])` across `Vec`, `span`, strings, and all 5 `Map` variants (removing the last pure-Pa `for`-loop fallback in `pa_lang/native_backend.py`).
+- **Transitive module re-exports (`bootstrap/pa_loader.pa`, `bootstrap/pa_mangle.pa`)**: `LoadState.reexports` propagates re-exported symbols across arbitrary module depths for both `from mod import X` and qualified `mod.X` references, verified across all 19 self-hosted compiler modules in 3-generation bit-for-bit fixed-point self-hosting (`gen2 == gen3`).
+- **Native rich `--ai-diagnostic`, `--compact`, `--max-tickets`, and `pac sig --json` (`bootstrap/pa_diag_fmt.pa`, `bootstrap/pac_mini.pa`, `pa_lang/native_backend.py`, `pa_lang/cli.py`)**: standalone `pac_mini check` and `pac check --native` now emit structured `category`, `summary`, `strategy`/`causal_chain`, `rule_doc`, and root-cause priority-ranked `--max-tickets` (default `1` under `--compact`), and `pac sig --json` now runs natively by default via `pac_mini`.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

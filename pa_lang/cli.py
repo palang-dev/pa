@@ -51,6 +51,7 @@ def cmd_check(args) -> int:
             strict=args.strict,
             ai_diagnostic=args.ai_diagnostic,
             compact=args.compact,
+            max_tickets=args.max_tickets,
         )
         if rc is not None:
             return rc
@@ -212,10 +213,7 @@ def cmd_skill(args) -> int:
 
 
 def cmd_sig(args) -> int:
-    want_native = _use_native(args)
-    if want_native and not _native_explicit(args) and args.json:
-        want_native = False
-    if want_native:
+    if _use_native(args):
         from .native_backend import native_sig
         rc = native_sig(args.target, as_json=args.json, include_dirs=args.include or None)
         if rc is not None:

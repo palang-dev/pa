@@ -183,12 +183,6 @@ def _ast_needs_python_backend(
                     out_deps.append(sub_pa)
                 elif mod_pa is None:
                     return True
-        elif isinstance(node, ast.For):
-            if isinstance(node.target, ast.Tuple):
-                return True
-            if isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Attribute):
-                if node.iter.func.attr in ("keys", "values", "items"):
-                    return True
         elif isinstance(node, ast.Subscript):
             if isinstance(node.value, ast.Name) and node.value.id == "ptr":
                 return True
@@ -281,6 +275,7 @@ def native_check(
     strict: bool = False,
     ai_diagnostic: bool = False,
     compact: bool = False,
+    max_tickets: int | None = None,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Run native `pac_mini check` on `.pa` files. Returns None if unavailable or Python-only."""
@@ -289,6 +284,8 @@ def native_check(
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
+
+    from .diagnostics import ROOT_CAUSE_PRIORITY
 
     all_diags: list[dict] = []
     has_err = False
@@ -317,17 +314,63 @@ def native_check(
                 "col": d["col"],
                 "severity": d["severity"],
                 "code": d["code"],
+                "category": d.get("category", ""),
+                "summary": d.get("summary", ""),
+                "strategy": d.get("strategy", ""),
+                "rule_doc": d.get("rule_doc", ""),
             }
             all_diags.append(entry)
 
+    limit = max_tickets
+    if limit is None and compact:
+        limit = 1
+    shown = all_diags
+    if limit and limit > 0 and len(all_diags) > limit:
+        shown = sorted(
+            all_diags,
+            key=lambda d: (
+                0 if d["severity"] == "error" else 1,
+                ROOT_CAUSE_PRIORITY.get(d["code"], 90),
+                d["line"],
+                d["col"],
+            ),
+        )[:limit]
+
     if ai_diagnostic or compact:
         if compact:
-            print(json.dumps(all_diags, ensure_ascii=False, separators=(",", ":")))
+            multi = len(files) > 1
+            out_items = []
+            for d in shown:
+                item: dict = {"code": d["code"], "severity": d["severity"]}
+                if multi:
+                    item["file"] = d["file"]
+                item["line"] = d["line"]
+                item["summary"] = d["summary"]
+                if d["strategy"]:
+                    item["causal_chain"] = d["strategy"]
+                if d["rule_doc"]:
+                    item["rule_doc"] = d["rule_doc"]
+                out_items.append(item)
+            print(json.dumps(out_items, ensure_ascii=False, separators=(",", ":")))
         else:
-            print(json.dumps(all_diags, ensure_ascii=False, indent=2))
+            out_items = []
+            for d in shown:
+                item = {
+                    "code": d["code"],
+                    "category": d["category"],
+                    "severity": d["severity"],
+                    "location": {"file": d["file"], "line": d["line"], "col": d["col"]},
+                    "summary": d["summary"],
+                    "repair_plan": {"strategy": d["strategy"]},
+                }
+                if d["rule_doc"]:
+                    item["rule_doc"] = d["rule_doc"]
+                out_items.append(item)
+            print(json.dumps(out_items, ensure_ascii=False, indent=2))
     else:
-        for d in all_diags:
-            print(f"{d['file']}:{d['line']}:{d['col']}: {d['severity']} {d['code']}")
+        for d in shown:
+            msg = f": {d['summary']}" if d["summary"] else ""
+            print(f"{d['file']}:{d['line']}:{d['col']}: {d['severity']} {d['code']}{msg}")
     return 1 if has_err else 0
 
 
@@ -450,6 +493,14 @@ def native_sig(
         cmd += ["-I", include_dirs[0]]
     cmd.append(target)
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode == 0 and as_json and res.stdout.strip():
+        try:
+            syms = json.loads(res.stdout)
+            mod_name = os.path.splitext(os.path.basename(target))[0] if os.path.exists(target) else target
+            sys.stdout.write(json.dumps([{"module": mod_name, "symbols": syms}], ensure_ascii=False, indent=2) + "\n")
+            return 0
+        except json.JSONDecodeError:
+            pass
     if res.stdout:
         sys.stdout.write(res.stdout)
     if res.stderr:
