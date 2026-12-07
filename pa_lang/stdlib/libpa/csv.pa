@@ -1,69 +1,219 @@
-"""Zero-copy RFC 4180 CSV parser."""
+"""Pure-Pa RFC 4180 CSV parser (`CsvDoc`) and writer (`CsvWriter`)."""
 
 
-def csv_parse(src) -> CsvDoc:
-    return __pa_csv_parse(src, 44)
+@struct
+class CsvDoc:
+    src: String
+    f_start: Vec[int32]
+    f_len: Vec[int32]
+    f_quoted: Vec[int32]
+    row_offs: Vec[int32]
+
+
+@struct
+class CsvWriter:
+    sb: StrBuf
+    delim: int
+    col: int
+
+
+def _copy_to_string(s) -> String:
+    sb = __pa_sb_new(len(s))
+    __pa_sb_push(mut(sb), s)
+    return __pa_sb_to_str(sb)
+
+
+def _csv_scan_quoted(s, pos, n, sep, f_start, f_len, f_quoted) -> int:
+    p = pos + 1
+    fstart = p
+    has_dq = 0
+    while p < n:
+        if int(s[p]) == 34:
+            if p + 1 < n and int(s[p + 1]) == 34:
+                has_dq = 1
+                p += 2
+                continue
+            break
+        p += 1
+    flen = p - fstart
+    if p < n and int(s[p]) == 34:
+        p += 1
+    f_start.append(int32(fstart))
+    f_len.append(int32(flen))
+    f_quoted.append(int32(2 if has_dq == 1 else 1))
+    while p < n and int(s[p]) != sep and int(s[p]) != 10 and int(s[p]) != 13:
+        p += 1
+    return p
+
+
+def _csv_scan_plain(s, pos, n, sep, f_start, f_len, f_quoted) -> int:
+    fstart = pos
+    p = pos
+    while p < n and int(s[p]) != sep and int(s[p]) != 10 and int(s[p]) != 13:
+        p += 1
+    f_start.append(int32(fstart))
+    f_len.append(int32(p - fstart))
+    f_quoted.append(int32(0))
+    return p
 
 
 def csv_parse_delim(src, delim) -> CsvDoc:
-    return __pa_csv_parse(src, delim)
+    sep = delim if (delim > 0 and delim < 128) else 44
+    owned = _copy_to_string(src)
+    f_start = [int32(0)] * 0
+    f_len = [int32(0)] * 0
+    f_quoted = [int32(0)] * 0
+    row_offs = [int32(0)] * 0
+    row_offs.append(int32(0))
+    n = len(src)
+    pos = 0
+    while pos < n:
+        rstart = len(f_start)
+        while True:
+            if pos < n and int(src[pos]) == 34:
+                pos = _csv_scan_quoted(s=src, pos=pos, n=n, sep=sep, f_start=mut(f_start), f_len=mut(f_len), f_quoted=mut(f_quoted))
+            else:
+                pos = _csv_scan_plain(s=src, pos=pos, n=n, sep=sep, f_start=mut(f_start), f_len=mut(f_len), f_quoted=mut(f_quoted))
+            if pos < n and int(src[pos]) == sep:
+                pos += 1
+                continue
+            if pos < n and int(src[pos]) == 13:
+                pos += 1
+            if pos < n and int(src[pos]) == 10:
+                pos += 1
+            break
+        if len(f_start) > rstart:
+            row_offs.append(int32(len(f_start)))
+    return CsvDoc(src=owned, f_start=f_start, f_len=f_len, f_quoted=f_quoted, row_offs=row_offs)
+
+
+def csv_parse(src) -> CsvDoc:
+    return csv_parse_delim(src, 44)
 
 
 def csv_rows(doc) -> int:
-    return __pa_csv_rows(doc)
+    n = len(doc.row_offs)
+    return n - 1 if n > 0 else 0
 
 
 def csv_cols(doc, row) -> int:
-    return __pa_csv_cols(doc, row)
+    if row < 0 or row + 1 >= len(doc.row_offs):
+        return 0
+    return int(doc.row_offs[row + 1]) - int(doc.row_offs[row])
+
+
+def _csv_field_idx(doc, row, col) -> int:
+    if row < 0 or row + 1 >= len(doc.row_offs):
+        return -1
+    r0 = int(doc.row_offs[row])
+    r1 = int(doc.row_offs[row + 1])
+    if col < 0 or col >= r1 - r0:
+        return -1
+    return r0 + col
 
 
 def csv_field(doc, row, col) -> str_view:
-    return __pa_csv_field(doc, row, col)
+    idx = _csv_field_idx(doc, row, col)
+    if idx < 0:
+        return ""
+    st = int(doc.f_start[idx])
+    ln = int(doc.f_len[idx])
+    return span(doc.src, st, ln)
 
 
 def csv_field_unescape(doc, row, col) -> String:
-    return __pa_csv_field_unescape(doc, row, col)
+    idx = _csv_field_idx(doc, row, col)
+    if idx < 0:
+        return _copy_to_string("")
+    st = int(doc.f_start[idx])
+    ln = int(doc.f_len[idx])
+    raw = span(doc.src, st, ln)
+    if int(doc.f_quoted[idx]) < 2:
+        return _copy_to_string(raw)
+    sb = __pa_sb_new(ln)
+    i = 0
+    while i < ln:
+        c = int(raw[i])
+        __pa_sb_push_byte(mut(sb), u8(c))
+        if c == 34 and i + 1 < ln and int(raw[i + 1]) == 34:
+            i += 2
+        else:
+            i += 1
+    return __pa_sb_to_str(sb)
 
 
 def csv_field_i64(doc, row, col) -> int:
-    return __pa_csv_field_i64(doc, row, col)
+    f = csv_field(doc, row, col)
+    return __pa_str_parse_i64(f, 1, 0)
 
 
 def csv_field_f64(doc, row, col) -> float:
-    return __pa_csv_field_f64(doc, row, col)
+    f = csv_field(doc, row, col)
+    return __pa_str_parse_f64(f, 1, 0.0)
+
+
+# ---- Pure-Pa RFC 4180 CSV Writer ------------------------------------------
+
+def cw_new_delim(delim) -> CsvWriter:
+    sep = delim if (delim > 0 and delim < 128) else 44
+    return CsvWriter(sb=__pa_sb_new(256), delim=sep, col=0)
 
 
 def cw_new() -> CsvWriter:
-    return __pa_cw_new(44)
+    return cw_new_delim(44)
 
 
-def cw_new_delim(delim) -> CsvWriter:
-    return __pa_cw_new(delim)
+def _cw_needs_quote(val, sep) -> bool:
+    for i in range(len(val)):
+        c = int(val[i])
+        if c == sep or c == 34 or c == 10 or c == 13:
+            return True
+    return False
 
 
 def cw_field(cw, val) -> void:
-    __pa_cw_field(mut(cw), val)
+    if cw.col > 0:
+        __pa_sb_push_byte(mut(cw.sb), u8(cw.delim))
+    cw.col += 1
+    if not _cw_needs_quote(val, cw.delim):
+        __pa_sb_push(mut(cw.sb), val)
+        return
+    __pa_sb_push_byte(mut(cw.sb), u8(34))
+    for i in range(len(val)):
+        c = int(val[i])
+        if c == 34:
+            __pa_sb_push_byte(mut(cw.sb), u8(34))
+        __pa_sb_push_byte(mut(cw.sb), u8(c))
+    __pa_sb_push_byte(mut(cw.sb), u8(34))
 
 
 def cw_int(cw, val) -> void:
-    __pa_cw_i64(mut(cw), val)
+    if cw.col > 0:
+        __pa_sb_push_byte(mut(cw.sb), u8(cw.delim))
+    cw.col += 1
+    __pa_sb_push_i64(mut(cw.sb), val)
 
 
 def cw_float(cw, val) -> void:
-    __pa_cw_f64(mut(cw), val)
+    if cw.col > 0:
+        __pa_sb_push_byte(mut(cw.sb), u8(cw.delim))
+    cw.col += 1
+    __pa_sb_push_f64(mut(cw.sb), val)
 
 
 def cw_end_row(cw) -> void:
-    __pa_cw_end_row(mut(cw))
+    __pa_sb_push_byte(mut(cw.sb), u8(10))
+    cw.col = 0
 
 
 def cw_view(cw) -> str_view:
-    return __pa_cw_view(cw)
+    return __pa_sb_view(cw.sb)
 
 
 def cw_to_str(cw) -> String:
-    return __pa_cw_to_str(cw)
+    return __pa_sb_to_str(cw.sb)
 
 
 def cw_reset(cw) -> void:
-    __pa_cw_reset(mut(cw))
+    __pa_sb_clear(mut(cw.sb))
+    cw.col = 0

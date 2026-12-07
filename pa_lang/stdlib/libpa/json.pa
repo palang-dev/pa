@@ -1,4 +1,4 @@
-"""Zero-copy RFC 8259 JSON tape parser and string escaper."""
+"""Zero-copy RFC 8259 JSON tape parser, pure-Pa escaper/unescaper, and pure-Pa JsonWriter."""
 
 JSON_NULL = 0
 JSON_BOOL = 1
@@ -7,6 +7,16 @@ JSON_STRING = 3
 JSON_ARRAY = 4
 JSON_OBJECT = 5
 
+
+@struct
+class JsonWriter:
+    sb: StrBuf
+    stack: Vec[int32]
+    counts: Vec[int32]
+    expect_val: int
+
+
+# ---- Zero-copy borrowing JsonDoc tape parser ------------------------------
 
 def json_parse(src) -> JsonDoc:
     return __pa_json_parse(src)
@@ -32,10 +42,6 @@ def json_len(doc, tok) -> int:
     return __pa_json_len(doc, tok)
 
 
-def json_get(doc, obj_tok, key) -> int:
-    return __pa_json_get(doc, obj_tok, key)
-
-
 def json_at(doc, arr_tok, idx) -> int:
     return __pa_json_at(doc, arr_tok, idx)
 
@@ -52,102 +58,271 @@ def json_str(doc, tok) -> str_view:
     return __pa_json_str(doc, tok)
 
 
-def json_unescape(doc, tok) -> String:
-    return __pa_json_unescape(doc, tok)
+def json_get(doc, obj_tok, key) -> int:
+    if __pa_json_type(doc, obj_tok) != JSON_OBJECT:
+        return -1
+    n = __pa_json_len(doc, obj_tok)
+    for i in range(n):
+        if __pa_json_key_at(doc, obj_tok, i) == key:
+            return __pa_json_val_at(doc, obj_tok, i)
+    return -1
 
 
 def json_i64(doc, tok) -> int:
-    return __pa_json_i64(doc, tok)
+    if __pa_json_type(doc, tok) != JSON_NUMBER:
+        return 0
+    return __pa_str_parse_i64(__pa_json_str(doc, tok), 1, 0)
 
 
 def json_f64(doc, tok) -> float:
-    return __pa_json_f64(doc, tok)
+    if __pa_json_type(doc, tok) != JSON_NUMBER:
+        return 0.0
+    return __pa_str_parse_f64(__pa_json_str(doc, tok), 1, 0.0)
 
 
 def json_bool(doc, tok) -> bool:
-    return __pa_json_bool(doc, tok)
+    if __pa_json_type(doc, tok) != JSON_BOOL:
+        return False
+    return __pa_json_str(doc, tok) == "true"
+
+
+# ---- Pure-Pa RFC 8259 JSON Escaping & Unescaping --------------------------
+
+def _j_hex_nib(c) -> int:
+    if c < 0 or c >= 128:
+        return 0
+    tbl = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x00\x00\x00\x00\x00\x00\x00\x0a\x0b\x0c\x0d\x0e\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x0b\x0c\x0d\x0e\x0f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    return int(tbl[c])
+
+
+def _j_parse_hex4(s, pos) -> int:
+    return (
+        (_j_hex_nib(int(s[pos])) << 12)
+        | (_j_hex_nib(int(s[pos + 1])) << 8)
+        | (_j_hex_nib(int(s[pos + 2])) << 4)
+        | _j_hex_nib(int(s[pos + 3]))
+    )
+
+
+def _j_push_utf8(sb, cp) -> void:
+    if cp < 0x80:
+        __pa_sb_push_byte(mut(sb), u8(cp))
+    elif cp < 0x800:
+        __pa_sb_push_byte(mut(sb), u8(0xC0 | (cp >> 6)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | (cp & 0x3F)))
+    elif cp < 0x10000:
+        __pa_sb_push_byte(mut(sb), u8(0xE0 | (cp >> 12)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | ((cp >> 6) & 0x3F)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | (cp & 0x3F)))
+    else:
+        __pa_sb_push_byte(mut(sb), u8(0xF0 | (cp >> 18)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | ((cp >> 12) & 0x3F)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | ((cp >> 6) & 0x3F)))
+        __pa_sb_push_byte(mut(sb), u8(0x80 | (cp & 0x3F)))
+
+
+def _j_push_escaped_char(sb, c) -> void:
+    if c == 34:
+        __pa_sb_push(mut(sb), "\\\"")
+    elif c == 92:
+        __pa_sb_push(mut(sb), "\\\\")
+    elif c == 8:
+        __pa_sb_push(mut(sb), "\\b")
+    elif c == 12:
+        __pa_sb_push(mut(sb), "\\f")
+    elif c == 10:
+        __pa_sb_push(mut(sb), "\\n")
+    elif c == 13:
+        __pa_sb_push(mut(sb), "\\r")
+    elif c == 9:
+        __pa_sb_push(mut(sb), "\\t")
+    elif c < 32:
+        hex_lo = b"0123456789abcdef"
+        __pa_sb_push(mut(sb), "\\u00")
+        __pa_sb_push_byte(mut(sb), hex_lo[(c >> 4) & 15])
+        __pa_sb_push_byte(mut(sb), hex_lo[c & 15])
+    else:
+        __pa_sb_push_byte(mut(sb), u8(c))
+
+
+def _j_write_escaped(sb, s) -> void:
+    __pa_sb_push_byte(mut(sb), u8(34))
+    for i in range(len(s)):
+        _j_push_escaped_char(mut(sb), int(s[i]))
+    __pa_sb_push_byte(mut(sb), u8(34))
 
 
 def json_escape(s) -> String:
-    return __pa_json_escape(s)
+    sb = __pa_sb_new(len(s) + 4)
+    _j_write_escaped(mut(sb), s)
+    return __pa_sb_to_str(sb)
 
+
+def _j_simple_esc(nx) -> int:
+    if nx == 98:
+        return 8
+    if nx == 102:
+        return 12
+    if nx == 110:
+        return 10
+    if nx == 114:
+        return 13
+    if nx == 116:
+        return 9
+    return nx
+
+
+def json_unescape(doc, tok) -> String:
+    raw = __pa_json_str(doc, tok)
+    n = len(raw)
+    sb = __pa_sb_new(n)
+    i = 0
+    while i < n:
+        c = int(raw[i])
+        if c == 92 and i + 1 < n:
+            nx = int(raw[i + 1])
+            if nx == 117 and i + 5 < n:
+                cp = _j_parse_hex4(raw, i + 2)
+                i += 6
+                if cp >= 0xD800 and cp <= 0xDBFF and i + 5 < n and int(raw[i]) == 92 and int(raw[i + 1]) == 117:
+                    lo = _j_parse_hex4(raw, i + 2)
+                    if lo >= 0xDC00 and lo <= 0xDFFF:
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                        i += 6
+                _j_push_utf8(mut(sb), cp)
+            else:
+                __pa_sb_push_byte(mut(sb), u8(_j_simple_esc(nx)))
+                i += 2
+        else:
+            __pa_sb_push_byte(mut(sb), u8(c))
+            i += 1
+    return __pa_sb_to_str(sb)
+
+
+# ---- Pure-Pa RFC 8259 JsonWriter ------------------------------------------
 
 def jw_new(cap) -> JsonWriter:
-    return __pa_jw_new(cap)
+    c = cap if cap > 0 else 256
+    return JsonWriter(sb=__pa_sb_new(c), stack=[], counts=[], expect_val=0)
+
+
+def _jw_before_val(jw) -> void:
+    d = len(jw.stack)
+    if d == 0:
+        return
+    top = d - 1
+    if int(jw.stack[top]) == 1:
+        jw.expect_val = 0
+    elif int(jw.counts[top]) > 0:
+        __pa_sb_push_byte(mut(jw.sb), u8(44))
+    jw.counts[top] = int32(int(jw.counts[top]) + 1)
 
 
 def jw_begin_obj(jw) -> void:
-    __pa_jw_begin_obj(mut(jw))
+    _jw_before_val(mut(jw))
+    __pa_sb_push_byte(mut(jw.sb), u8(123))
+    jw.stack.append(int32(1))
+    jw.counts.append(int32(0))
+    jw.expect_val = 0
 
 
 def jw_end_obj(jw) -> void:
-    __pa_jw_end_obj(mut(jw))
+    if len(jw.stack) > 0:
+        jw.stack.pop()
+        jw.counts.pop()
+    __pa_sb_push_byte(mut(jw.sb), u8(125))
+    jw.expect_val = 0
 
 
 def jw_begin_arr(jw) -> void:
-    __pa_jw_begin_arr(mut(jw))
+    _jw_before_val(mut(jw))
+    __pa_sb_push_byte(mut(jw.sb), u8(91))
+    jw.stack.append(int32(2))
+    jw.counts.append(int32(0))
+    jw.expect_val = 0
 
 
 def jw_end_arr(jw) -> void:
-    __pa_jw_end_arr(mut(jw))
+    if len(jw.stack) > 0:
+        jw.stack.pop()
+        jw.counts.pop()
+    __pa_sb_push_byte(mut(jw.sb), u8(93))
+    jw.expect_val = 0
 
 
 def jw_key(jw, key) -> void:
-    __pa_jw_key(mut(jw), key)
+    d = len(jw.stack)
+    if d > 0 and int(jw.counts[d - 1]) > 0:
+        __pa_sb_push_byte(mut(jw.sb), u8(44))
+    _j_write_escaped(mut(jw.sb), key)
+    __pa_sb_push_byte(mut(jw.sb), u8(58))
+    jw.expect_val = 1
 
 
 def jw_str(jw, val) -> void:
-    __pa_jw_str(mut(jw), val)
+    _jw_before_val(mut(jw))
+    _j_write_escaped(mut(jw.sb), val)
 
 
 def jw_int(jw, val) -> void:
-    __pa_jw_i64(mut(jw), val)
+    _jw_before_val(mut(jw))
+    __pa_sb_push_i64(mut(jw.sb), val)
 
 
 def jw_float(jw, val) -> void:
-    __pa_jw_f64(mut(jw), val)
+    _jw_before_val(mut(jw))
+    if val != val or val > 1.7976931348623157e308 or val < -1.7976931348623157e308:
+        __pa_sb_push(mut(jw.sb), "null")
+    else:
+        __pa_sb_push_f64(mut(jw.sb), val)
 
 
 def jw_bool(jw, val) -> void:
-    __pa_jw_bool(mut(jw), val)
+    _jw_before_val(mut(jw))
+    __pa_sb_push_bool(mut(jw.sb), val)
 
 
 def jw_null(jw) -> void:
-    __pa_jw_null(mut(jw))
+    _jw_before_val(mut(jw))
+    __pa_sb_push(mut(jw.sb), "null")
 
 
 def jw_str_field(jw, key, val) -> void:
-    __pa_jw_key(mut(jw), key)
-    __pa_jw_str(mut(jw), val)
+    jw_key(mut(jw), key)
+    jw_str(mut(jw), val)
 
 
 def jw_int_field(jw, key, val) -> void:
-    __pa_jw_key(mut(jw), key)
-    __pa_jw_i64(mut(jw), val)
+    jw_key(mut(jw), key)
+    jw_int(mut(jw), val)
 
 
 def jw_float_field(jw, key, val) -> void:
-    __pa_jw_key(mut(jw), key)
-    __pa_jw_f64(mut(jw), val)
+    jw_key(mut(jw), key)
+    jw_float(mut(jw), val)
 
 
 def jw_bool_field(jw, key, val) -> void:
-    __pa_jw_key(mut(jw), key)
-    __pa_jw_bool(mut(jw), val)
+    jw_key(mut(jw), key)
+    jw_bool(mut(jw), val)
 
 
 def jw_null_field(jw, key) -> void:
-    __pa_jw_key(mut(jw), key)
-    __pa_jw_null(mut(jw))
+    jw_key(mut(jw), key)
+    jw_null(mut(jw))
 
 
 def jw_view(jw) -> str_view:
-    return __pa_jw_view(jw)
+    return __pa_sb_view(jw.sb)
 
 
 def jw_to_str(jw) -> String:
-    return __pa_jw_to_str(jw)
+    return __pa_sb_to_str(jw.sb)
 
 
 def jw_reset(jw) -> void:
-    __pa_jw_reset(mut(jw))
+    __pa_sb_clear(mut(jw.sb))
+    while len(jw.stack) > 0:
+        jw.stack.pop()
+        jw.counts.pop()
+    jw.expect_val = 0
