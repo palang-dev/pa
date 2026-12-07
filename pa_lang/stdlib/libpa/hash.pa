@@ -1,28 +1,407 @@
-"""Cryptographic (SHA-256, HMAC-SHA256, BLAKE3) and fast non-cryptographic (FNV-1a) hashing."""
+"""Cryptographic (SHA-256, HMAC-SHA256, BLAKE3) and fast non-cryptographic (FNV-1a) hashing.
+
+100% pure Pa implementation (zero C crypto runtime dependency):
+- SHA-256 (FIPS 180-4) with .rodata round-constant lookup table
+- HMAC-SHA256 (RFC 2104)
+- BLAKE3 (Official Spec v1: single & multi-chunk Merkle tree + keyed MAC)
+- FNV-1a 64-bit
+"""
+
+_M32 = 4294967295
+_B3_CHUNK_START = 1
+_B3_CHUNK_END = 2
+_B3_PARENT = 4
+_B3_ROOT = 8
+_B3_KEYED_HASH = 16
+
+
+def _rotr32(x, n) -> int:
+    return ((x >> n) | ((x << (32 - n)) & _M32)) & _M32
+
+
+def _load32_be(b, off) -> int:
+    return (
+        (int(b[off]) << 24)
+        | (int(b[off + 1]) << 16)
+        | (int(b[off + 2]) << 8)
+        | int(b[off + 3])
+    )
+
+
+def _load32_le(b, off) -> int:
+    return (
+        int(b[off])
+        | (int(b[off + 1]) << 8)
+        | (int(b[off + 2]) << 16)
+        | (int(b[off + 3]) << 24)
+    )
+
+
+def _store32_be(out, off, v) -> void:
+    out[off] = u8((v >> 24) & 255)
+    out[off + 1] = u8((v >> 16) & 255)
+    out[off + 2] = u8((v >> 8) & 255)
+    out[off + 3] = u8(v & 255)
+
+
+def _store32_le(out, off, v) -> void:
+    out[off] = u8(v & 255)
+    out[off + 1] = u8((v >> 8) & 255)
+    out[off + 2] = u8((v >> 16) & 255)
+    out[off + 3] = u8((v >> 24) & 255)
+
+
+def _digest_to_hex(digest) -> String:
+    hex_lut = b"0123456789abcdef"
+    sb = __pa_sb_new(64)
+    for i in range(len(digest)):
+        v = int(digest[i])
+        __pa_sb_push_byte(mut(sb), hex_lut[(v >> 4) & 15])
+        __pa_sb_push_byte(mut(sb), hex_lut[v & 15])
+    return __pa_sb_to_str(sb)
+
+
+# ---- SHA-256 (FIPS 180-4) -------------------------------------------------
+
+def _sha256_k(i) -> int:
+    tbl = b"\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2"
+    off = i * 4
+    return (
+        (int(tbl[off]) << 24)
+        | (int(tbl[off + 1]) << 16)
+        | (int(tbl[off + 2]) << 8)
+        | int(tbl[off + 3])
+    )
+
+
+def _vec_int(n) -> Vec[int]:
+    return [0] * n
+
+
+def _vec_u8(n) -> Vec[u8]:
+    return [u8(0)] * n
+
+
+def _sha256_init_state() -> Vec[int]:
+    st = _vec_int(8)
+    st[0] = 0x6A09E667
+    st[1] = 0xBB67AE85
+    st[2] = 0x3C6EF372
+    st[3] = 0xA54FF53A
+    st[4] = 0x510E527F
+    st[5] = 0x9B05688C
+    st[6] = 0x1F83D9AB
+    st[7] = 0x5BE0CD19
+    return st
+
+
+def _sha256_compress(st, blk, off) -> void:
+    w = [0] * 64
+    for i in range(16):
+        w[i] = _load32_be(blk, off + i * 4)
+    for i in range(16, 64):
+        w15 = w[i - 15]
+        w2 = w[i - 2]
+        s0 = _rotr32(w15, 7) ^ _rotr32(w15, 18) ^ (w15 >> 3)
+        s1 = _rotr32(w2, 17) ^ _rotr32(w2, 19) ^ (w2 >> 10)
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & _M32
+    a = st[0]
+    b = st[1]
+    c = st[2]
+    d = st[3]
+    e = st[4]
+    f = st[5]
+    g = st[6]
+    h = st[7]
+    for i in range(64):
+        s1 = _rotr32(e, 6) ^ _rotr32(e, 11) ^ _rotr32(e, 25)
+        ch = (e & f) ^ ((e ^ _M32) & g)
+        t1 = (h + s1 + ch + _sha256_k(i) + w[i]) & _M32
+        s0 = _rotr32(a, 2) ^ _rotr32(a, 13) ^ _rotr32(a, 22)
+        maj = (a & b) ^ (a & c) ^ (b & c)
+        t2 = (s0 + maj) & _M32
+        h = g
+        g = f
+        f = e
+        e = (d + t1) & _M32
+        d = c
+        c = b
+        b = a
+        a = (t1 + t2) & _M32
+    st[0] = (st[0] + a) & _M32
+    st[1] = (st[1] + b) & _M32
+    st[2] = (st[2] + c) & _M32
+    st[3] = (st[3] + d) & _M32
+    st[4] = (st[4] + e) & _M32
+    st[5] = (st[5] + f) & _M32
+    st[6] = (st[6] + g) & _M32
+    st[7] = (st[7] + h) & _M32
+
+
+def _sha256_raw_bytes(data) -> Vec[u8]:
+    st = _sha256_init_state()
+    n = len(data)
+    pos = 0
+    blk = [u8(0)] * 64
+    while pos + 64 <= n:
+        for j in range(64):
+            blk[j] = u8(int(data[pos + j]))
+        _sha256_compress(mut(st), blk, 0)
+        pos += 64
+    rem = n - pos
+    for j in range(64):
+        blk[j] = u8(0)
+    for j in range(rem):
+        blk[j] = u8(int(data[pos + j]))
+    blk[rem] = u8(0x80)
+    if rem + 1 > 56:
+        _sha256_compress(mut(st), blk, 0)
+        for j in range(64):
+            blk[j] = u8(0)
+    bits = n * 8
+    for i in range(8):
+        blk[56 + i] = u8((bits >> (56 - i * 8)) & 255)
+    _sha256_compress(mut(st), blk, 0)
+    out = _vec_u8(32)
+    for i in range(8):
+        _store32_be(mut(out), i * 4, st[i])
+    return out
 
 
 def sha256(data) -> Bytes:
-    return __pa_sha256(data)
+    bv = __pa_as_bytes(data)
+    d = _sha256_raw_bytes(bv)
+    return __pa_bytes_from_view(d)
 
 
 def sha256_hex(data) -> String:
-    return __pa_sha256_hex(data)
+    bv = __pa_as_bytes(data)
+    d = _sha256_raw_bytes(bv)
+    return _digest_to_hex(d)
 
 
 def hmac_sha256_hex(key, data) -> String:
-    return __pa_hmac_sha256_hex(key, data)
+    kv = __pa_as_bytes(key)
+    dv = __pa_as_bytes(data)
+    kblk = [u8(0)] * 64
+    kn = len(kv)
+    if kn > 64:
+        kd = _sha256_raw_bytes(kv)
+        for i in range(32):
+            kblk[i] = kd[i]
+    else:
+        for i in range(kn):
+            kblk[i] = kv[i]
+    dn = len(dv)
+    inner_in = [u8(0)] * (64 + dn)
+    for i in range(64):
+        inner_in[i] = u8(int(kblk[i]) ^ 0x36)
+    for i in range(dn):
+        inner_in[64 + i] = dv[i]
+    inner_bv = __pa_as_bytes(inner_in)
+    idig = _sha256_raw_bytes(inner_bv)
+    outer_in = [u8(0)] * 96
+    for i in range(64):
+        outer_in[i] = u8(int(kblk[i]) ^ 0x5C)
+    for i in range(32):
+        outer_in[64 + i] = idig[i]
+    outer_bv = __pa_as_bytes(outer_in)
+    odig = _sha256_raw_bytes(outer_bv)
+    return _digest_to_hex(odig)
+
+
+# ---- BLAKE3 (Official Spec v1 — Merkle Tree + Keyed MAC) ------------------
+
+@struct
+class _B3Out:
+    cv: Vec[int]
+    blk: Vec[u8]
+    blen: int
+    ctr: int
+    flags: int
+
+
+def _b3_iv() -> Vec[int]:
+    iv = _vec_int(8)
+    iv[0] = 0x6A09E667
+    iv[1] = 0xBB67AE85
+    iv[2] = 0x3C6EF372
+    iv[3] = 0xA54FF53A
+    iv[4] = 0x510E527F
+    iv[5] = 0x9B05688C
+    iv[6] = 0x1F83D9AB
+    iv[7] = 0x5BE0CD19
+    return iv
+
+
+def _b3_g(st, abcd, mx, my) -> void:
+    a = (abcd >> 12) & 15
+    b = (abcd >> 8) & 15
+    c = (abcd >> 4) & 15
+    d = abcd & 15
+    st[a] = (st[a] + st[b] + mx) & _M32
+    st[d] = _rotr32(st[d] ^ st[a], 16)
+    st[c] = (st[c] + st[d]) & _M32
+    st[b] = _rotr32(st[b] ^ st[c], 12)
+    st[a] = (st[a] + st[b] + my) & _M32
+    st[d] = _rotr32(st[d] ^ st[a], 8)
+    st[c] = (st[c] + st[d]) & _M32
+    st[b] = _rotr32(st[b] ^ st[c], 7)
+
+
+def _b3_round(st, m) -> void:
+    _b3_g(st=mut(st), abcd=0x048C, mx=m[0], my=m[1])
+    _b3_g(st=mut(st), abcd=0x159D, mx=m[2], my=m[3])
+    _b3_g(st=mut(st), abcd=0x26AE, mx=m[4], my=m[5])
+    _b3_g(st=mut(st), abcd=0x37BF, mx=m[6], my=m[7])
+    _b3_g(st=mut(st), abcd=0x05AF, mx=m[8], my=m[9])
+    _b3_g(st=mut(st), abcd=0x16BC, mx=m[10], my=m[11])
+    _b3_g(st=mut(st), abcd=0x278D, mx=m[12], my=m[13])
+    _b3_g(st=mut(st), abcd=0x349E, mx=m[14], my=m[15])
+
+
+def _b3_compress(cv, blk, blen, ctr, flags) -> Vec[int]:
+    perm = b"\x02\x06\x03\x0a\x07\x00\x04\x0d\x01\x0b\x0c\x05\x09\x0e\x0f\x08"
+    m = [0] * 16
+    for i in range(16):
+        m[i] = _load32_le(blk, i * 4)
+    st = _vec_int(16)
+    for i in range(8):
+        st[i] = cv[i]
+    st[8] = 0x6A09E667
+    st[9] = 0xBB67AE85
+    st[10] = 0x3C6EF372
+    st[11] = 0xA54FF53A
+    st[12] = ctr & _M32
+    st[13] = (ctr >> 32) & _M32
+    st[14] = blen & _M32
+    st[15] = flags & _M32
+    tmp = [0] * 16
+    for r in range(7):
+        _b3_round(mut(st), m)
+        if r < 6:
+            for i in range(16):
+                tmp[i] = m[int(perm[i])]
+            for i in range(16):
+                m[i] = tmp[i]
+    for i in range(8):
+        st[i] = st[i] ^ st[i + 8]
+        st[i + 8] = st[i + 8] ^ cv[i]
+    return st
+
+
+def _b3_output_cv(o) -> Vec[int]:
+    w = _b3_compress(cv=o.cv, blk=o.blk, blen=o.blen, ctr=o.ctr, flags=o.flags)
+    res = _vec_int(8)
+    for i in range(8):
+        res[i] = w[i]
+    return res
+
+
+def _b3_parent_out(left, right, key, flags) -> _B3Out:
+    blk = _vec_u8(64)
+    for i in range(8):
+        _store32_le(mut(blk), i * 4, left[i])
+        _store32_le(mut(blk), 32 + i * 4, right[i])
+    cv = _vec_int(8)
+    for i in range(8):
+        cv[i] = key[i]
+    return _B3Out(cv=cv, blk=blk, blen=64, ctr=0, flags=_B3_PARENT | flags)
+
+
+def _b3_chunk_out(key, ctr, data, pos_len, flags) -> _B3Out:
+    start = pos_len >> 32
+    length = pos_len & _M32
+    cv = _vec_int(8)
+    for i in range(8):
+        cv[i] = key[i]
+    blk = _vec_u8(64)
+    pos = 0
+    blocks = 0
+    while length - pos > 64:
+        for j in range(64):
+            blk[j] = u8(int(data[start + pos + j]))
+        bf = flags | (_B3_CHUNK_START if blocks == 0 else 0)
+        w = _b3_compress(cv=cv, blk=blk, blen=64, ctr=ctr, flags=bf)
+        for i in range(8):
+            cv[i] = w[i]
+        pos += 64
+        blocks += 1
+    rem = length - pos
+    for j in range(64):
+        blk[j] = u8(0)
+    for j in range(rem):
+        blk[j] = u8(int(data[start + pos + j]))
+    ef = flags | (_B3_CHUNK_START if blocks == 0 else 0) | _B3_CHUNK_END
+    return _B3Out(cv=cv, blk=blk, blen=rem, ctr=ctr, flags=ef)
+
+
+def _b3_pop_cv(stack, idx) -> Vec[int]:
+    cv = _vec_int(8)
+    base = idx * 8
+    for i in range(8):
+        cv[i] = stack[base + i]
+    return cv
+
+
+def _b3_hash_impl(key, flags, data) -> Vec[u8]:
+    total = len(data)
+    cv_stack = [0] * (54 * 8)
+    slen = 0
+    ctr = 0
+    pos = 0
+    while total - pos > 1024:
+        co = _b3_chunk_out(key=key, ctr=ctr, data=data, pos_len=(pos << 32) | 1024, flags=flags)
+        new_cv = _b3_output_cv(co)
+        ctr += 1
+        tc = ctr
+        while (tc & 1) == 0 and slen > 0:
+            slen -= 1
+            left = _b3_pop_cv(cv_stack, slen)
+            po = _b3_parent_out(left=left, right=new_cv, key=key, flags=flags)
+            new_cv = _b3_output_cv(po)
+            tc = tc >> 1
+        base = slen * 8
+        for i in range(8):
+            cv_stack[base + i] = new_cv[i]
+        slen += 1
+        pos += 1024
+    out_node = _b3_chunk_out(key=key, ctr=ctr, data=data, pos_len=(pos << 32) | (total - pos), flags=flags)
+    while slen > 0:
+        slen -= 1
+        cur_cv = _b3_output_cv(out_node)
+        left = _b3_pop_cv(cv_stack, slen)
+        out_node = _b3_parent_out(left=left, right=cur_cv, key=key, flags=flags)
+    w = _b3_compress(cv=out_node.cv, blk=out_node.blk, blen=out_node.blen, ctr=0, flags=out_node.flags | _B3_ROOT)
+    out = _vec_u8(32)
+    for i in range(8):
+        _store32_le(mut(out), i * 4, w[i])
+    return out
 
 
 def blake3(data) -> Bytes:
-    return __pa_blake3(data)
+    bv = __pa_as_bytes(data)
+    iv = _b3_iv()
+    d = _b3_hash_impl(iv, 0, bv)
+    return __pa_bytes_from_view(d)
 
 
 def blake3_hex(data) -> String:
-    return __pa_blake3_hex(data)
+    bv = __pa_as_bytes(data)
+    iv = _b3_iv()
+    d = _b3_hash_impl(iv, 0, bv)
+    return _digest_to_hex(d)
 
 
 def blake3_keyed_hex(key32, data) -> String:
-    return __pa_blake3_keyed_hex(key32, data)
+    kv = __pa_as_bytes(key32)
+    dv = __pa_as_bytes(data)
+    kw = [0] * 8
+    if len(kv) == 32:
+        for i in range(8):
+            kw[i] = _load32_le(kv, i * 4)
+    d = _b3_hash_impl(kw, _B3_KEYED_HASH, dv)
+    return _digest_to_hex(d)
 
 
 def fnv1a_64(data) -> u64:

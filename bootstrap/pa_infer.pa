@@ -606,6 +606,10 @@ def collect_sigs(src, ctx, ic) -> void:
                     break
 
 
+def _is_byte_like(ty) -> bool:
+    return is_str_ty(ty) or ty == TY_VEC_BASE + TY_U8 or ty == TY_SPAN_BASE + TY_U8
+
+
 def _widen_param_ty(cur_pt, arg_ty, is_mut_arg) -> int:
     # Unannotated borrowed string/bytes params widen to views unless explicitly passed via mut()
     eff = arg_ty
@@ -616,6 +620,8 @@ def _widen_param_ty(cur_pt, arg_ty, is_mut_arg) -> int:
             eff = TY_BYTES_VIEW
     if cur_pt == TY_UNK:
         return TY_I64 if (eff == TY_I32 or eff == TY_U8) else eff
+    if not is_mut_arg and cur_pt != eff and _is_byte_like(cur_pt) and _is_byte_like(eff):
+        return TY_BYTES_VIEW
     if (is_vec_ty(cur_pt) and is_span_ty(eff)) or (is_span_ty(cur_pt) and is_vec_ty(eff)):
         e1 = seq_elem_ty(cur_pt)
         if e1 == seq_elem_ty(eff) and e1 != TY_UNK:
