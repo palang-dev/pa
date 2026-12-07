@@ -110,6 +110,7 @@ def cmd_build(args) -> int:
             abi3=args.abi3,
             emit_ir=args.emit_ir,
             mode=args.mode,
+            backend=getattr(args, "backend", "auto"),
             include_dirs=args.include or None,
             strict=args.strict,
         )
@@ -151,6 +152,7 @@ def cmd_run(args) -> int:
         rc = native_run(
             args.file,
             mode=args.mode,
+            backend=getattr(args, "backend", "auto"),
             include_dirs=args.include or None,
             strict=args.strict,
             prog_args=prog_args,
@@ -278,7 +280,9 @@ def main(argv=None) -> int:
     b.add_argument("file")
     b.add_argument("-o", "--output")
     b.add_argument("--mode", choices=("dev", "prod"), default="dev",
-                   help="dev: deep .paw lint + full boundary customs; prod: signature check + light customs")
+                   help="dev: fast zero-toolchain x86-64 / deep .paw lint + bounds checks; prod: LLVM -O2")
+    b.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
+                   help="codegen backend: auto (fast in dev on Linux x86-64, llvm in prod), fast (zero-toolchain x86-64), or llvm")
     b.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     b.add_argument("--bounds-check", action="store_true",
                    help="keep runtime array/Vec/span index bounds checks even in --mode prod")
@@ -299,7 +303,9 @@ def main(argv=None) -> int:
     r = sub.add_parser("run", help="compile a .pa file to a temp dir, execute it, and clean up")
     r.add_argument("file")
     r.add_argument("--mode", choices=("dev", "prod"), default="dev",
-                   help="dev: full bounds & boundary checks (default); prod: optimized native execution")
+                   help="dev: fast zero-toolchain x86-64 + bounds checks (default); prod: optimized LLVM -O2")
+    r.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
+                   help="codegen backend: auto (fast in dev on Linux x86-64, llvm in prod), fast (zero-toolchain x86-64), or llvm")
     r.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     r.add_argument("--bounds-check", action="store_true",
                    help="keep runtime array/Vec/span index bounds checks even in --mode prod")
