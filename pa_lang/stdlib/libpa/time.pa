@@ -36,16 +36,55 @@ class DateTime:
     nanos: int
 
 
+def _push_digits(sb, val, width) -> void:
+    v = val
+    if v < 0:
+        __pa_sb_push_byte(mut(sb), u8(45))
+        v = 0 - v
+    buf = [u8(48)] * width
+    i = width - 1
+    while i >= 0:
+        buf[i] = u8(48 + (v % 10))
+        v = v // 10
+        i -= 1
+    for j in range(width):
+        __pa_sb_push_byte(mut(sb), buf[j])
+
+
+def _format_iso8601(unix_t_ns, subsec_digits) -> String:
+    dt = unix_to_datetime(unix_t_ns)
+    sb = __pa_sb_new(32)
+    _push_digits(mut(sb), dt.year, 4)
+    __pa_sb_push_byte(mut(sb), u8(45))
+    _push_digits(mut(sb), dt.month, 2)
+    __pa_sb_push_byte(mut(sb), u8(45))
+    _push_digits(mut(sb), dt.day, 2)
+    __pa_sb_push_byte(mut(sb), u8(84))
+    _push_digits(mut(sb), dt.hour, 2)
+    __pa_sb_push_byte(mut(sb), u8(58))
+    _push_digits(mut(sb), dt.minute, 2)
+    __pa_sb_push_byte(mut(sb), u8(58))
+    _push_digits(mut(sb), dt.second, 2)
+    if subsec_digits == 3:
+        __pa_sb_push_byte(mut(sb), u8(46))
+        _push_digits(mut(sb), dt.nanos // 1000000, 3)
+    elif subsec_digits == 9:
+        __pa_sb_push_byte(mut(sb), u8(46))
+        _push_digits(mut(sb), dt.nanos, 9)
+    __pa_sb_push_byte(mut(sb), u8(90))
+    return __pa_sb_to_str(sb)
+
+
 def unix_to_iso8601(unix_t_ns) -> String:
-    return __pa_time_to_iso8601(unix_t_ns, 0)
+    return _format_iso8601(unix_t_ns, 0)
 
 
 def unix_to_iso8601_ms(unix_t_ns) -> String:
-    return __pa_time_to_iso8601(unix_t_ns, 3)
+    return _format_iso8601(unix_t_ns, 3)
 
 
 def unix_to_iso8601_ns(unix_t_ns) -> String:
-    return __pa_time_to_iso8601(unix_t_ns, 9)
+    return _format_iso8601(unix_t_ns, 9)
 
 
 def iso8601_to_unix_ns(s) -> int:

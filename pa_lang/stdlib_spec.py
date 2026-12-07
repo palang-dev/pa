@@ -255,16 +255,9 @@ _SPECS: tuple[PrimSpec, ...] = (
     PrimSpec("__pa_rand_normal", "pa_rand_normal", (("val", F64), ("val", F64)), F64),
     PrimSpec("__pa_csprng_u64", "pa_csprng_u64", (), U64),
     PrimSpec("__pa_csprng_bytes", "pa_csprng_bytes", (("mut_view", SPAN_U8),), I64, mut_args=(0,)),
-    PrimSpec("__pa_sha256", "pa_sha256", (("view", BYTES_VIEW),), BYTES_OWNED),
-    PrimSpec("__pa_sha256_hex", "pa_sha256_hex", (("view", BYTES_VIEW),), STR_OWNED),
-    PrimSpec("__pa_hmac_sha256_hex", "pa_hmac_sha256_hex", (("view", BYTES_VIEW), ("view", BYTES_VIEW)), STR_OWNED),
-    PrimSpec("__pa_blake3", "pa_blake3", (("view", BYTES_VIEW),), BYTES_OWNED),
-    PrimSpec("__pa_blake3_hex", "pa_blake3_hex", (("view", BYTES_VIEW),), STR_OWNED),
-    PrimSpec("__pa_blake3_keyed_hex", "pa_blake3_keyed_hex", (("view", BYTES_VIEW), ("view", BYTES_VIEW)), STR_OWNED),
     PrimSpec("__pa_time_now_ns", "pa_time_now_ns", (), I64),
     PrimSpec("__pa_time_unix_ns", "pa_time_unix_ns", (), I64),
     PrimSpec("__pa_time_sleep_ns", "pa_time_sleep_ns", (("val", I64),), VOID),
-    PrimSpec("__pa_time_to_iso8601", "pa_time_to_iso8601", (("val", I64), ("val", I64)), STR_OWNED),
     PrimSpec("__pa_time_parse_iso8601", "pa_time_parse_iso8601", (("view", STR_VIEW),), I64),
     # ---- Compression (gzip / zlib via runtime dlopen libz) ----
     PrimSpec(
