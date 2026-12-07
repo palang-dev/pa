@@ -1,7 +1,7 @@
 # Pa Core Cheatsheet (Static Prefix)
 
 ## Workflow (No Mental Linting)
-Draft natural `.pa`: thin `@export`, split helpers (cap 90L/cx18; never count manually). Run `pac check --fix --ai-diagnostic --compact <file>` (autofix: import math, a[-k], mut; 1 ticket). Repair via SEARCH/REPLACE patches only. Always run `pac sig libpa.<mod>` for stdlib APIs (never guess names); open `skills/rules/<RULE>.md` only if cited.
+Draft natural `.pa`: thin `@export`, split helpers (cap 90L/cx18; never count manually). Run `pac check --fix --ai-diagnostic --compact <file>` (autofix: import math, a[-k], mut; 1 ticket; add `--native` or `PA_NATIVE=1` for the self-hosted backend). Scaffold/test with `pac init` / `pac test <file>`. Repair via SEARCH/REPLACE patches only. Always run `pac sig libpa.<mod>` for stdlib APIs (never guess names); open `skills/rules/<RULE>.md` only if cited.
 
 ## Bans, Built-ins & Stdlib
 - NEVER import math (PA_E001). Built-ins: sin cos tan asin acos atan atan2 sinh cosh tanh sqrt exp log log1p hypot fma floor ceil pow abs min max isfinite isnan isinf; SIMD vector reductions: `dot(a, b)`, `l2_sq(a, b)`.

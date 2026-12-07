@@ -41,6 +41,28 @@ jobs:
       - name: Examples type-check
         run: pac check examples tests/e2e_four_layer
 
+  bootstrap-selfhost:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install toolchain
+        run: |
+          python -m pip install -e ".[dev]"
+          pac --version
+      - name: Verify Stage 0-5 self-hosting (3-gen bit-for-bit fixed-point & differential parity)
+        run: |
+          pytest -v \
+            tests/test_bootstrap_parser.py \
+            tests/test_bootstrap_check.py \
+            tests/test_bootstrap_stage2.py \
+            tests/test_bootstrap_stage3_selfhost.py \
+            tests/test_bootstrap_stage4_prod.py \
+            tests/test_bootstrap_stage4b.py \
+            tests/test_bootstrap_stage5_native.py
+
   vscode-extension:
     runs-on: ubuntu-latest
     steps:

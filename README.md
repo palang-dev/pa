@@ -110,7 +110,12 @@ pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (19 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
+- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (20 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
+- **Use the zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point)** via `--native` or `PA_NATIVE=1`:
+  ```bash
+  pac init my_app && pac test my_app/main.pa
+  pac check --native --fix hello.pa && pac build --native --mode prod hello.pa -o hello
+  ```
 - **Enable AI coding skills & structured self-healing**:
   ```bash
   pac skill --install claude     # also: cursor, codex, copilot, antigravity
@@ -139,11 +144,13 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/), bundled host LLVM / llvmlite, @export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core, pthread/Win32 pool & embedded CPython .paw bridge
 │   ├── runtime_interop.h                  # Bidirectional zero-copy Buffer Protocol, __array_interface__ v3 & DLPack (PaBuffer/PaCSR)
-│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (19 .pa modules + runtime/std_*.c)
-│   ├── cli.py, doctor.py, skills_cmd.py   # `pac` CLI: run, check, build, sig, doctor, bundle, skill
+│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (20 .pa modules + runtime/std_*.c)
+│   ├── cli.py, native_backend.py          # `pac` CLI (build/run/check/test/sig/init/doctor/bundle/skill) & `--native` bridge
+│   ├── doctor.py, skills_cmd.py           # Environment diagnostics, bundling, and AI skill installer
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + 0700 cache)
 │   └── skills/                            # Bundled SKILL.md assets shipped inside the wheel
+├── bootstrap/                             # Pure-Pa self-hosting compiler (`pac_mini.pa`, 3-gen bit-for-bit fixed-point)
 ├── scripts/                               # Trimmed LLVM toolchain builder, wheel size guard, site/diagnostics builders
 ├── skills/                                # Source AI skills (pa-coder, pa-py, py-to-pa, cpp-to-pa, core_cheatsheet, rules/)
 ├── vscode-pa/                             # VS Code extension (TextMate grammar, LSP client, grammar tests)
