@@ -149,23 +149,33 @@ def test_fast_dev_backend_runtime_faults(pac_mini_bin: Path, tmp_path: Path):
 def test_dual_engine_auto_fallback_and_fast_strict_rejection(pac_mini_bin: Path, tmp_path: Path):
     src = textwrap.dedent(
         """\
-        @struct
-        class Pair:
-            x: int
-            y: int
+        from libpa.map import map_str_int
 
         def main() -> int:
-            p = Pair(x=12, y=30)
-            print(p.x + p.y)
+            m = map_str_int()
+            m["ans"] = 42
+            print(m["ans"])
             return 0
         """
     )
-    pa_file = tmp_path / "struct_prog.pa"
+    pa_file = tmp_path / "map_prog.pa"
     pa_file.write_text(src, encoding="utf-8")
 
-    # --backend fast must reject unsupported @struct with exit code 2
+    # --backend fast must reject unsupported C-backed Map with exit code 2
     r_fast = subprocess.run(
-        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(pa_file), "-o", str(tmp_path / "s_fast")],
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--stdlib-dir",
+            str(ROOT / "pa_lang" / "stdlib"),
+            str(pa_file),
+            "-o",
+            str(tmp_path / "m_fast"),
+        ],
         env=_zero_toolchain_env(),
         capture_output=True,
         text=True,
@@ -427,5 +437,183 @@ def test_fast_dev_stage6e_lsra_constfold_dce_and_bce(pac_mini_bin: Path, tmp_pat
         ur = subprocess.run([str(ub)], capture_output=True, text=True, check=False)
         assert ur.returncode == 70, f"{name} expected IndexError exit 70, got {ur.returncode}"
         assert "IndexError" in ur.stderr
+
+
+def test_fast_dev_stage6f_structs_strings_and_pure_pa_libpa(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6f @struct, full str/bytes ops, and pure-Pa libpa.* in zero-toolchain fast mode."""
+    src = textwrap.dedent(
+        """\
+        from libpa.vec import sort_i64, binary_search_i64, reverse_i64, sum_i64
+        from libpa.stats import mean, stddev, median, covariance
+        from libpa.math import PI, clamp, lerp
+        from libpa.string import (
+            sb_new,
+            sb_push,
+            sb_push_int,
+            sb_to_str,
+            str_find,
+            str_rfind,
+            str_starts_with,
+            str_ends_with,
+            str_trim,
+            str_parse_i64,
+            str_from_i64,
+            str_split_ranges,
+            str_slice_range,
+        )
+        from libpa.bytes import (
+            is_valid_utf8,
+            bytes_to_hex,
+            bytes_from_hex,
+            base64_encode,
+            base64_decode,
+            url_encode,
+            url_decode,
+        )
+        from libpa.hash import sha256_hex, hmac_sha256_hex, blake3_hex
+        from libpa.csv import (
+            csv_parse,
+            csv_rows,
+            csv_cols,
+            csv_field,
+            csv_field_unescape,
+            cw_new,
+            cw_field,
+            cw_end_row,
+            cw_to_str,
+        )
+
+        @struct
+        class Point:
+            x: int
+            y: int
+
+        @struct
+        class Box:
+            label: String
+            origin: Point
+            tags: Vec[int]
+
+        def shift_pt(p, dx, dy) -> void:
+            p.x += dx
+            p.y += dy
+
+        def make_box(name, x, y) -> Box:
+            return Box(tags=[x, y], origin=Point(y=y, x=x), label="box:" + name)
+
+        def greet(who) -> String:
+            return "hello, " + who + "!"
+
+        def main() -> int:
+            # 1. @struct: keyword args, mut(), scalar value-semantics copy, Owned @struct, Vec[Struct]
+            p1 = Point(y=20, x=10)
+            p2 = p1
+            shift_pt(mut(p2), 5, 7)
+            b1 = make_box(y=20, x=10, name="alpha")
+            shift_pt(mut(b1.origin), 5, 7)
+            b1.tags.append(99)
+            print("struct:", p1.x, p1.y, p2.x, p2.y, b1.label, b1.origin.x, b1.origin.y, len(b1.tags))
+            pts = [Point(x=1, y=2), Point(x=3, y=4)]
+            print("vec_struct:", pts[0].x + pts[1].y)
+
+            # 2. Strings: concat, +=, slices (pos/neg/omitted), compare, index, for-byte
+            s = greet("pa")
+            s += " ok"
+            print("str:", s, len(s), s[0:5], s[-2:], s[7:9], s == "hello, pa! ok", s != "other", int(s[0]))
+            bsum = 0
+            for ch in "ABC":
+                bsum += int(ch)
+            print("for_str:", bsum)
+
+            # 3. libpa.vec + libpa.stats + libpa.math
+            nums = [42, 7, 19, 3, 25]
+            sort_i64(mut(nums))
+            idx19 = binary_search_i64(nums, 19)
+            reverse_i64(mut(nums))
+            print("vec:", nums[0], nums[4], idx19, sum_i64(nums))
+            fs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+            print("stats:", mean(fs), stddev(fs), median(fs), covariance([1.0, 2.0, 3.0, 4.0], [2.0, 4.0, 6.0, 8.0]))
+            print("math:", clamp(15.0, 0.0, 10.0), lerp(10.0, 20.0, 0.25), int(PI * 100.0))
+
+            # 4. libpa.string
+            sb = sb_new(16)
+            sb_push(mut(sb), "n=")
+            sb_push_int(mut(sb), -42)
+            print("sb:", sb_to_str(sb), str_find("abracadabra", "cad"), str_rfind("abracadabra", "bra"))
+            print("str_ops:", str_starts_with("pa-lang", "pa-"), str_ends_with("pa-lang", "lang"), str_trim("  hi\\t\\n"), str_parse_i64(" -123"), str_from_i64(987))
+            parts = str_split_ranges("a,bb,ccc", ",")
+            print("split:", len(parts), str_slice_range("a,bb,ccc", parts[1]), str_slice_range("a,bb,ccc", parts[2]))
+
+            # 5. libpa.bytes + libpa.hash (SHA-256, HMAC-SHA256, BLAKE3!)
+            hx = bytes_to_hex("Pa!")
+            b64 = base64_encode("hello world")
+            ue = url_encode("a b+c/d")
+            print("codecs:", is_valid_utf8("ok"), hx, bytes_to_hex(bytes_from_hex(hx)), b64, base64_decode(b64), ue, url_decode(ue))
+            print("sha256:", sha256_hex("abc"))
+            print("hmac:", hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog"))
+            print("blake3:", blake3_hex("abc"))
+
+            # 6. libpa.csv (7-param parser + Owned @struct CsvDoc + CsvWriter)
+            doc = csv_parse("name,val\\n\\"a,b\\",42\\n")
+            print("csv:", csv_rows(doc), csv_cols(doc, 1), csv_field_unescape(doc, 1, 0), csv_field(doc, 1, 1))
+            cw = cw_new()
+            cw_field(mut(cw), "x,y")
+            cw_field(mut(cw), "7")
+            cw_end_row(mut(cw))
+            print("csv_w:", cw_to_str(cw))
+            return 0
+        """
+    )
+    pa_file = tmp_path / "stage6f_all.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    fast_bin = tmp_path / "stage6f_all_fast"
+    llvm_bin = tmp_path / "stage6f_all_llvm"
+
+    t0 = time.perf_counter()
+    b_fast = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--stdlib-dir",
+            str(ROOT / "pa_lang" / "stdlib"),
+            str(pa_file),
+            "-o",
+            str(fast_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    assert b_fast.returncode == 0, f"stage6f fast build failed:\n{b_fast.stderr}"
+    assert dt_ms < 2000.0, f"expected millisecond fast build, took {dt_ms:.1f}ms"
+    r_fast = subprocess.run([str(fast_bin)], capture_output=True, text=True, check=True)
+
+    b_llvm = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", "--backend", "llvm", str(pa_file), "-o", str(llvm_bin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_llvm.returncode == 0, b_llvm.stderr
+    r_llvm = subprocess.run([str(llvm_bin)], capture_output=True, text=True, check=True)
+    assert r_fast.stdout == r_llvm.stdout
+    assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in r_fast.stdout
+    assert "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" in r_fast.stdout
+
+    # String OOB indexing must still trap with exit code 70
+    oob_pa = tmp_path / "str_oob.pa"
+    oob_bin = tmp_path / "str_oob"
+    oob_pa.write_text('def main() -> int:\n    s = "hi"\n    print(int(s[9]))\n    return 0\n', encoding="utf-8")
+    subprocess.run([str(pac_mini_bin), "build", "--mode", "dev", "--backend", "fast", str(oob_pa), "-o", str(oob_bin)], env=_zero_toolchain_env(), check=True)
+    r_oob = subprocess.run([str(oob_bin)], capture_output=True, text=True, check=False)
+    assert r_oob.returncode == 70
+    assert "IndexError" in r_oob.stderr
+
 
 

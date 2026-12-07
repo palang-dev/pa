@@ -29,6 +29,7 @@ from pa_ast import (
     ND_LIST,
     ND_NAME,
     ND_RETURN,
+    ND_SLICE,
     ND_SUBSCRIPT,
     ND_TUPLE,
     ND_UNARY,
@@ -51,7 +52,7 @@ from pa_ast import (
     TK_STAR,
     TK_TILDE,
 )
-from pa_infer import TY_STR, is_vec_ty, parse_pa_int
+from pa_infer import is_vec_ty, parse_pa_int
 from pa_tables import SymTab, sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_x64_asm import R12, R13, R14, R15, RBX
 
@@ -171,10 +172,10 @@ def opt_eval_const_int(src, ctx, ic, local_vars, nid, ok) -> int:
 def _eval_compound_const(src, ctx, ic, local_vars, nd, ok) -> int:
     tg = int(nd.tag)
     if tg == ND_IFEXP:
-        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.a), ok=mut(ok))
+        cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=int(nd.b), ok=mut(ok))
         if ok[0] == 0:
             return 0
-        arm = int(nd.b) if cv != 0 else int(ctx.extra[int(nd.extra_start)])
+        arm = int(nd.a) if cv != 0 else int(ctx.extra[int(nd.extra_start)])
         return opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=local_vars, nid=arm, ok=mut(ok))
     ok_l = [0]
     ok_r = [0]
@@ -230,7 +231,7 @@ def _scan_call_expr(src, ctx, st, opt, nd, depth) -> void:
     is_pure_bi = 0
     if int(cal.tag) == ND_ATTR:
         meth = _ots(src, ctx, int(cal.tok_idx))
-        if (meth == "append" or meth == "pop") and int(ctx.nodes[int(cal.a)].tag) == ND_NAME:
+        if (meth == "append" or meth == "pop" or meth == "clear") and int(ctx.nodes[int(cal.a)].tag) == ND_NAME:
             sym_set(mut(opt.vec_mut), _ots(src, ctx, int(ctx.nodes[int(cal.a)].tok_idx)), 1)
         _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(cal.a), depth=depth)
     elif int(cal.tag) == ND_NAME:
@@ -259,6 +260,12 @@ def _scan_expr(src, ctx, st, opt, nid, depth) -> void:
         return
     if tg == ND_UNARY or tg == ND_ATTR:
         _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        return
+    if tg == ND_SLICE:
+        if int(nd.a) >= 0:
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+        if int(nd.b) >= 0:
+            _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
         return
     if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
         _scan_expr(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
@@ -443,7 +450,7 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.first_pos.append(0)
             st.last_pos.append(0)
             st.weight.append(2)
-            st.is_elig.append(0 if int(pr.ty) == TY_STR else 1)
+            st.is_elig.append(1)
     for loc in ic.locals:
         if int(loc.fn_idx) == fi:
             lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
@@ -453,7 +460,102 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
                 st.first_pos.append(-1)
                 st.last_pos.append(-1)
                 st.weight.append(0)
-                st.is_elig.append(0 if int(loc.ty) == TY_STR else 1)
+                st.is_elig.append(1)
     fnd = ctx.nodes[int(sig.node_id)]
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, depth=0)
     _assign_lsra_regs(st=st, opt=mut(opt))
+
+
+def _reach_call_expr(src, ctx, ic, nd, reach, queue) -> void:
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_NAME:
+        cnm = _ots(src, ctx, int(cal.tok_idx))
+        if sym_has(ic.fn_map, cnm):
+            cfi = sym_get(ic.fn_map, cnm)
+            if reach[cfi] == 0:
+                reach[cfi] = 1
+                queue.append(cfi)
+    elif int(cal.tag) == ND_ATTR:
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(cal.a), reach=mut(reach), queue=mut(queue))
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=vid, reach=mut(reach), queue=mut(queue))
+
+
+def _reach_expr(src, ctx, ic, nid, reach, queue) -> void:
+    if nid < 0:
+        return
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_CALL:
+        _reach_call_expr(src=src, ctx=ctx, ic=ic, nd=nd, reach=mut(reach), queue=mut(queue))
+        return
+    if tg == ND_UNARY or tg == ND_ATTR:
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+        return
+    if tg == ND_SLICE or tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b), reach=mut(reach), queue=mut(queue))
+        return
+    if tg == ND_IFEXP:
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+        _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b), reach=mut(reach), queue=mut(queue))
+        if int(nd.extra_len) > 0:
+            _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)]), reach=mut(reach), queue=mut(queue))
+        return
+    if tg == ND_LIST or tg == ND_TUPLE:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i]), reach=mut(reach), queue=mut(queue))
+
+
+def _reach_block(src, ctx, ic, ex_start, ex_len, reach, queue) -> void:
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b), reach=mut(reach), queue=mut(queue))
+            _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+        elif tg == ND_EXPR_STMT or tg == ND_RETURN:
+            if int(nd.a) >= 0:
+                _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+        elif tg == ND_IF:
+            _reach_if(src=src, ctx=ctx, ic=ic, nd=nd, reach=mut(reach), queue=mut(queue))
+        elif tg == ND_WHILE or tg == ND_FOR:
+            _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+            if int(nd.b) >= 0:
+                _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b), reach=mut(reach), queue=mut(queue))
+            _reach_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), reach=mut(reach), queue=mut(queue))
+
+
+def _reach_if(src, ctx, ic, nd, reach, queue) -> void:
+    _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a), reach=mut(reach), queue=mut(queue))
+    _reach_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), reach=mut(reach), queue=mut(queue))
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _reach_if(src=src, ctx=ctx, ic=ic, nd=eb, reach=mut(reach), queue=mut(queue))
+        else:
+            _reach_block(src=src, ctx=ctx, ic=ic, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), reach=mut(reach), queue=mut(queue))
+
+
+def opt_compute_reachable_funcs(src, ctx, ic) -> Vec[int]:
+    """Return 0/1 mask of functions reachable from `main` via static call graph."""
+    reach = [0] * len(ic.funcs)
+    if not sym_has(ic.fn_map, "main"):
+        return reach
+    mfi = sym_get(ic.fn_map, "main")
+    reach[mfi] = 1
+    queue = [0] * 0
+    queue.append(mfi)
+    qi = 0
+    while qi < len(queue):
+        fi = queue[qi]
+        qi = qi + 1
+        sig = ic.funcs[fi]
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        _reach_block(src=src, ctx=ctx, ic=ic, ex_start=int(fnd.extra_start) + pc, ex_len=int(fnd.extra_len) - pc, reach=mut(reach), queue=mut(queue))
+    return reach

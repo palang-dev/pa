@@ -337,6 +337,19 @@ def x64_shl_imm(b, reg, cnt) -> void:
     x64_u8(mut(b), cnt & 63)
 
 
+def x64_shr_imm(b, reg, cnt) -> void:
+    x64_u8(mut(b), _rex(1, 0, reg))
+    x64_u8(mut(b), 0xC1)
+    x64_u8(mut(b), _modrm(3, 5, reg))
+    x64_u8(mut(b), cnt & 63)
+
+
+def x64_rep_movsb(b) -> void:
+    """Emit `rep movsb` (copies rcx bytes from [rsi] to [rdi])."""
+    x64_u8(mut(b), 0xF3)
+    x64_u8(mut(b), 0xA4)
+
+
 def x64_setcc_rax(b, cc) -> void:
     x64_u8(mut(b), 0x0F)
     x64_u8(mut(b), 0x90 + (cc & 15))
@@ -443,6 +456,24 @@ def x64_f64_to_i64_rax(b) -> void:
     x64_u8(mut(b), 0x48)
     x64_u8(mut(b), 0x0F)
     x64_u8(mut(b), 0x2C)
+    x64_u8(mut(b), 0xC0)
+
+
+def x64_sse_sqrt_rax(b) -> void:
+    """Compute IEEE-754 `sqrtsd` on f64 bits in rax -> rax."""
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0xF2)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x51)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x7E)
     x64_u8(mut(b), 0xC0)
 
 
