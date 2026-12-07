@@ -616,4 +616,167 @@ def test_fast_dev_stage6f_structs_strings_and_pure_pa_libpa(pac_mini_bin: Path, 
     assert "IndexError" in r_oob.stderr
 
 
+def test_fast_dev_stage6g_cli_fs_env_path_and_json_writer(pac_mini_bin: Path, tmp_path: Path):
+    """Verify Stage 6g zero-libc Linux syscalls: libpa.cli, libpa.env, libpa.io, libpa.path, and JsonWriter."""
+    src = textwrap.dedent(
+        """\
+        from libpa.cli import cli_argc, cli_arg, cli_has_flag, cli_get_opt
+        from libpa.env import env_has, env_get
+        from libpa.io import (
+            fs_mkdir,
+            fs_is_dir,
+            fs_is_file,
+            fs_exists,
+            fs_file_size,
+            fs_write_text,
+            fs_append_text,
+            fs_read_text,
+            fs_rename,
+            fs_remove,
+            io_last_error,
+            write_stderr,
+            stdin_read_line,
+            stdin_read_all,
+        )
+        from libpa.path import path_join, path_basename, path_ext, path_stem, glob_match
+        from libpa.json import (
+            jw_new,
+            jw_begin_obj,
+            jw_end_obj,
+            jw_begin_arr,
+            jw_end_arr,
+            jw_key,
+            jw_str,
+            jw_int,
+            jw_str_field,
+            jw_int_field,
+            jw_float_field,
+            jw_bool_field,
+            jw_null_field,
+            jw_to_str,
+            json_escape,
+        )
+
+        def main() -> int:
+            # 1. libpa.cli: argc, arg, flags, options
+            wd = cli_get_opt("--dir", "")
+            tag = cli_get_opt("--tag", "none")
+            verbose = cli_has_flag("-v")
+            print("cli:", cli_argc(), verbose, tag, cli_arg(1))
+
+            # 2. libpa.env
+            print("env:", env_has("STAGE6G_KEY"), env_get("STAGE6G_KEY"), env_has("STAGE6G_MISSING"))
+
+            # 3. libpa.path + libpa.io direct Linux syscalls
+            sub = path_join(wd, "sub")
+            r_mk = fs_mkdir(sub)
+            f1 = path_join(sub, "note.txt")
+            f2 = path_join(sub, "moved.txt")
+            r_w = fs_write_text(f1, "line1\\n")
+            r_a = fs_append_text(f1, "line2")
+            txt = fs_read_text(f1)
+            sz = fs_file_size(f1)
+            ex1 = fs_exists(f1)
+            isf = fs_is_file(f1)
+            isd = fs_is_dir(sub)
+            r_mv = fs_rename(f1, f2)
+            ex_old = fs_exists(f1)
+            txt2 = fs_read_text(f2)
+            r_rm = fs_remove(f2)
+            r_rmdir = fs_remove(sub)
+            missing = fs_read_text(f2)
+            err_missing = io_last_error() < 0
+            print("fs:", r_mk, r_w, r_a, sz, ex1, isf, isd, r_mv, ex_old, r_rm, r_rmdir, len(missing), err_missing)
+            print("path:", path_basename(f1), path_stem(f1), path_ext(f1), glob_match("*.txt", "note.txt"), txt == txt2)
+
+            # 4. stdin + stderr
+            l1 = stdin_read_line()
+            rest = stdin_read_all()
+            print("stdin:", l1, "|", rest)
+            write_stderr("stderr-ok\\n")
+
+            # 5. libpa.json pure-Pa JsonWriter (including NaN -> null) + json_escape
+            jw = jw_new(128)
+            jw_begin_obj(mut(jw))
+            jw_str_field(mut(jw), "tool", tag)
+            jw_int_field(mut(jw), "size", sz)
+            jw_float_field(mut(jw), "ratio", 2.5)
+            nan_v = 0.0 / 0.0
+            jw_float_field(mut(jw), "bad", nan_v)
+            jw_bool_field(mut(jw), "ok", verbose)
+            jw_null_field(mut(jw), "extra")
+            jw_key(mut(jw), "items")
+            jw_begin_arr(mut(jw))
+            jw_int(mut(jw), 1)
+            jw_str(mut(jw), "a\\"b")
+            jw_end_arr(mut(jw))
+            jw_end_obj(mut(jw))
+            print("json:", jw_to_str(jw), json_escape("hi\\n\\"pa\\""))
+            return 0
+        """
+    )
+    pa_file = tmp_path / "stage6g_cli.pa"
+    pa_file.write_text(src, encoding="utf-8")
+    fast_bin = tmp_path / "stage6g_cli_fast"
+    llvm_bin = tmp_path / "stage6g_cli_llvm"
+
+    b_fast = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "fast",
+            "--stdlib-dir",
+            str(ROOT / "pa_lang" / "stdlib"),
+            str(pa_file),
+            "-o",
+            str(fast_bin),
+        ],
+        env=_zero_toolchain_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_fast.returncode == 0, f"stage6g fast build failed:\n{b_fast.stderr}"
+
+    b_llvm = subprocess.run(
+        [sys.executable, "-m", "pa_lang.cli", "build", "--mode", "prod", "--backend", "llvm", str(pa_file), "-o", str(llvm_bin)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert b_llvm.returncode == 0, b_llvm.stderr
+
+    fast_dir = tmp_path / "run_fast"
+    llvm_dir = tmp_path / "run_llvm"
+    fast_dir.mkdir()
+    llvm_dir.mkdir()
+    run_env = {"PATH": "/bin:/usr/bin", "STAGE6G_KEY": "hello-env"}
+    stdin_payload = "first line\nsecond\nthird"
+
+    r_fast = subprocess.run(
+        [str(fast_bin), "-v", "--dir", str(fast_dir), "--tag=stage6g"],
+        input=stdin_payload,
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    r_llvm = subprocess.run(
+        [str(llvm_bin), "-v", "--dir", str(llvm_dir), "--tag=stage6g"],
+        input=stdin_payload,
+        env=run_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert r_fast.stdout == r_llvm.stdout
+    assert r_fast.stderr == r_llvm.stderr == "stderr-ok\n"
+    assert '"bad":null' in r_fast.stdout
+    assert '"items":[1,"a\\"b"]' in r_fast.stdout
+
+
+
 

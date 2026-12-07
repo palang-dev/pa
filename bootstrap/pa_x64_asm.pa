@@ -40,6 +40,12 @@ CC_G = 15
 # Runtime data segment offsets (in RW .bss page)
 RT_HEAP_CUR = 0
 RT_HEAP_END = 8
+RT_ARGC = 16
+RT_ARGV = 24
+RT_ENVP = 32
+RT_IO_ERR = 40
+RT_IO_ERR_PTR = 48
+RT_IO_ERR_LEN = 56
 RT_GLOBALS_BASE = 64
 
 
@@ -430,6 +436,63 @@ def x64_sse_cmp(b, cc) -> void:
     x64_u8(mut(b), 0x0F)
     x64_u8(mut(b), 0x2E)
     x64_u8(mut(b), 0xC1)
+    x64_setcc_rax(mut(b), cc)
+
+
+def x64_sse_cmp_ieee(b, cc) -> void:
+    """IEEE-754 NaN-safe f64 compare of rax vs rcx (cc in CC_E/CC_NE/CC_B/CC_BE/CC_A/CC_AE)."""
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0)
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC9)
+    if cc == CC_B or cc == CC_BE:
+        # ucomisd xmm1, xmm0 (swap so NaN sets CF=1 -> seta/setae = 0)
+        x64_u8(mut(b), 0x66)
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x2E)
+        x64_u8(mut(b), 0xC8)
+        x64_setcc_rax(mut(b), CC_A if cc == CC_B else CC_AE)
+        return
+    x64_u8(mut(b), 0x66)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x2E)
+    x64_u8(mut(b), 0xC1)
+    if cc == CC_E:
+        # sete al; setnp cl; and al, cl; movzx rax, al
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x94)
+        x64_u8(mut(b), 0xC0)
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x9B)
+        x64_u8(mut(b), 0xC1)
+        x64_u8(mut(b), 0x20)
+        x64_u8(mut(b), 0xC8)
+        x64_u8(mut(b), 0x48)
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0xB6)
+        x64_u8(mut(b), 0xC0)
+        return
+    if cc == CC_NE:
+        # setne al; setp cl; or al, cl; movzx rax, al
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x95)
+        x64_u8(mut(b), 0xC0)
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x9A)
+        x64_u8(mut(b), 0xC1)
+        x64_u8(mut(b), 0x08)
+        x64_u8(mut(b), 0xC8)
+        x64_u8(mut(b), 0x48)
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0xB6)
+        x64_u8(mut(b), 0xC0)
+        return
     x64_setcc_rax(mut(b), cc)
 
 

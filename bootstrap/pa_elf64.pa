@@ -25,6 +25,7 @@ from pa_x64_asm import (
     RDX,
     RSI,
     RSP,
+    RT_ARGC,
     RT_HEAP_CUR,
     RT_HEAP_END,
     x64_add_ri,
@@ -490,8 +491,19 @@ def _emit_rt_vec_clone(b) -> void:
 
 
 def elf64_emit_runtime_and_start(b) -> void:
-    """Emit `_start` entry point and zero-libc Linux x86-64 micro-runtime."""
+    """Emit `_start` entry point (capturing argc/argv/envp) and zero-libc micro-runtime."""
     b.entry_off = len(b.code)
+    # Linux x86-64 initial stack: [rsp]=argc, [rsp+8]=argv[0], ..., NULL, envp[0]...
+    x64_load_mem64(mut(b), RAX, RSP, 0)
+    x64_lea_disp(mut(b), RCX, RSP, 8)
+    x64_mov_data_addr(mut(b), R8, RT_ARGC)
+    x64_store_mem64(mut(b), R8, 0, RAX)
+    x64_store_mem64(mut(b), R8, 8, RCX)
+    x64_mov_rr(mut(b), RDX, RAX)
+    x64_add_ri(mut(b), RDX, 1)
+    x64_shl_imm(mut(b), RDX, 3)
+    x64_add_rr(mut(b), RDX, RCX)
+    x64_store_mem64(mut(b), R8, 16, RDX)
     x64_call_name(mut(b), "main")
     x64_mov_rr(mut(b), RDI, RAX)
     x64_mov_ri(mut(b), RAX, 231)

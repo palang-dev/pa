@@ -78,6 +78,7 @@ from pa_dev_opt import (
     opt_new,
 )
 from pa_dev_rt import elf64_emit_stage6f_rt
+from pa_dev_sys import elf64_emit_stage6g_sys
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
 from pa_infer import (
     TY_BOOL,
@@ -168,6 +169,7 @@ from pa_x64_asm import (
     x64_shl_imm,
     x64_sse_binop,
     x64_sse_cmp,
+    x64_sse_cmp_ieee,
     x64_sse_sqrt_rax,
     x64_store_indexed64,
     x64_store_mem8,
@@ -253,10 +255,12 @@ def _f64_to_bits(v) -> int:
         sign = 1
         x = 0.0 - x
     exp = 1023
-    while x >= 2.0:
+    while x >= 2.0 and exp < 2047:
         x = x * 0.5
         exp = exp + 1
-    while x < 1.0:
+    if exp >= 2047:
+        return (sign << 63) | (2047 << 52)
+    while x < 1.0 and exp > 0:
         x = x * 2.0
         exp = exp - 1
     frac = int((x - 1.0) * 4503599627370496.0 + 0.5)
@@ -289,7 +293,25 @@ def _is_fast_ty(ic, ty) -> bool:
     return False
 
 
+def _is_fast_sys_prim(cnm) -> bool:
+    if cnm == "__pa_cli_argc" or cnm == "__pa_cli_arg" or cnm == "__pa_env_get" or cnm == "__pa_env_has":
+        return True
+    if cnm == "__pa_io_last_error" or cnm == "__pa_io_last_error_msg" or cnm == "__pa_io_write_stderr":
+        return True
+    if cnm == "__pa_stdin_read_line" or cnm == "__pa_stdin_read_all":
+        return True
+    if cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text" or cnm == "__pa_fs_write_bytes" or cnm == "__pa_fs_append_bytes":
+        return True
+    if cnm == "__pa_fs_exists" or cnm == "__pa_fs_is_dir" or cnm == "__pa_fs_is_file" or cnm == "__pa_fs_file_size":
+        return True
+    if cnm == "__pa_fs_remove" or cnm == "__pa_fs_mkdir" or cnm == "__pa_fs_rename":
+        return True
+    return False
+
+
 def _is_fast_prim(cnm) -> bool:
+    if _is_fast_sys_prim(cnm):
+        return True
     if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_bytes_from_view":
         return True
     if cnm == "__pa_bytes_new" or cnm == "__pa_bytes_append_view" or cnm == "__pa_bytes_cmp":
@@ -298,7 +320,7 @@ def _is_fast_prim(cnm) -> bool:
         return True
     if cnm == "__pa_sb_new" or cnm == "__pa_sb_push" or cnm == "__pa_sb_push_byte":
         return True
-    if cnm == "__pa_sb_push_i64" or cnm == "__pa_sb_push_bool" or cnm == "__pa_sb_len":
+    if cnm == "__pa_sb_push_i64" or cnm == "__pa_sb_push_f64" or cnm == "__pa_sb_push_bool" or cnm == "__pa_sb_len":
         return True
     if cnm == "__pa_sb_clear" or cnm == "__pa_sb_view" or cnm == "__pa_sb_to_str":
         return True
@@ -501,7 +523,7 @@ def _emit_int_cmp(b, opk) -> void:
 
 
 def _emit_f64_cmp(b, opk) -> void:
-    x64_sse_cmp(mut(b), lut_x64_f64_cc(opk))
+    x64_sse_cmp_ieee(mut(b), lut_x64_f64_cc(opk))
 
 
 def _emit_int_binop(b, opk, is_uns) -> void:
@@ -761,7 +783,8 @@ def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
     ex = int(nd.extra_start)
     nargs = int(nd.extra_len)
     if cnm == "__pa_io_set_err":
-        x64_mov_ri(mut(dcg.buf), RAX, 0)
+        _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=2)
+        x64_call_name(mut(dcg.buf), "__rt_io_set_err_msg")
         return 1
     if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_sb_view":
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
@@ -780,7 +803,55 @@ def _emit_dev_prim_call(src, ctx, ic, dcg, nd, cnm) -> int:
         x64_mov_ri(mut(dcg.buf), RCX, 0)
         x64_store_mem64(mut(dcg.buf), RAX, 8, RCX)
         return 1
+    if cnm == "__pa_fs_exists" or cnm == "__pa_fs_is_dir" or cnm == "__pa_fs_is_file" or cnm == "__pa_fs_file_size":
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+        x64_mov_rr(mut(dcg.buf), RDI, RAX)
+        kind = 0 if cnm == "__pa_fs_exists" else (1 if cnm == "__pa_fs_is_dir" else (2 if cnm == "__pa_fs_is_file" else 3))
+        x64_mov_ri(mut(dcg.buf), RSI, kind)
+        x64_call_name(mut(dcg.buf), "__rt_fs_stat_query")
+        return 1
+    if _emit_dev_sys_prim_rt(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
+        return 1
     return _emit_dev_prim_rt_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs)
+
+
+def _emit_dev_sys_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
+    rt = ""
+    if cnm == "__pa_cli_argc":
+        rt = "__rt_cli_argc"
+    elif cnm == "__pa_cli_arg":
+        rt = "__rt_cli_arg"
+    elif cnm == "__pa_env_get":
+        rt = "__rt_env_get"
+    elif cnm == "__pa_env_has":
+        rt = "__rt_env_has"
+    elif cnm == "__pa_io_last_error":
+        rt = "__rt_io_last_error"
+    elif cnm == "__pa_io_last_error_msg":
+        rt = "__rt_io_last_error_msg"
+    elif cnm == "__pa_io_write_stderr":
+        rt = "__rt_io_write_stderr"
+    elif cnm == "__pa_stdin_read_line":
+        rt = "__rt_stdin_read_line"
+    elif cnm == "__pa_stdin_read_all":
+        rt = "__rt_stdin_read_all"
+    elif cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text":
+        rt = "__rt_fs_read_file"
+    elif cnm == "__pa_fs_write_bytes":
+        rt = "__rt_fs_write_bytes"
+    elif cnm == "__pa_fs_append_bytes":
+        rt = "__rt_fs_append_bytes"
+    elif cnm == "__pa_fs_remove":
+        rt = "__rt_fs_remove"
+    elif cnm == "__pa_fs_mkdir":
+        rt = "__rt_fs_mkdir"
+    elif cnm == "__pa_fs_rename":
+        rt = "__rt_fs_rename"
+    if len(rt) == 0:
+        return 0
+    _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
+    x64_call_name(mut(dcg.buf), rt)
+    return 1
 
 
 def _emit_dev_prim_rt_call(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
@@ -793,6 +864,8 @@ def _emit_dev_prim_rt_call(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
         rt = "__rt_sb_push_byte"
     elif cnm == "__pa_sb_push_i64":
         rt = "__rt_sb_push_i64"
+    elif cnm == "__pa_sb_push_f64":
+        rt = "__rt_sb_push_f64"
     elif cnm == "__pa_sb_push_bool":
         rt = "__rt_sb_push_bool"
     elif cnm == "__pa_bytes_cmp":
@@ -954,8 +1027,12 @@ def _emit_struct_ctor(src, ctx, ic, dcg, nd, st_id) -> void:
         if fidx >= 0 and fidx < nf:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=vid)
             ft = int(ic.fields[fs + fidx].ty)
+            vtg = int(ctx.nodes[vid].tag)
             if is_float_ty(ft):
                 _coerce_rax(mut(dcg.buf), int(ic.expr_ty[vid]), TY_F64)
+            elif is_vec_ty(ft) and (vtg == ND_NAME or vtg == ND_ATTR or vtg == ND_SUBSCRIPT):
+                x64_mov_rr(mut(dcg.buf), RDI, RAX)
+                x64_call_name(mut(dcg.buf), "__rt_str_clone" if ft == TY_VEC_BASE + TY_U8 else "__rt_vec_clone")
             x64_load_mem64(mut(dcg.buf), RDI, 4, 0)
             x64_store_mem64(mut(dcg.buf), RDI, fidx * 8, RAX)
     x64_pop(mut(dcg.buf), RAX)
@@ -1723,6 +1800,7 @@ def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
     )
     elf64_emit_runtime_and_start(mut(dcg.buf))
     elf64_emit_stage6f_rt(mut(dcg.buf))
+    elf64_emit_stage6g_sys(mut(dcg.buf))
     reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:
