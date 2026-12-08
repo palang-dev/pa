@@ -17,6 +17,7 @@ All routines preserve SysV AMD64 callee-saved GPRs (RBX, R12..R15) and emit
 """
 
 from pa_dev_col import emit_stage17_col_rt
+from pa_dev_nn import emit_stage24_nn_rt
 from pa_tables import sym_set
 from pa_x64_asm import (
     CC_A,
@@ -1318,3 +1319,4 @@ def emit_stage12_simd_rt(b) -> void:
     _emit_csv_next_row_cols(mut(b))
     _emit_csv_next_batch_i64_2(mut(b))
     emit_stage17_col_rt(mut(b))
+    emit_stage24_nn_rt(mut(b))

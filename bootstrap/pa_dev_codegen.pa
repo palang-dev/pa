@@ -630,7 +630,7 @@ def _emit_dev_method_call(src, ctx, ic, dcg, nd) -> void:
     if recv_ty == TY_PROC_CMD:
         _emit_dev_proc_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_nid=int(cal.a))
         return
-    if is_str_ty(recv_ty):
+    if is_str_ty(recv_ty) and meth != "append" and meth != "pop" and meth != "clear":
         _emit_dev_str_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_nid=int(cal.a))
         return
     is_u8 = _is_byte_seq_ty(recv_ty)

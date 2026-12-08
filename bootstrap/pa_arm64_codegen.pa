@@ -483,6 +483,21 @@ def _a64_simd_rt_col(ic, base, ps, pn, rt) -> str_view:
     return _a64_simd_rt_col6(base, rt)
 
 
+def _a64_simd_rt_nn(ic, base, ps, pn, rt) -> str_view:
+    if pn != 5 or rt != TY_F64 or not _a64_is_byte_seq(int(ic.params[ps].ty)):
+        return ""
+    p2 = int(ic.params[ps + 2].ty)
+    if base == "dot_f32_bytes":
+        return "__rt_nn_dot_f32_bytes" if _a64_is_byte_seq(p2) else ""
+    if base == "dot_f32_f64":
+        return "__rt_nn_dot_f32_f64" if _a64_is_f64_seq(p2) else ""
+    if base == "dot_q4_0_f32":
+        return "__rt_nn_dot_q4_0_f32" if _a64_is_byte_seq(p2) else ""
+    if base == "dot_q4_0_q8_0":
+        return "__rt_nn_dot_q4_0_q8_0" if _a64_is_byte_seq(p2) else ""
+    return ""
+
+
 def _a64_simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     base = _a64_strip_mod_prefix(cnm)
     if len(base) == 0 or fi < 0 or fi >= len(ic.funcs):
@@ -497,6 +512,9 @@ def _a64_simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     rc = _a64_simd_rt_col(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
     if len(rc) > 0:
         return rc
+    rn = _a64_simd_rt_nn(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(rn) > 0:
+        return rn
     if base == "sum_i64" and pn == 1 and (rt == TY_I64 or rt == TY_U64):
         return "__rt_simd_sum_i64" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
     if base == "count_gt_i64" and pn == 2 and rt == TY_I64:

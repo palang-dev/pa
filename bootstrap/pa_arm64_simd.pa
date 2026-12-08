@@ -99,6 +99,7 @@ from pa_arm64_asm import (
     a64_umov_x_d,
 )
 from pa_arm64_col import emit_stage18_a64_col_rt
+from pa_arm64_nn import emit_stage24_a64_nn_rt
 from pa_tables import sym_set
 
 
@@ -607,3 +608,4 @@ def emit_arm64_simd_rt(b) -> void:
     _emit_a64_matmul_f64(mut(b))
     _emit_a64_find_byte(mut(b))
     emit_stage18_a64_col_rt(mut(b))
+    emit_stage24_a64_nn_rt(mut(b))

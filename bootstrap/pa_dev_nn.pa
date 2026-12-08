@@ -1,0 +1,684 @@
+"""Stage 24 pure-Pa Linux x86-64 AVX2+FMA neural & quantized MatVec micro-kernels (`libpa.nn`).
+
+Provides runtime-CPUID-dispatched zero-frame AVX2+FMA leaf kernels with automatic
+SSE2/scalar fallback (zero F16C or AVX-VNNI hardware requirement):
+  - __rt_nn_dot_f32_bytes(a_buf, a_off, b_buf, b_off, n) -> f64 bits
+  - __rt_nn_dot_f32_f64(w_buf, w_off, x_vec, x_off, n) -> f64 bits
+  - __rt_nn_dot_q4_0_f32(w_buf, w_off, x_buf, x_off, n) -> f64 bits
+  - __rt_nn_dot_q4_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> f64 bits
+
+All routines use caller-saved GPRs only (zero callee-saved spills) and emit
+`vzeroupper` before returning to SSE2/scalar code.
+"""
+
+from pa_tables import sym_set
+from pa_x64_asm import (
+    CC_E,
+    CC_G,
+    CC_GE,
+    CC_L,
+    CC_LE,
+    CC_NE,
+    R8,
+    R9,
+    R10,
+    R11,
+    RAX,
+    RCX,
+    RDI,
+    RDX,
+    RSI,
+    x64_add_ri,
+    x64_add_rr,
+    x64_align_loop,
+    x64_and_ri,
+    x64_bind_lbl,
+    x64_call_name,
+    x64_cmp_ri,
+    x64_cvtsi2sd,
+    x64_imul_rr,
+    x64_jcc,
+    x64_jmp,
+    x64_load_mem8z,
+    x64_load_mem16z,
+    x64_load_mem64,
+    x64_mov_ri,
+    x64_mov_rr,
+    x64_movq_gpr_xmm,
+    x64_movq_xmm_gpr,
+    x64_movsd_load,
+    x64_new_lbl,
+    x64_or_rr,
+    x64_ret,
+    x64_shl_imm,
+    x64_shr_imm,
+    x64_sse_op_rr,
+    x64_sub_ri,
+    x64_test_rr,
+    x64_u8,
+    x64_vex_mem,
+    x64_vex_rr,
+    x64_vzeroupper,
+)
+
+
+def _vxorps_zero(b, y) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=y, l=1, pp=0, op=0x57, reg=y, rm=y)
+
+
+def _vxorpd_zero(b, y) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=y, l=1, pp=1, op=0x57, reg=y, rm=y)
+
+
+def _vmovups_ld(b, y, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=0, l=1, pp=0, op=0x10, reg=y, base=base, disp=disp)
+
+
+def _vmovdqu_ld128(b, x, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=2, op=0x6F, reg=x, base=base, disp=disp)
+
+
+def _vmovdqu_ld256(b, y, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=0, l=1, pp=2, op=0x6F, reg=y, base=base, disp=disp)
+
+
+def _vfmadd231ps_m(b, yd, ys, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0xB8, reg=yd, base=base, disp=disp)
+
+
+def _vfmadd231ps_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0xB8, reg=yd, rm=ym)
+
+
+def _vmulps_m(b, yd, ys, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=0, op=0x59, reg=yd, base=base, disp=disp)
+
+
+def _vaddps_r(b, yd, ys, ym, wide) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=wide, pp=0, op=0x58, reg=yd, rm=ym)
+
+
+def _vhaddps_128(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=3, op=0x7C, reg=xd, rm=xm)
+
+
+def _vcvtps2pd_m(b, yd, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=0, l=1, pp=0, op=0x5A, reg=yd, base=base, disp=disp)
+
+
+def _vfmadd231pd_m(b, yd, ys, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=2, w=1, vvvv=ys, l=1, pp=1, op=0xB8, reg=yd, base=base, disp=disp)
+
+
+def _vaddpd_r(b, yd, ys, ym, wide) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=wide, pp=1, op=0x58, reg=yd, rm=ym)
+
+
+def _vhaddpd_128(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=1, op=0x7C, reg=xd, rm=xm)
+
+
+def _vextractf128(b, xd, ys, imm8) -> void:
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=0, l=1, pp=1, op=0x19, reg=ys, rm=xd)
+    x64_u8(mut(b), imm8)
+
+
+def _vinserti128(b, yd, ys, xm, imm8) -> void:
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=ys, l=1, pp=1, op=0x38, reg=yd, rm=xm)
+    x64_u8(mut(b), imm8)
+
+
+def _vcvtss2sd_r(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=2, op=0x5A, reg=xd, rm=xm)
+
+
+def _vmulss_r(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=2, op=0x59, reg=xd, rm=xm)
+
+
+def _vmovd_xmm_gpr(b, xd, gpr) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=1, op=0x6E, reg=xd, rm=gpr)
+
+
+def _vbroadcastss_r(b, yd, xm) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=0, l=1, pp=1, op=0x18, reg=yd, rm=xm)
+
+
+def _vpbroadcastb_r(b, yd, xm, wide) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=0, l=wide, pp=1, op=0x78, reg=yd, rm=xm)
+
+
+def _vpbroadcastw_r(b, yd, xm) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=0, l=1, pp=1, op=0x79, reg=yd, rm=xm)
+
+
+def _vpand_128(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=1, op=0xDB, reg=xd, rm=xm)
+
+
+def _vpsrlw_imm128(b, xd, xm, imm8) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xd, l=0, pp=1, op=0x71, reg=2, rm=xm)
+    x64_u8(mut(b), imm8)
+
+
+def _vpsrldq_imm128(b, xd, xm, imm8) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xd, l=0, pp=1, op=0x73, reg=3, rm=xm)
+    x64_u8(mut(b), imm8)
+
+
+def _vpsubb_128(b, xd, xs, xm) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=xs, l=0, pp=1, op=0xF8, reg=xd, rm=xm)
+
+
+def _vpmovsxbd_256(b, yd, xm) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=0, l=1, pp=1, op=0x21, reg=yd, rm=xm)
+
+
+def _vpmaddubsw_256(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0x04, reg=yd, rm=ym)
+
+
+def _vpsubw_256(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xF9, reg=yd, rm=ym)
+
+
+def _vpmaddwd_256(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xF5, reg=yd, rm=ym)
+
+
+def _vcvtdq2ps_256(b, yd, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=1, pp=0, op=0x5B, reg=yd, rm=ym)
+
+
+def _sse_cvtss2sd_m0(b, xd, base) -> void:
+    # cvtss2sd xd, dword ptr [base]  ((base & 7) must not be 4 or 5)
+    x64_u8(mut(b), 0xF3)
+    if xd >= 8 or base >= 8:
+        x64_u8(mut(b), 0x40 | ((1 if xd >= 8 else 0) << 2) | (1 if base >= 8 else 0))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x5A)
+    x64_u8(mut(b), ((xd & 7) << 3) | (base & 7))
+
+
+def _sse_cvtss2sd_rr(b, xd, xs) -> void:
+    x64_u8(mut(b), 0xF3)
+    if xd >= 8 or xs >= 8:
+        x64_u8(mut(b), 0x40 | ((1 if xd >= 8 else 0) << 2) | (1 if xs >= 8 else 0))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x5A)
+    x64_u8(mut(b), 0xC0 | ((xd & 7) << 3) | (xs & 7))
+
+
+def _sse_movd_xmm_gpr(b, xd, gpr) -> void:
+    x64_u8(mut(b), 0x66)
+    if xd >= 8 or gpr >= 8:
+        x64_u8(mut(b), 0x40 | ((1 if xd >= 8 else 0) << 2) | (1 if gpr >= 8 else 0))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6E)
+    x64_u8(mut(b), 0xC0 | ((xd & 7) << 3) | (gpr & 7))
+
+
+def _emit_check_avx2(b, lbl_scalar) -> void:
+    x64_call_name(mut(b), "__rt_has_avx2_fma")
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_scalar)
+
+
+def _emit_hsum_ymm0_f32_to_xmm0_f64(b) -> void:
+    _vextractf128(mut(b), 1, 0, 1)
+    _vaddps_r(b=mut(b), yd=0, ys=0, ym=1, wide=0)
+    _vhaddps_128(mut(b), 0, 0, 0)
+    _vhaddps_128(mut(b), 0, 0, 0)
+    _vcvtss2sd_r(mut(b), 0, 0, 0)
+    x64_vzeroupper(mut(b))
+
+
+def _emit_nn_f16_to_f32_bits(b) -> void:
+    # Leaf helper: RAX=u16 -> RAX=f32 bits; clobbers only R10, R11 (preserves RDI..R9 & XMM/YMM)
+    sym_set(mut(b.fn_offs), "__rt_nn_f16_to_f32_bits", len(b.code))
+    lbl_zero = x64_new_lbl(mut(b))
+    lbl_nan = x64_new_lbl(mut(b))
+    lbl_sz = x64_new_lbl(mut(b))
+    lbl_sub = x64_new_lbl(mut(b))
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_and_ri(mut(b), R10, 32768)
+    x64_shl_imm(mut(b), R10, 16)
+    x64_mov_rr(mut(b), R11, RAX)
+    x64_shr_imm(mut(b), R11, 10)
+    x64_and_ri(mut(b), R11, 31)
+    x64_and_ri(mut(b), RAX, 1023)
+    x64_cmp_ri(mut(b), R11, 0)
+    x64_jcc(mut(b), CC_E, lbl_zero)
+    x64_cmp_ri(mut(b), R11, 31)
+    x64_jcc(mut(b), CC_E, lbl_nan)
+    x64_add_ri(mut(b), R11, 112)
+    x64_shl_imm(mut(b), R11, 23)
+    x64_shl_imm(mut(b), RAX, 13)
+    x64_or_rr(mut(b), RAX, R11)
+    x64_or_rr(mut(b), RAX, R10)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_zero)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_sz)
+    x64_mov_ri(mut(b), R11, 113)
+    x64_bind_lbl(mut(b), lbl_sub)
+    x64_shl_imm(mut(b), RAX, 1)
+    x64_sub_ri(mut(b), R11, 1)
+    x64_mov_rr(mut(b), R9, RAX)
+    x64_and_ri(mut(b), R9, 1024)
+    x64_cmp_ri(mut(b), R9, 0)
+    x64_jcc(mut(b), CC_E, lbl_sub)
+    x64_and_ri(mut(b), RAX, 1023)
+    x64_shl_imm(mut(b), RAX, 13)
+    x64_shl_imm(mut(b), R11, 23)
+    x64_or_rr(mut(b), RAX, R11)
+    x64_or_rr(mut(b), RAX, R10)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_sz)
+    x64_mov_rr(mut(b), RAX, R10)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_nan)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
+def _emit_nn_dot_f32_bytes(b) -> void:
+    # (a_buf=rdi, a_off=rsi, b_buf=rdx, b_off=rcx, n=r8) -> rax (f64 bits)
+    sym_set(mut(b.fn_offs), "__rt_nn_dot_f32_bytes", len(b.code))
+    x64_load_mem64(mut(b), RDI, RDI, 0)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_load_mem64(mut(b), RSI, RDX, 0)
+    x64_add_rr(mut(b), RSI, RCX)
+    x64_mov_rr(mut(b), RCX, R8)
+    lbl_sc = x64_new_lbl(mut(b))
+    lbl_v16 = x64_new_lbl(mut(b))
+    lbl_v8 = x64_new_lbl(mut(b))
+    lbl_hs = x64_new_lbl(mut(b))
+    lbl_tl = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    _emit_check_avx2(mut(b), lbl_sc)
+    _vxorps_zero(mut(b), 0)
+    _vxorps_zero(mut(b), 1)
+    x64_align_loop(mut(b), 16)
+    x64_bind_lbl(mut(b), lbl_v16)
+    x64_cmp_ri(mut(b), RCX, 16)
+    x64_jcc(mut(b), CC_L, lbl_v8)
+    _vmovups_ld(mut(b), 2, RDI, 0)
+    _vmovups_ld(mut(b), 3, RDI, 32)
+    _vfmadd231ps_m(mut(b), 0, 2, RSI, 0)
+    _vfmadd231ps_m(mut(b), 1, 3, RSI, 32)
+    x64_add_ri(mut(b), RDI, 64)
+    x64_add_ri(mut(b), RSI, 64)
+    x64_sub_ri(mut(b), RCX, 16)
+    x64_jmp(mut(b), lbl_v16)
+    x64_bind_lbl(mut(b), lbl_v8)
+    _vaddps_r(b=mut(b), yd=0, ys=0, ym=1, wide=1)
+    x64_cmp_ri(mut(b), RCX, 8)
+    x64_jcc(mut(b), CC_L, lbl_hs)
+    _vmovups_ld(mut(b), 2, RDI, 0)
+    _vfmadd231ps_m(mut(b), 0, 2, RSI, 0)
+    x64_add_ri(mut(b), RDI, 32)
+    x64_add_ri(mut(b), RSI, 32)
+    x64_sub_ri(mut(b), RCX, 8)
+    x64_bind_lbl(mut(b), lbl_hs)
+    _emit_hsum_ymm0_f32_to_xmm0_f64(mut(b))
+    x64_jmp(mut(b), lbl_tl)
+    x64_bind_lbl(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 0, RAX)
+    x64_bind_lbl(mut(b), lbl_tl)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_dn)
+    _sse_cvtss2sd_m0(mut(b), 1, RDI)
+    _sse_cvtss2sd_m0(mut(b), 2, RSI)
+    x64_sse_op_rr(mut(b), 0x59, 1, 2)
+    x64_sse_op_rr(mut(b), 0x58, 0, 1)
+    x64_add_ri(mut(b), RDI, 4)
+    x64_add_ri(mut(b), RSI, 4)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_tl)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
+def _emit_nn_dot_f32_f64(b) -> void:
+    # (w_buf=rdi, w_off=rsi, x_vec=rdx, x_off=rcx, n=r8) -> rax (f64 bits)
+    sym_set(mut(b.fn_offs), "__rt_nn_dot_f32_f64", len(b.code))
+    x64_load_mem64(mut(b), RDI, RDI, 0)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_load_mem64(mut(b), RSI, RDX, 0)
+    x64_shl_imm(mut(b), RCX, 3)
+    x64_add_rr(mut(b), RSI, RCX)
+    x64_mov_rr(mut(b), RCX, R8)
+    lbl_sc = x64_new_lbl(mut(b))
+    lbl_v8 = x64_new_lbl(mut(b))
+    lbl_v4 = x64_new_lbl(mut(b))
+    lbl_hs = x64_new_lbl(mut(b))
+    lbl_tl = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    _emit_check_avx2(mut(b), lbl_sc)
+    _vxorpd_zero(mut(b), 0)
+    _vxorpd_zero(mut(b), 1)
+    x64_align_loop(mut(b), 16)
+    x64_bind_lbl(mut(b), lbl_v8)
+    x64_cmp_ri(mut(b), RCX, 8)
+    x64_jcc(mut(b), CC_L, lbl_v4)
+    _vcvtps2pd_m(mut(b), 2, RDI, 0)
+    _vcvtps2pd_m(mut(b), 3, RDI, 16)
+    _vfmadd231pd_m(mut(b), 0, 2, RSI, 0)
+    _vfmadd231pd_m(mut(b), 1, 3, RSI, 32)
+    x64_add_ri(mut(b), RDI, 32)
+    x64_add_ri(mut(b), RSI, 64)
+    x64_sub_ri(mut(b), RCX, 8)
+    x64_jmp(mut(b), lbl_v8)
+    x64_bind_lbl(mut(b), lbl_v4)
+    _vaddpd_r(b=mut(b), yd=0, ys=0, ym=1, wide=1)
+    x64_cmp_ri(mut(b), RCX, 4)
+    x64_jcc(mut(b), CC_L, lbl_hs)
+    _vcvtps2pd_m(mut(b), 2, RDI, 0)
+    _vfmadd231pd_m(mut(b), 0, 2, RSI, 0)
+    x64_add_ri(mut(b), RDI, 16)
+    x64_add_ri(mut(b), RSI, 32)
+    x64_sub_ri(mut(b), RCX, 4)
+    x64_bind_lbl(mut(b), lbl_hs)
+    _vextractf128(mut(b), 1, 0, 1)
+    _vaddpd_r(b=mut(b), yd=0, ys=0, ym=1, wide=0)
+    _vhaddpd_128(mut(b), 0, 0, 0)
+    x64_vzeroupper(mut(b))
+    x64_jmp(mut(b), lbl_tl)
+    x64_bind_lbl(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 0, RAX)
+    x64_bind_lbl(mut(b), lbl_tl)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_dn)
+    _sse_cvtss2sd_m0(mut(b), 1, RDI)
+    x64_movsd_load(mut(b), 2, RSI, 0)
+    x64_sse_op_rr(mut(b), 0x59, 1, 2)
+    x64_sse_op_rr(mut(b), 0x58, 0, 1)
+    x64_add_ri(mut(b), RDI, 4)
+    x64_add_ri(mut(b), RSI, 8)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_tl)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
+def _emit_q4_f32_scalar_fallback(b, lbl_sc) -> void:
+    # RDI=w_ptr, RSI=x_ptr, RCX=nb; uses RDX, R8, R9, R10, R11, XMM0..4
+    lbl_blk = x64_new_lbl(mut(b))
+    lbl_in = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 0, RAX)
+    x64_bind_lbl(mut(b), lbl_blk)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_dn)
+    x64_load_mem16z(mut(b), RAX, RDI, 0)
+    x64_call_name(mut(b), "__rt_nn_f16_to_f32_bits")
+    _sse_movd_xmm_gpr(mut(b), 4, RAX)
+    _sse_cvtss2sd_rr(mut(b), 4, 4)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 1, RAX)
+    x64_add_ri(mut(b), RDI, 2)
+    x64_mov_ri(mut(b), R8, 16)
+    x64_bind_lbl(mut(b), lbl_in)
+    x64_load_mem8z(mut(b), RAX, RDI, 0)
+    x64_mov_rr(mut(b), RDX, RAX)
+    x64_and_ri(mut(b), RDX, 15)
+    x64_sub_ri(mut(b), RDX, 8)
+    x64_cvtsi2sd(mut(b), 2, RDX)
+    _sse_cvtss2sd_m0(mut(b), 3, RSI)
+    x64_sse_op_rr(mut(b), 0x59, 2, 3)
+    x64_sse_op_rr(mut(b), 0x58, 1, 2)
+    x64_shr_imm(mut(b), RAX, 4)
+    x64_sub_ri(mut(b), RAX, 8)
+    x64_cvtsi2sd(mut(b), 2, RAX)
+    x64_mov_rr(mut(b), R10, RSI)
+    x64_add_ri(mut(b), R10, 64)
+    _sse_cvtss2sd_m0(mut(b), 3, R10)
+    x64_sse_op_rr(mut(b), 0x59, 2, 3)
+    x64_sse_op_rr(mut(b), 0x58, 1, 2)
+    x64_add_ri(mut(b), RDI, 1)
+    x64_add_ri(mut(b), RSI, 4)
+    x64_sub_ri(mut(b), R8, 1)
+    x64_cmp_ri(mut(b), R8, 0)
+    x64_jcc(mut(b), CC_G, lbl_in)
+    x64_sse_op_rr(mut(b), 0x59, 1, 4)
+    x64_sse_op_rr(mut(b), 0x58, 0, 1)
+    x64_add_ri(mut(b), RSI, 64)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_blk)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
+def _emit_f16_to_f32_inline(b) -> void:
+    # Fast inline f16 (RAX=u16) -> f32 bits (RAX); normal numbers take 0 calls (7 insns).
+    # Falls back to __rt_nn_f16_to_f32_bits only for 0/subnormal/Inf/NaN.
+    lbl_slow = x64_new_lbl(mut(b))
+    lbl_ok = x64_new_lbl(mut(b))
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_and_ri(mut(b), R10, 32767)
+    x64_cmp_ri(mut(b), R10, 1024)
+    x64_jcc(mut(b), CC_L, lbl_slow)
+    x64_cmp_ri(mut(b), R10, 31744)
+    x64_jcc(mut(b), CC_GE, lbl_slow)
+    x64_and_ri(mut(b), RAX, 32768)
+    x64_shl_imm(mut(b), RAX, 16)
+    x64_add_ri(mut(b), R10, 114688)
+    x64_shl_imm(mut(b), R10, 13)
+    x64_or_rr(mut(b), RAX, R10)
+    x64_jmp(mut(b), lbl_ok)
+    x64_bind_lbl(mut(b), lbl_slow)
+    x64_call_name(mut(b), "__rt_nn_f16_to_f32_bits")
+    x64_bind_lbl(mut(b), lbl_ok)
+
+
+def _emit_nn_dot_q4_0_f32(b) -> void:
+    # (w_buf=rdi, w_off=rsi, x_buf=rdx, x_off=rcx, n=r8) -> rax (f64 bits)
+    sym_set(mut(b.fn_offs), "__rt_nn_dot_q4_0_f32", len(b.code))
+    x64_load_mem64(mut(b), RDI, RDI, 0)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_load_mem64(mut(b), RSI, RDX, 0)
+    x64_add_rr(mut(b), RSI, RCX)
+    x64_mov_rr(mut(b), RCX, R8)
+    x64_shr_imm(mut(b), RCX, 5)
+    lbl_sc = x64_new_lbl(mut(b))
+    lbl_blk = x64_new_lbl(mut(b))
+    lbl_hs = x64_new_lbl(mut(b))
+    _emit_check_avx2(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 15)
+    _vmovd_xmm_gpr(mut(b), 7, RAX)
+    _vpbroadcastb_r(b=mut(b), yd=7, xm=7, wide=0)
+    x64_mov_ri(mut(b), RAX, 8)
+    _vmovd_xmm_gpr(mut(b), 8, RAX)
+    _vpbroadcastb_r(b=mut(b), yd=8, xm=8, wide=0)
+    _vxorps_zero(mut(b), 0)
+    x64_align_loop(mut(b), 16)
+    x64_bind_lbl(mut(b), lbl_blk)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_hs)
+    x64_load_mem16z(mut(b), RAX, RDI, 0)
+    _emit_f16_to_f32_inline(mut(b))
+    _vmovd_xmm_gpr(mut(b), 6, RAX)
+    _vbroadcastss_r(mut(b), 6, 6)
+    _vmovdqu_ld128(mut(b), 2, RDI, 2)
+    _vpand_128(mut(b), 3, 2, 7)
+    _vpsrlw_imm128(mut(b), 4, 2, 4)
+    _vpand_128(mut(b), 4, 4, 7)
+    _vpsubb_128(mut(b), 3, 3, 8)
+    _vpsubb_128(mut(b), 4, 4, 8)
+    _vpmovsxbd_256(mut(b), 1, 3)
+    _vcvtdq2ps_256(mut(b), 1, 1)
+    _vmulps_m(mut(b), 5, 1, RSI, 0)
+    _vpsrldq_imm128(mut(b), 3, 3, 8)
+    _vpmovsxbd_256(mut(b), 1, 3)
+    _vcvtdq2ps_256(mut(b), 1, 1)
+    _vfmadd231ps_m(mut(b), 5, 1, RSI, 32)
+    _vpmovsxbd_256(mut(b), 1, 4)
+    _vcvtdq2ps_256(mut(b), 1, 1)
+    _vfmadd231ps_m(mut(b), 5, 1, RSI, 64)
+    _vpsrldq_imm128(mut(b), 4, 4, 8)
+    _vpmovsxbd_256(mut(b), 1, 4)
+    _vcvtdq2ps_256(mut(b), 1, 1)
+    _vfmadd231ps_m(mut(b), 5, 1, RSI, 96)
+    _vfmadd231ps_r(mut(b), 0, 5, 6)
+    x64_add_ri(mut(b), RDI, 18)
+    x64_add_ri(mut(b), RSI, 128)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_blk)
+    x64_bind_lbl(mut(b), lbl_hs)
+    _emit_hsum_ymm0_f32_to_xmm0_f64(mut(b))
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+    _emit_q4_f32_scalar_fallback(mut(b), lbl_sc)
+
+
+def _emit_q4_q8_block_avx2(b, acc_y, w_disp, q_disp) -> void:
+    # Expects ymm12=0x0F (128b), ymm13=0x08 (256b), ymm14=i16(1) (256b)
+    x64_load_mem16z(mut(b), RAX, RDI, w_disp)
+    _emit_f16_to_f32_inline(mut(b))
+    _vmovd_xmm_gpr(mut(b), 6, RAX)
+    x64_load_mem16z(mut(b), RAX, RSI, q_disp)
+    _emit_f16_to_f32_inline(mut(b))
+    _vmovd_xmm_gpr(mut(b), 7, RAX)
+    _vmulss_r(mut(b), 6, 6, 7)
+    _vbroadcastss_r(mut(b), 6, 6)
+    _vmovdqu_ld128(mut(b), 2, RDI, w_disp + 2)
+    _vpand_128(mut(b), 3, 2, 12)
+    _vpsrlw_imm128(mut(b), 4, 2, 4)
+    _vpand_128(mut(b), 4, 4, 12)
+    _vinserti128(mut(b), 3, 3, 4, 1)
+    _vmovdqu_ld256(mut(b), 5, RSI, q_disp + 2)
+    _vpmaddubsw_256(mut(b), 7, 3, 5)
+    _vpmaddubsw_256(mut(b), 8, 13, 5)
+    _vpsubw_256(mut(b), 7, 7, 8)
+    _vpmaddwd_256(mut(b), 7, 7, 14)
+    _vcvtdq2ps_256(mut(b), 7, 7)
+    _vfmadd231ps_r(mut(b), acc_y, 7, 6)
+
+
+def _emit_q4_q8_scalar_fallback(b, lbl_sc) -> void:
+    # RDI=w_ptr, RSI=q8_ptr, RCX=nb
+    lbl_blk = x64_new_lbl(mut(b))
+    lbl_in = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 0, RAX)
+    x64_bind_lbl(mut(b), lbl_blk)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_dn)
+    x64_load_mem16z(mut(b), RAX, RDI, 0)
+    x64_call_name(mut(b), "__rt_nn_f16_to_f32_bits")
+    _sse_movd_xmm_gpr(mut(b), 2, RAX)
+    _sse_cvtss2sd_rr(mut(b), 2, 2)
+    x64_load_mem16z(mut(b), RAX, RSI, 0)
+    x64_call_name(mut(b), "__rt_nn_f16_to_f32_bits")
+    _sse_movd_xmm_gpr(mut(b), 3, RAX)
+    _sse_cvtss2sd_rr(mut(b), 3, 3)
+    x64_sse_op_rr(mut(b), 0x59, 2, 3)
+    x64_add_ri(mut(b), RDI, 2)
+    x64_add_ri(mut(b), RSI, 2)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_mov_ri(mut(b), R8, 16)
+    x64_bind_lbl(mut(b), lbl_in)
+    x64_load_mem8z(mut(b), RAX, RDI, 0)
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_and_ri(mut(b), R10, 15)
+    x64_sub_ri(mut(b), R10, 8)
+    x64_load_mem8z(mut(b), R11, RSI, 0)
+    x64_shl_imm(mut(b), R11, 56)
+    _sar_imm(mut(b), R11, 56)
+    x64_imul_rr(mut(b), R10, R11)
+    x64_add_rr(mut(b), RDX, R10)
+    x64_shr_imm(mut(b), RAX, 4)
+    x64_sub_ri(mut(b), RAX, 8)
+    x64_load_mem8z(mut(b), R11, RSI, 16)
+    x64_shl_imm(mut(b), R11, 56)
+    _sar_imm(mut(b), R11, 56)
+    x64_imul_rr(mut(b), RAX, R11)
+    x64_add_rr(mut(b), RDX, RAX)
+    x64_add_ri(mut(b), RDI, 1)
+    x64_add_ri(mut(b), RSI, 1)
+    x64_sub_ri(mut(b), R8, 1)
+    x64_cmp_ri(mut(b), R8, 0)
+    x64_jcc(mut(b), CC_G, lbl_in)
+    x64_cvtsi2sd(mut(b), 1, RDX)
+    x64_sse_op_rr(mut(b), 0x59, 1, 2)
+    x64_sse_op_rr(mut(b), 0x58, 0, 1)
+    x64_add_ri(mut(b), RSI, 16)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_blk)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
+def _sar_imm(b, reg, cnt) -> void:
+    # REX.W C1 /7 ib
+    x64_u8(mut(b), 0x49 if reg >= 8 else 0x48)
+    x64_u8(mut(b), 0xC1)
+    x64_u8(mut(b), 0xF8 | (reg & 7))
+    x64_u8(mut(b), cnt & 63)
+
+
+def _emit_nn_dot_q4_0_q8_0(b) -> void:
+    # (w_buf=rdi, w_off=rsi, q8_buf=rdx, q8_off=rcx, n=r8) -> rax (f64 bits)
+    sym_set(mut(b.fn_offs), "__rt_nn_dot_q4_0_q8_0", len(b.code))
+    x64_load_mem64(mut(b), RDI, RDI, 0)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_load_mem64(mut(b), RSI, RDX, 0)
+    x64_add_rr(mut(b), RSI, RCX)
+    x64_mov_rr(mut(b), RCX, R8)
+    x64_shr_imm(mut(b), RCX, 5)
+    lbl_sc = x64_new_lbl(mut(b))
+    lbl_b2 = x64_new_lbl(mut(b))
+    lbl_b1 = x64_new_lbl(mut(b))
+    lbl_hs = x64_new_lbl(mut(b))
+    _emit_check_avx2(mut(b), lbl_sc)
+    x64_mov_ri(mut(b), RAX, 15)
+    _vmovd_xmm_gpr(mut(b), 12, RAX)
+    _vpbroadcastb_r(b=mut(b), yd=12, xm=12, wide=0)
+    x64_mov_ri(mut(b), RAX, 8)
+    _vmovd_xmm_gpr(mut(b), 13, RAX)
+    _vpbroadcastb_r(b=mut(b), yd=13, xm=13, wide=1)
+    x64_mov_ri(mut(b), RAX, 1)
+    _vmovd_xmm_gpr(mut(b), 14, RAX)
+    _vpbroadcastw_r(mut(b), 14, 14)
+    _vxorps_zero(mut(b), 0)
+    _vxorps_zero(mut(b), 1)
+    x64_align_loop(mut(b), 16)
+    x64_bind_lbl(mut(b), lbl_b2)
+    x64_cmp_ri(mut(b), RCX, 2)
+    x64_jcc(mut(b), CC_L, lbl_b1)
+    _emit_q4_q8_block_avx2(mut(b), 0, 0, 0)
+    _emit_q4_q8_block_avx2(mut(b), 1, 18, 34)
+    x64_add_ri(mut(b), RDI, 36)
+    x64_add_ri(mut(b), RSI, 68)
+    x64_sub_ri(mut(b), RCX, 2)
+    x64_jmp(mut(b), lbl_b2)
+    x64_bind_lbl(mut(b), lbl_b1)
+    _vaddps_r(b=mut(b), yd=0, ys=0, ym=1, wide=1)
+    x64_cmp_ri(mut(b), RCX, 1)
+    x64_jcc(mut(b), CC_L, lbl_hs)
+    _emit_q4_q8_block_avx2(mut(b), 0, 0, 0)
+    x64_bind_lbl(mut(b), lbl_hs)
+    _emit_hsum_ymm0_f32_to_xmm0_f64(mut(b))
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+    _emit_q4_q8_scalar_fallback(mut(b), lbl_sc)
+
+
+def emit_stage24_nn_rt(b) -> void:
+    """Emit Stage 24 x86-64 AVX2+FMA neural & quantized MatVec micro-kernels."""
+    _emit_nn_f16_to_f32_bits(mut(b))
+    _emit_nn_dot_f32_bytes(mut(b))
+    _emit_nn_dot_f32_f64(mut(b))
+    _emit_nn_dot_q4_0_f32(mut(b))
+    _emit_nn_dot_q4_0_q8_0(mut(b))

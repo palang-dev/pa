@@ -408,7 +408,7 @@ def _emit_vec_grow(src, ic, cg, vp, p_cap, cap_r, el_ty, lg, lc) -> void:
 
 def emit_vec_append(src, ctx, ic, cg, recv_nid, val_nid) -> void:
     vty = int(ic.expr_ty[recv_nid])
-    el_ty = vec_elem_ty(vty)
+    el_ty = TY_U8 if vty == TY_BYTES else vec_elem_ty(vty)
     vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=val_nid)
     vr = cg_coerce(cg=mut(cg), r=vr, from_ty=int(ic.expr_ty[val_nid]), to_ty=el_ty)
@@ -1716,7 +1716,7 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
             return _emit_sb_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
         if rty == TY_PROC_CMD:
             return _emit_proc_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
-        if is_str_ty(rty):
+        if is_str_ty(rty) and meth != "append" and meth != "pop" and meth != "clear":
             return _emit_str_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), rty=rty, meth=meth, nd=nd)
         if meth == "append":
             emit_vec_append(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), val_nid=int(ctx.extra[int(nd.extra_start)]))
