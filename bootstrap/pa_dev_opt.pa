@@ -74,6 +74,7 @@ class DevOptFunc:
     var_id: SymTab
     loop_var_mut: SymTab
     struct_ro_var: SymTab
+    vec_data_reg: SymTab
 
 
 @struct
@@ -87,6 +88,8 @@ class _ScanState:
     weight: Vec[int]
     is_elig: Vec[int]
     is_f64: Vec[int]
+    is_seq: Vec[int]
+    loop_sub: Vec[int]
     is_struct: Vec[int]
     struct_bad: Vec[int]
     struct_src_vid: Vec[int]
@@ -352,6 +355,10 @@ def _scan_bin_or_sub(src, ctx, ic, st, opt, nd, tg, depth) -> void:
         at = int(ic.expr_ty[int(nd.a)])
         if is_map_ty(at) or int(ctx.nodes[int(nd.b)].tag) == ND_SLICE:
             _record_call(mut(st), mut(opt))
+        elif depth > 0 and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+            svid = sym_get_or(st.id_map, _ots(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)), -1)
+            if svid >= 0 and st.is_seq[svid] == 1:
+                st.loop_sub[svid] = 1
 
 
 def _scan_expr_list_or_ifexp(src, ctx, ic, st, opt, nd, tg, depth) -> void:
@@ -627,6 +634,32 @@ def _assign_one_var(st, opt, v, max_cs_slot, reg_start, reg_end, xmm_start, xmm_
     return 0
 
 
+def _assign_vec_data_regs(st, opt, max_cs_slot, reg_start, reg_end) -> void:
+    """Hoist loop-invariant `v.data` base pointer into a free GPR for immutable loop-indexed Vec/str."""
+    for v in range(len(st.names)):
+        if st.loop_sub[v] == 0 or st.first_pos[v] < 0:
+            continue
+        nm = st.names[v]
+        if sym_has(opt.vec_mut, nm) or sym_has(opt.var_reassigned, nm):
+            continue
+        s0 = st.first_pos[v]
+        e0 = st.last_pos[v]
+        no_call = not _interval_has_call(st.call_pos, s0, e0)
+        got = 0
+        if no_call:
+            for slot in range(5, max_cs_slot):
+                if _try_alloc_slot(reg_start=mut(reg_start), reg_end=mut(reg_end), slot=slot, s0=s0, e0=e0):
+                    sym_set(mut(opt.vec_data_reg), nm, _gpr_by_slot(slot))
+                    got = 1
+                    break
+        if got == 0:
+            for slot in range(5):
+                if _try_alloc_slot(reg_start=mut(reg_start), reg_end=mut(reg_end), slot=slot, s0=s0, e0=e0):
+                    sym_set(mut(opt.vec_data_reg), nm, _gpr_by_slot(slot))
+                    opt.used_mask = opt.used_mask | (1 << slot)
+                    break
+
+
 def _assign_lsra_regs(st, opt, pcount) -> void:
     """Priority-weighted Linear Scan into GPRs (R10/R11/R8/R9 caller-saved + RBX/R12..R15 callee-saved) & XMM8..XMM13."""
     nvars = len(st.names)
@@ -651,6 +684,7 @@ def _assign_lsra_regs(st, opt, pcount) -> void:
             xmm_start=mut(xmm_start),
             xmm_end=mut(xmm_end),
         )
+    _assign_vec_data_regs(st=st, opt=mut(opt), max_cs_slot=max_cs_slot, reg_start=mut(reg_start), reg_end=mut(reg_end))
     all_reg = 1
     for v in range(nvars):
         nm = st.names[v]
@@ -690,11 +724,12 @@ def opt_new() -> DevOptFunc:
         var_id=sym_new(32),
         loop_var_mut=sym_new(32),
         struct_ro_var=sym_new(16),
+        vec_data_reg=sym_new(16),
     )
 
 
 def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
-    """Run LSRA (GPR + XMM) + Leaf + Vec BCE + Zero-Copy Struct RO analysis for function `fi`."""
+    """Run LSRA (GPR + XMM) + Leaf + Vec BCE + Zero-Copy Struct RO + Vec.data Hoist analysis."""
     sym_clear(mut(opt.var_reg))
     sym_clear(mut(opt.var_xmm))
     sym_clear(mut(opt.vec_mut))
@@ -704,6 +739,7 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
     sym_clear(mut(opt.var_id))
     sym_clear(mut(opt.loop_var_mut))
     sym_clear(mut(opt.struct_ro_var))
+    sym_clear(mut(opt.vec_data_reg))
     opt.used_mask = 0
     opt.is_leaf = 1
     opt.all_in_regs = 0
@@ -718,6 +754,8 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
         weight=[],
         is_elig=[],
         is_f64=[],
+        is_seq=[],
+        loop_sub=[],
         is_struct=[],
         struct_bad=[],
         struct_src_vid=[],
@@ -743,7 +781,10 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.last_pos.append(0)
             st.weight.append(2)
             st.is_elig.append(1)
-            st.is_f64.append(1 if int(pr.ty) == TY_F64 else 0)
+            pt = int(pr.ty)
+            st.is_f64.append(1 if pt == TY_F64 else 0)
+            st.is_seq.append(1 if (is_vec_ty(pt) or is_str_ty(pt) or pt == TY_BYTES) else 0)
+            st.loop_sub.append(0)
             st.is_struct.append(0)
             st.struct_bad.append(1)
     li = int(ic.fn_local_head[fi])
@@ -759,8 +800,11 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.last_pos.append(-1)
             st.weight.append(0)
             st.is_elig.append(1)
-            st.is_f64.append(1 if int(loc.ty) == TY_F64 else 0)
-            st.is_struct.append(1 if is_struct_ty(int(loc.ty)) else 0)
+            lt = int(loc.ty)
+            st.is_f64.append(1 if lt == TY_F64 else 0)
+            st.is_seq.append(1 if (is_vec_ty(lt) or is_str_ty(lt) or lt == TY_BYTES) else 0)
+            st.loop_sub.append(0)
+            st.is_struct.append(1 if is_struct_ty(lt) else 0)
             st.struct_bad.append(0)
         li = int(ic.local_next[li])
     fnd = ctx.nodes[int(sig.node_id)]

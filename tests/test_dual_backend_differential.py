@@ -43,9 +43,16 @@ def pac_mini_env(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         "import sys, llvmlite.binding as llvm\n"
         "llvm.initialize_native_target()\n"
         "llvm.initialize_native_asmprinter()\n"
-        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
-        "mod.verify()\n"
         "tm = llvm.Target.from_default_triple().create_target_machine(opt=2, reloc='pic')\n"
+        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
+        "mod.triple = tm.triple\n"
+        "mod.data_layout = str(tm.target_data)\n"
+        "mod.verify()\n"
+        "try:\n"
+        "    pb = llvm.create_pass_builder(tm, llvm.create_pipeline_tuning_options(speed_level=2))\n"
+        "    pb.getModulePassManager().run(mod, pb)\n"
+        "except Exception:\n"
+        "    pass\n"
         "open(sys.argv[2], 'wb').write(tm.emit_object(mod))\n",
         encoding="utf-8",
     )
@@ -523,4 +530,83 @@ def main() -> int:
     return 0
 """
     _assert_dual_parity(pac_mini_env, tmp_path, "stage10_ro_map", src)
+
+
+def test_stage11_vec_data_hoist_and_llvm_dev_bce(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Verify Stage 11 Vec.data hoisting, reverse-eval call-safety, r = r <op> expr, and LLVM --mode dev static BCE."""
+    pac_mini_bin, _ir2obj = pac_mini_env
+    src = """\
+def mix_call(x) -> int:
+    return (x * 7 + 3) ^ (x >> 1)
+
+def main() -> int:
+    n = 64
+    a = [1.25] * n
+    b = [0.75] * n
+    s = 0.0
+    for i in range(n):
+        s = s + a[i] * b[i]
+    print(int(s * 100.0))
+
+    # Exercise hoisted str.ptr + reverse-eval call safety (caller-saved reg vs call in RHS)
+    msg = "stage11-hoist-and-reverse-eval-test"
+    acc = 17
+    for i in range(len(msg)):
+        c = int(msg[i])
+        acc = acc ^ (c + mix_call(i))
+        acc = acc + (i & 7)
+    print(acc)
+
+    # Exercise string equality direct-arg + reverse-arg
+    print(msg == "stage11-hoist-and-reverse-eval-test")
+    print("other" == msg)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage11_turbo", src)
+
+    # Verify pac_mini --mode dev --emit-ir omits @pa_rt_index_fault on proven-safe BCE loop
+    safe_p = tmp_path / "bce_safe.pa"
+    safe_p.write_text(
+        "def main() -> int:\n"
+        "    n = 32\n"
+        "    a = [2] * n\n"
+        "    s = 0\n"
+        "    for i in range(n):\n"
+        "        s = s + a[i]\n"
+        "    print(s)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    ir_out = tmp_path / "bce_safe.ll"
+    r = subprocess.run(
+        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "llvm", "--emit-ir", "-o", str(ir_out), str(safe_p)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    ir_txt = ir_out.read_text(encoding="utf-8")
+    assert "call void @pa_rt_index_fault" not in ir_txt
+
+    # Verify mutated Vec STILL emits @pa_rt_index_fault under --mode dev
+    mut_p = tmp_path / "bce_mut.pa"
+    mut_p.write_text(
+        "def main() -> int:\n"
+        "    a = [1, 2, 3]\n"
+        "    s = 0\n"
+        "    for i in range(len(a)):\n"
+        "        a.pop()\n"
+        "        s = s + a[i]\n"
+        "    return s\n",
+        encoding="utf-8",
+    )
+    ir_mut = tmp_path / "bce_mut.ll"
+    r2 = subprocess.run(
+        [str(pac_mini_bin), "build", "--mode", "dev", "--backend", "llvm", "--emit-ir", "-o", str(ir_mut), str(mut_p)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r2.returncode == 0, r2.stderr
+    assert "call void @pa_rt_index_fault" in ir_mut.read_text(encoding="utf-8")
 

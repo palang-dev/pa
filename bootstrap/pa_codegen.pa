@@ -1,6 +1,7 @@
 """Stage 3 Bootstrap pure-Pa Opaque-Pointer LLVM IR Emitter (StrBuf backend)."""
 
 from libpa.string import sb_clear, sb_new, sb_push, sb_push_int, sb_to_str, sb_view
+from pa_dev_opt import opt_analyze_func_into, opt_eval_const_int, opt_new
 from pa_tables import sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     ND_ASSIGN,
@@ -678,11 +679,41 @@ def _emit_bounds_guard(cg, vp, vty, ir_) -> void:
     cg_emit_lbl(mut(cg), l_ok)
 
 
-def _emit_one_elem_ptr(src, ctx, ic, cg, vp, vty, idx_nid) -> int:
+def _cg_is_bce_safe(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
+    if cg.dev_mode == 0 or recv_nid < 0:
+        return 0
+    vnd = ctx.nodes[recv_nid]
+    if int(vnd.tag) != ND_NAME:
+        return 0
+    vnm = _cg_ts(src, ctx, int(vnd.tok_idx))
+    if sym_has(cg.opt.vec_mut, vnm):
+        return 0
+    clen = sym_get_or(cg.opt.vec_clen, vnm, -1)
+    vlen_vid = sym_get_or(cg.opt.vec_len_var, vnm, -1)
+    ind = ctx.nodes[idx_nid]
+    if int(ind.tag) == ND_NAME:
+        inm = _cg_ts(src, ctx, int(ind.tok_idx))
+        for k in range(len(cg.bce_var)):
+            if cg.bce_var[k] == inm:
+                if cg.bce_vec[k] == vnm:
+                    return 1
+                bm = cg.bce_max[k]
+                if bm >= 0 and clen >= bm:
+                    return 1
+                if bm <= -2 and vlen_vid >= 0 and (0 - bm - 2) == vlen_vid:
+                    return 1
+    ok = [0]
+    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=cg.var_map, nid=idx_nid, ok=mut(ok))
+    if ok[0] == 1 and cv >= 0 and cv < clen:
+        return 1
+    return 0
+
+
+def _emit_one_elem_ptr(src, ctx, ic, cg, vp, vty, recv_nid, idx_nid) -> int:
     el_ty = seq_elem_ty(vty)
     ir_ = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=idx_nid)
     ir_ = cg_coerce(cg=mut(cg), r=ir_, from_ty=int(ic.expr_ty[idx_nid]), to_ty=TY_I64)
-    if cg.dev_mode == 1:
+    if cg.dev_mode == 1 and _cg_is_bce_safe(src=src, ctx=ctx, ic=ic, cg=cg, recv_nid=recv_nid, idx_nid=idx_nid) == 0:
         _emit_bounds_guard(cg=mut(cg), vp=vp, vty=vty, ir_=ir_)
     dp_slot = cg_next_reg(mut(cg))
     dp = cg_next_reg(mut(cg))
@@ -717,10 +748,10 @@ def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
     if int(ind.tag) == ND_TUPLE:
         ex = int(ind.extra_start)
         for k in range(int(ind.extra_len)):
-            cur_p = _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, idx_nid=int(ctx.extra[ex + k]))
+            cur_p = _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, recv_nid=recv_nid if k == 0 else -1, idx_nid=int(ctx.extra[ex + k]))
             cur_ty = seq_elem_ty(cur_ty)
         return cur_p
-    return _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, idx_nid=idx_nid)
+    return _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, recv_nid=recv_nid, idx_nid=idx_nid)
 
 
 # ---- Expression emission -------------------------------------------------
@@ -2128,10 +2159,45 @@ def _emit_range_cond(cg, iv, stop_r, step_r) -> int:
     return cmp
 
 
+def _cg_push_range_bce(src, ctx, ic, cg, vnm, stop_nid) -> int:
+    if cg.dev_mode == 0 or sym_has(cg.opt.loop_var_mut, vnm):
+        return 0
+    snd = ctx.nodes[stop_nid]
+    if int(snd.tag) == ND_CALL and int(snd.extra_len) == 1:
+        cal = ctx.nodes[int(snd.a)]
+        if int(cal.tag) == ND_NAME and _cg_ts(src, ctx, int(cal.tok_idx)) == "len":
+            a0 = ctx.nodes[int(ctx.extra[int(snd.extra_start)])]
+            if int(a0.tag) == ND_NAME:
+                lvec = _cg_ts(src, ctx, int(a0.tok_idx))
+                if not sym_has(cg.opt.vec_mut, lvec):
+                    cg.bce_var.append(vnm)
+                    cg.bce_vec.append(lvec)
+                    cg.bce_max.append(-1)
+                    return 1
+    ok_s = [0]
+    cs = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=cg.var_map, nid=stop_nid, ok=mut(ok_s))
+    if ok_s[0] == 1 and cs >= 0:
+        cg.bce_var.append(vnm)
+        cg.bce_vec.append("")
+        cg.bce_max.append(cs)
+        return 1
+    if int(snd.tag) == ND_NAME:
+        snm = _cg_ts(src, ctx, int(snd.tok_idx))
+        if not sym_has(cg.opt.var_reassigned, snm):
+            vid = sym_get_or(cg.opt.var_id, snm, -1)
+            if vid >= 0:
+                cg.bce_var.append(vnm)
+                cg.bce_vec.append("")
+                cg.bce_max.append(0 - vid - 2)
+                return 1
+    return 0
+
+
 def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tnd = ctx.nodes[int(nd.a)]
-    si = sym_get(cg.var_map, _cg_ts(src, ctx, int(tnd.tok_idx)))
+    vnm = _cg_ts(src, ctx, int(tnd.tok_idx))
+    si = sym_get(cg.var_map, vnm)
     call_nd = ctx.nodes[int(nd.b)]
     cex = int(call_nd.extra_start)
     cn = int(call_nd.extra_len)
@@ -2175,11 +2241,16 @@ def emit_for_range_stmt(src, ctx, ic, cg, nid) -> void:
     cg_emit_cbr(mut(cg), cmp, lb, le)
 
     cg_emit_lbl(mut(cg), lb)
+    pushed_bce = _cg_push_range_bce(src=src, ctx=ctx, ic=ic, cg=mut(cg), vnm=vnm, stop_nid=int(ctx.extra[cex])) if cn == 1 else 0
     cg.loop_cont.append(int32(ls))
     cg.loop_end.append(int32(le))
     emit_block(src=src, ctx=ctx, ic=ic, cg=mut(cg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
     cg.loop_cont.pop()
     cg.loop_end.pop()
+    if pushed_bce == 1:
+        cg.bce_var.pop()
+        cg.bce_vec.pop()
+        cg.bce_max.pop()
     cg_emit_br(mut(cg), ls)
 
     cg_emit_lbl(mut(cg), ls)
@@ -2527,10 +2598,12 @@ def _emit_par_worker_setup(src, ic, cg, wcg, nvars, loop_si, priv_flags) -> void
         pr = ic.params[ps + j]
         sym_set(mut(wcg.var_map), src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)], j)
     si = pcount
-    for loc in ic.locals:
-        if int(loc.fn_idx) == fn_idx:
-            sym_set(mut(wcg.var_map), src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], si)
-            si = si + 1
+    li = int(ic.fn_local_head[fn_idx])
+    while li >= 0:
+        loc = ic.locals[li]
+        sym_set(mut(wcg.var_map), src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], si)
+        si = si + 1
+        li = int(ic.local_next[li])
     for j in range(nvars):
         vt = int(cg.var_ty[j])
         wcg.var_ty.append(int32(vt))
@@ -2783,6 +2856,30 @@ def emit_block(src, ctx, ic, cg, ex_start, ex_len) -> void:
 
 # ---- Function & Module emission ------------------------------------------
 
+def _emit_func_locals(src, ic, cg, fn_idx) -> void:
+    li = int(ic.fn_local_head[fn_idx])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        lt = int(loc.ty)
+        si = len(cg.var_ty)
+        sym_set(mut(cg.var_map), lnm, si)
+        cg.var_ty.append(int32(lt))
+        cg.var_is_ptr_param.append(int32(0))
+        sb_push(mut(cg.ir), "  %v")
+        sb_push_int(mut(cg.ir), si)
+        sb_push(mut(cg.ir), " = alloca ")
+        cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
+        sb_push(mut(cg.ir), "\n")
+        if is_vec_ty(lt) or is_struct_ty(lt) or lt == TY_STRING or lt == TY_BYTES or is_handle_ty(lt):
+            sb_push(mut(cg.ir), "  store ")
+            cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
+            sb_push(mut(cg.ir), " zeroinitializer, ptr %v")
+            sb_push_int(mut(cg.ir), si)
+            sb_push(mut(cg.ir), "\n")
+        li = int(ic.local_next[li])
+
+
 def emit_function(src, ctx, ic, cg, fn_idx) -> void:
     sig = ic.funcs[fn_idx]
     fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
@@ -2804,6 +2901,11 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
     cg.cur_param_count = pcount
     cg.cur_ret_ty = rty
     cg.terminated = 0
+    cg.bce_var.clear()
+    cg.bce_vec.clear()
+    cg.bce_max.clear()
+    if cg.dev_mode == 1:
+        opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fn_idx, opt=mut(cg.opt))
     sb_clear(mut(cg.entry_allocas))
     sb_clear(mut(cg.ir))
 
@@ -2847,25 +2949,7 @@ def emit_function(src, ctx, ic, cg, fn_idx) -> void:
             sb_push_int(mut(cg.ir), j)
             sb_push(mut(cg.ir), "\n")
 
-    for loc in ic.locals:
-        if int(loc.fn_idx) == fn_idx:
-            lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
-            lt = int(loc.ty)
-            si = len(cg.var_ty)
-            sym_set(mut(cg.var_map), lnm, si)
-            cg.var_ty.append(int32(lt))
-            cg.var_is_ptr_param.append(int32(0))
-            sb_push(mut(cg.ir), "  %v")
-            sb_push_int(mut(cg.ir), si)
-            sb_push(mut(cg.ir), " = alloca ")
-            cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
-            sb_push(mut(cg.ir), "\n")
-            if is_vec_ty(lt) or is_struct_ty(lt) or lt == TY_STRING or lt == TY_BYTES or is_handle_ty(lt):
-                sb_push(mut(cg.ir), "  store ")
-                cg_push_ty(src=src, ic=ic, cg=mut(cg), ty=lt)
-                sb_push(mut(cg.ir), " zeroinitializer, ptr %v")
-                sb_push_int(mut(cg.ir), si)
-                sb_push(mut(cg.ir), "\n")
+    _emit_func_locals(src=src, ic=ic, cg=mut(cg), fn_idx=fn_idx)
 
     fnd = ctx.nodes[int(sig.node_id)]
     emit_block(src=src, ctx=ctx, ic=ic, cg=mut(cg), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount)
@@ -3069,6 +3153,10 @@ def emit_llvm_ir_mode(src, ctx, ic, shared_mode, dev_mode) -> String:
         cur_ret_ty=TY_VOID,
         terminated=0,
         dev_mode=dev_mode,
+        opt=opt_new(),
+        bce_var=[],
+        bce_vec=[],
+        bce_max=[],
     )
     cg_intern_str_lit(mut(cg), "pac_mini")
 

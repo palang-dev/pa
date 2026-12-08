@@ -263,6 +263,39 @@ def _var_xmm_reg(dcg, nm) -> int:
     return sym_get_or(dcg.opt.var_xmm, nm, -1)
 
 
+def _vec_data_reg(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        return -1
+    return sym_get_or(dcg.opt.vec_data_reg, nm, -1)
+
+
+def _load_vec_data_ptr(dcg, vnm, fallback_reg) -> int:
+    dr = _vec_data_reg(dcg, vnm)
+    if dr >= 0:
+        return dr
+    _load_var(mut(dcg), vnm, RDI)
+    x64_load_mem64(mut(dcg.buf), fallback_reg, RDI, 0)
+    return fallback_reg
+
+
+def _is_callsafe_direct(src, ctx, ic, dcg, nid) -> bool:
+    """True when `nid` can be loaded directly AFTER evaluating a sibling expression (safe across calls)."""
+    u = _unwrap_simple_arg(src, ctx, nid)
+    nd = ctx.nodes[u]
+    tg = int(nd.tag)
+    if tg == ND_INT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES:
+        return True
+    if tg == ND_NAME:
+        nm = _ts(src, ctx, int(nd.tok_idx))
+        if _has_local(dcg, nm):
+            r = _var_gpr(dcg, nm)
+            if r < 0 or r == 3 or r >= 12 or dcg.opt.is_leaf == 1:
+                return True
+            return False
+        return sym_has(ic.const_map, nm)
+    return False
+
+
 def _var_stack_off(dcg, nm) -> int:
     if dcg.inl_depth > 0:
         idx = _inl_find(dcg, nm)
@@ -291,6 +324,9 @@ def _load_var(dcg, nm, dst) -> void:
 
 
 def _store_var(dcg, nm, src_r) -> void:
+    dr = _vec_data_reg(dcg, nm)
+    if dr >= 0:
+        x64_load_mem64(mut(dcg.buf), dr, src_r, 0)
     r = _var_gpr(dcg, nm)
     if r >= 0:
         if r != src_r:
@@ -902,23 +938,26 @@ def _emit_vec_elem_load(src, ctx, ic, dcg, sub_nd) -> void:
     """Load `vec[idx]` into RAX; omits bounds branch when BCE statically proves safety."""
     if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub_nd.a), idx_nid=int(sub_nd.b)) == 1:
         vnm = _ts(src, ctx, int(ctx.nodes[int(sub_nd.a)].tok_idx))
-        _load_var(mut(dcg), vnm, RDI)
-        x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+        base = _load_vec_data_ptr(mut(dcg), vnm, RCX)
         ok = [0]
         cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(sub_nd.b), ok=mut(ok))
         if ok[0] == 1 and opt_fits_i32(cv * 8):
-            x64_load_mem64(mut(dcg.buf), RAX, RCX, cv * 8)
+            x64_load_mem64(mut(dcg.buf), RAX, base, cv * 8)
             return
         ind = ctx.nodes[int(sub_nd.b)]
         if int(ind.tag) == ND_NAME:
             ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
             if ir >= 0:
-                x64_load_indexed64(mut(dcg.buf), RAX, RCX, ir)
+                x64_load_indexed64(mut(dcg.buf), RAX, base, ir)
                 return
-        x64_push(mut(dcg.buf), RCX)
+        need_save = base == RCX or (base >= 8 and base <= 11)
+        if need_save:
+            x64_push(mut(dcg.buf), base)
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
-        x64_pop(mut(dcg.buf), RCX)
-        x64_load_indexed64(mut(dcg.buf), RAX, RCX, RAX)
+        if need_save:
+            x64_pop(mut(dcg.buf), RCX)
+            base = RCX
+        x64_load_indexed64(mut(dcg.buf), RAX, base, RAX)
         return
     _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
     x64_load_mem64(mut(dcg.buf), RAX, RAX, 0)
@@ -928,18 +967,17 @@ def _emit_vec_elem_store_rax(src, ctx, ic, dcg, sub_nd) -> void:
     """Store RAX into `vec[idx]`; omits bounds branch when BCE statically proves safety."""
     if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub_nd.a), idx_nid=int(sub_nd.b)) == 1:
         vnm = _ts(src, ctx, int(ctx.nodes[int(sub_nd.a)].tok_idx))
-        _load_var(mut(dcg), vnm, RDI)
-        x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+        base = _load_vec_data_ptr(mut(dcg), vnm, RCX)
         ok = [0]
         cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(sub_nd.b), ok=mut(ok))
         if ok[0] == 1 and opt_fits_i32(cv * 8):
-            x64_store_mem64(mut(dcg.buf), RCX, cv * 8, RAX)
+            x64_store_mem64(mut(dcg.buf), base, cv * 8, RAX)
             return
         ind = ctx.nodes[int(sub_nd.b)]
         if int(ind.tag) == ND_NAME:
             ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
             if ir >= 0:
-                x64_store_indexed64(mut(dcg.buf), RCX, ir, RAX)
+                x64_store_indexed64(mut(dcg.buf), base, ir, RAX)
                 return
     x64_push(mut(dcg.buf), RAX)
     _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
@@ -953,6 +991,9 @@ def _emit_vec_elem_addr(src, ctx, ic, dcg, sub_nd) -> void:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b), dst_reg=RAX)
+    elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.a)):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a), dst_reg=RDI)
     else:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
         x64_push(mut(dcg.buf), RAX)
@@ -1942,11 +1983,14 @@ def _try_emit_int_imm_op(src, ctx, ic, dcg, nd, is_cmp) -> int:
 
 
 def _emit_dev_str_binop(src, ctx, ic, dcg, nd, opk, is_cmp) -> void:
-    rnd = ctx.nodes[int(nd.b)]
-    if int(rnd.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(rnd.tok_idx))):
+    if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
-        _load_var(mut(dcg), _ts(src, ctx, int(rnd.tok_idx)), RSI)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RSI)
+    elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a)):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+        x64_mov_rr(mut(dcg.buf), RSI, RAX)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a), dst_reg=RDI)
     else:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         x64_push(mut(dcg.buf), RAX)
@@ -1971,6 +2015,11 @@ def _emit_dev_binop_operands(src, ctx, ic, dcg, nd, lt, rt, is_f) -> void:
     if not is_f and _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RCX)
+        return
+    if not is_f and _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a)):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+        x64_mov_rr(mut(dcg.buf), RCX, RAX)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a), dst_reg=RAX)
         return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
     if is_f:
@@ -2090,26 +2139,34 @@ def _emit_dev_subscript(src, ctx, ic, dcg, nd) -> void:
         return
     if _is_byte_seq_ty(int(ic.expr_ty[int(nd.a)])):
         if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(nd.a), idx_nid=int(nd.b)) == 1:
-            _load_var(mut(dcg), _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)), RDI)
-            x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+            vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+            base = _load_vec_data_ptr(mut(dcg), vnm, RCX)
             ind = ctx.nodes[int(nd.b)]
             if int(ind.tag) == ND_NAME:
                 ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
                 if ir >= 0:
-                    x64_load_indexed8z(mut(dcg.buf), RAX, RCX, ir)
+                    x64_load_indexed8z(mut(dcg.buf), RAX, base, ir)
                     return
             if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
                 _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RAX)
             else:
-                x64_push(mut(dcg.buf), RCX)
+                need_save = base == RCX or (base >= 8 and base <= 11)
+                if need_save:
+                    x64_push(mut(dcg.buf), base)
                 emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
-                x64_pop(mut(dcg.buf), RCX)
-            x64_load_indexed8z(mut(dcg.buf), RAX, RCX, RAX)
+                if need_save:
+                    x64_pop(mut(dcg.buf), RCX)
+                    base = RCX
+            x64_load_indexed8z(mut(dcg.buf), RAX, base, RAX)
             return
         if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
             x64_mov_rr(mut(dcg.buf), RDI, RAX)
             _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RSI)
+        elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a)):
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+            x64_mov_rr(mut(dcg.buf), RSI, RAX)
+            _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a), dst_reg=RDI)
         else:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
             x64_push(mut(dcg.buf), RAX)
@@ -2290,9 +2347,8 @@ def _try_emit_bce_f64_op(src, ctx, ic, dcg, sub_nid, op, dst_xmm) -> int:
     ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
     if ir < 0:
         return 0
-    _load_var(mut(dcg), _ts(src, ctx, int(ctx.nodes[int(sub.a)].tok_idx)), RDI)
-    x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
-    x64_sse_op_load_idx8(mut(dcg.buf), op, dst_xmm, RCX, ir)
+    base = _load_vec_data_ptr(mut(dcg), _ts(src, ctx, int(ctx.nodes[int(sub.a)].tok_idx)), RCX)
+    x64_sse_op_load_idx8(mut(dcg.buf), op, dst_xmm, base, ir)
     return 1
 
 
@@ -2384,7 +2440,7 @@ def _try_emit_f64_assign(src, ctx, ic, dcg, nd) -> int:
 
 
 def _try_emit_reg_self_assign(src, ctx, ic, dcg, nd) -> int:
-    """Fast-path `r = r + imm` / `r = r - imm` directly on physical GPR `r`."""
+    """Fast-path `r = r <op> imm/expr` directly on physical GPR `r` with zero spills."""
     lnd = ctx.nodes[int(nd.a)]
     rnd = ctx.nodes[int(nd.b)]
     if int(lnd.tag) != ND_NAME or int(rnd.tag) != ND_BINOP or dcg.inl_depth > 0:
@@ -2396,15 +2452,34 @@ def _try_emit_reg_self_assign(src, ctx, ic, dcg, nd) -> int:
     if int(ctx.nodes[int(rnd.a)].tag) != ND_NAME or _ts(src, ctx, int(ctx.nodes[int(rnd.a)].tok_idx)) != lnm:
         return 0
     opk = int(ctx.toks[int(rnd.tok_idx)].kind)
-    if opk != TK_PLUS and opk != TK_MINUS:
+    if opk != TK_PLUS and opk != TK_MINUS and opk != TK_AMP and opk != TK_PIPE and opk != TK_CARET:
         return 0
     ok = [0]
     rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(rnd.b), ok=mut(ok))
     if ok[0] == 1 and opt_fits_i32(rc):
         if opk == TK_PLUS:
             x64_add_ri(mut(dcg.buf), lr, rc)
-        else:
+        elif opk == TK_MINUS:
             x64_sub_ri(mut(dcg.buf), lr, rc)
+        elif opk == TK_AMP:
+            x64_and_ri(mut(dcg.buf), lr, rc)
+        elif opk == TK_PIPE:
+            x64_or_ri(mut(dcg.buf), lr, rc)
+        else:
+            x64_xor_ri(mut(dcg.buf), lr, rc)
+        return 1
+    if lr == 3 or lr >= 12 or dcg.opt.is_leaf == 1:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(rnd.b))
+        if opk == TK_PLUS:
+            x64_add_rr(mut(dcg.buf), lr, RAX)
+        elif opk == TK_MINUS:
+            x64_sub_rr(mut(dcg.buf), lr, RAX)
+        elif opk == TK_AMP:
+            x64_and_rr(mut(dcg.buf), lr, RAX)
+        elif opk == TK_PIPE:
+            x64_or_rr(mut(dcg.buf), lr, RAX)
+        else:
+            x64_xor_rr(mut(dcg.buf), lr, RAX)
         return 1
     return 0
 

@@ -1,6 +1,7 @@
 """Stage 3 Bootstrap low-level LLVM IR helpers, type emission, coercions, and RAII cleanup."""
 
 from libpa.string import sb_push, sb_push_byte, sb_push_int
+from pa_dev_opt import DevOptFunc
 from pa_tables import SymTab
 from pa_infer import (
     TY_ARENA,
@@ -66,6 +67,10 @@ class CgCtx:
     cur_ret_ty: int
     terminated: int
     dev_mode: int
+    opt: DevOptFunc
+    bce_var: Vec[str_view]
+    bce_vec: Vec[str_view]
+    bce_max: Vec[int]
 
 
 def cg_alloca_raw(cg, ir_ty) -> int:

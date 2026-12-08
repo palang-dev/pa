@@ -459,6 +459,14 @@ class FnGen:
         self.slots: dict = {}          # name -> (ptr, Type)
         self.cached_struct_vals: dict = {}  # non-field-mutated flat @struct params -> entry SSA value
         self.loops: list = []          # (continue_block, break_block)
+        self.bce_scopes: list = []     # (var_name, bound_vec, bound_const, bound_sym)
+        self._bce_vec_mut: set = set()
+        self._bce_vec_clen: dict = {}
+        self._bce_vec_len_var: dict = {}
+        self._bce_var_reassigned: set = set()
+        self._bce_loop_var_mut: set = set()
+        if mg.check_bounds and not is_par_worker:
+            self._init_bce_info()
         self.returned = self.returned_names()
         self.raii_mark = None
         self.parallel_top_loops = (
@@ -594,6 +602,92 @@ class FnGen:
         self.b.call(self.mg.rt_index_fault, [idx, n, ci(getattr(node, "lineno", 0), I64T), self.mg.cstr(self.fi.name)])
         self.b.unreachable()
         self.b.position_at_end(good)
+
+    def _init_bce_info(self) -> None:
+        """Static Bounds Check Elimination (BCE) safety analysis for dev / --bounds-check mode."""
+        assigned_once: set[str] = set(self.fi.params)
+
+        def scan_expr(node) -> None:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Attribute) and sub.func.attr in ("append", "pop", "clear"):
+                        if isinstance(sub.func.value, ast.Name):
+                            self._bce_vec_mut.add(sub.func.value.id)
+                    elif isinstance(sub.func, ast.Name):
+                        cnm = sub.func.id
+                        if cnm not in ("len", "print", "range", "abs", "min", "max", "int", "float"):
+                            for a in sub.args:
+                                if isinstance(a, ast.Name):
+                                    self._bce_vec_mut.add(a.id)
+                                elif (isinstance(a, ast.Call) and isinstance(a.func, ast.Name)
+                                      and a.func.id == "mut" and len(a.args) == 1 and isinstance(a.args[0], ast.Name)):
+                                    self._bce_vec_mut.add(a.args[0].id)
+
+        def scan_block(stmts, depth: int) -> None:
+            for st in stmts:
+                if isinstance(st, (ast.Assign, ast.AugAssign)):
+                    tgts = st.targets if isinstance(st, ast.Assign) else [st.target]
+                    for t in tgts:
+                        if isinstance(t, ast.Name):
+                            nm = t.id
+                            if depth > 0:
+                                self._bce_loop_var_mut.add(nm)
+                                if isinstance(st, ast.Assign):
+                                    self._bce_vec_mut.add(nm)
+                            if depth > 0 or isinstance(st, ast.AugAssign) or nm in assigned_once:
+                                self._bce_var_reassigned.add(nm)
+                            else:
+                                assigned_once.add(nm)
+                    if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                        nm = st.targets[0].id
+                        val = st.value
+                        if depth == 0 and nm not in self._bce_vec_clen and nm not in self._bce_vec_len_var:
+                            if isinstance(val, ast.List):
+                                self._bce_vec_clen[nm] = len(val.elts)
+                            elif (isinstance(val, ast.BinOp) and isinstance(val.op, ast.Mult)
+                                  and isinstance(val.left, ast.List)):
+                                cv = const_value(val.right, self.info.consts)
+                                if cv is not None and cv >= 0:
+                                    self._bce_vec_clen[nm] = cv * len(val.left.elts)
+                                elif len(val.left.elts) == 1 and isinstance(val.right, ast.Name):
+                                    self._bce_vec_len_var[nm] = val.right.id
+                            else:
+                                self._bce_vec_mut.add(nm)
+                    scan_expr(st.value)
+                elif isinstance(st, ast.If):
+                    scan_expr(st.test)
+                    scan_block(st.body, depth)
+                    scan_block(st.orelse, depth)
+                elif isinstance(st, (ast.For, ast.While)):
+                    scan_expr(st.iter if isinstance(st, ast.For) else st.test)
+                    scan_block(st.body, depth + 1)
+                else:
+                    scan_expr(st)
+
+        scan_block(self.fi.node.body, 0)
+
+    def _is_bce_safe(self, seq_expr, idx_expr) -> bool:
+        if not self.mg.check_bounds or not isinstance(seq_expr, ast.Name):
+            return False
+        vnm = seq_expr.id
+        if vnm in self._bce_vec_mut:
+            return False
+        clen = self._bce_vec_clen.get(vnm, -1)
+        vlen_sym = self._bce_vec_len_var.get(vnm)
+        if isinstance(idx_expr, ast.Name):
+            inm = idx_expr.id
+            for bvar, bvec, bconst, bsym in self.bce_scopes:
+                if bvar == inm:
+                    if bvec == vnm:
+                        return True
+                    if bconst is not None and clen >= bconst:
+                        return True
+                    if bsym is not None and vlen_sym == bsym:
+                        return True
+        cv = const_value(idx_expr, self.info.consts)
+        if cv is not None and 0 <= cv < clen:
+            return True
+        return False
 
     def narrow_check(self, v, frm: Type, to: Type, node, always: bool, what: str) -> None:
         """Integer narrowing (i64 -> i32/u8 ...) must not silently truncate."""
@@ -1249,7 +1343,26 @@ class FnGen:
                 up = self.b.icmp_signed(">", step, ir.Constant(lt, 0))
                 cond = lambda: self.b.select(up, self.b.icmp_signed("<", cur(), stop),
                                              self.b.icmp_signed(">", cur(), stop))
+        pushed_bce = False
+        if self.mg.check_bounds and len(s.iter.args) == 1 and s.target.id not in self._bce_loop_var_mut:
+            stop_ast = s.iter.args[0]
+            if (isinstance(stop_ast, ast.Call) and isinstance(stop_ast.func, ast.Name)
+                    and stop_ast.func.id == "len" and len(stop_ast.args) == 1
+                    and isinstance(stop_ast.args[0], ast.Name)
+                    and stop_ast.args[0].id not in self._bce_vec_mut):
+                self.bce_scopes.append((s.target.id, stop_ast.args[0].id, None, None))
+                pushed_bce = True
+            else:
+                cs = const_value(stop_ast, self.info.consts)
+                if cs is not None and cs >= 0:
+                    self.bce_scopes.append((s.target.id, None, cs, None))
+                    pushed_bce = True
+                elif isinstance(stop_ast, ast.Name) and stop_ast.id not in self._bce_var_reassigned:
+                    self.bce_scopes.append((s.target.id, None, None, stop_ast.id))
+                    pushed_bce = True
         self.loop(s, cond, lambda: None, lambda: self.b.store(self.b.add(cur(), step), slot))
+        if pushed_bce:
+            self.bce_scopes.pop()
 
     def loop(self, s, cond_fn, prologue, step_fn, body=None) -> None:
         cb, bb, sb, eb = (self.fn.append_basic_block(n) for n in ("fcond", "fbody", "fstep", "fend"))
@@ -2396,7 +2509,7 @@ class FnGen:
         idxs = e.slice.elts if isinstance(e.slice, ast.Tuple) else [e.slice]
         idx = self.index_value(idxs[0])
         self.static_index_check(idxs[0], base_t, e)
-        if not isinstance(base_t, Ptr):
+        if not isinstance(base_t, Ptr) and not self._is_bce_safe(e.value, idxs[0]):
             self.check_index(idx, n, e)
         ptr = self.b.gep(ptr, [idx], inbounds=True, source_etype=self.lt(elem))
         for ix in idxs[1:]:                     # m[i, j]: descend one dimension per extra index

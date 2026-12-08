@@ -881,7 +881,12 @@ def _collect_node_kids(ctx, nid, kids) -> void:
         if int(nd.a) >= 0:
             kids.append(int(nd.a))
         return
-    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_MODULE:
+    if tg == ND_MODULE:
+        lex = int(nd.extra_start)
+        for j in range(int(nd.extra_len)):
+            kids.append(int(ctx.extra[lex + j]))
+        return
+    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE:
         if int(nd.a) >= 0:
             kids.append(int(nd.a))
         if int(nd.b) >= 0 and tg != ND_WHILE:
@@ -893,16 +898,15 @@ def _collect_node_kids(ctx, nid, kids) -> void:
     push_expr_children(ctx=ctx, nid=nid, stack=mut(kids))
 
 
-def _record_parents_in_fn(ctx, fn_nid, parent) -> void:
+def _record_parents_in_fn(ctx, fn_nid, parent, stack, kids) -> void:
     fn = ctx.nodes[fn_nid]
     pc = int(fn.a)
     ex = int(fn.extra_start)
-    stack = [0] * 0
+    stack.clear()
     for i in range(pc, int(fn.extra_len)):
         cid = int(ctx.extra[ex + i])
         parent[cid] = int32(fn_nid)
         stack.append(cid)
-    kids = [0] * 0
     while len(stack) > 0:
         nid = stack.pop()
         kids.clear()
@@ -1004,12 +1008,12 @@ def _is_e072_candidate(src, ctx, ic, nid, parent) -> bool:
 def collect_e072_nodes(src, ctx, ic, out_nodes) -> void:
     """Append all AST node IDs that violate PA_E072 across every function in `ic`."""
     nn = len(ctx.nodes)
-    parent = [int32(-1)] * 0
-    for _ in range(nn):
-        parent.append(int32(-1))
+    parent = [int32(-1)] * nn
+    stack = [0] * 0
+    kids = [0] * 0
     for fi in range(len(ic.funcs)):
         fn_nid = int(ic.funcs[fi].node_id)
-        _record_parents_in_fn(ctx=ctx, fn_nid=fn_nid, parent=mut(parent))
+        _record_parents_in_fn(ctx=ctx, fn_nid=fn_nid, parent=mut(parent), stack=mut(stack), kids=mut(kids))
     for nid in range(nn):
         if int(parent[nid]) >= 0 and _is_e072_candidate(src=src, ctx=ctx, ic=ic, nid=nid, parent=parent):
             out_nodes.append(int32(nid))
