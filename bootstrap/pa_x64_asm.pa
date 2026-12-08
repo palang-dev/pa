@@ -929,6 +929,88 @@ def x64_restore_callee_regs(b, mask) -> void:
         x64_load_mem64(mut(b), R15, RBP, -40)
 
 
+def x64_pause(b) -> void:
+    """Emit x86 `pause` (`F3 90`) spin-wait hint."""
+    x64_u8(mut(b), 0xF3)
+    x64_u8(mut(b), 0x90)
+
+
+def x64_rep_stosq(b) -> void:
+    """Emit `rep stosq` (`F3 48 AB`) filling RCX qwords at [RDI] with RAX."""
+    x64_u8(mut(b), 0xF3)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0xAB)
+
+
+def x64_align_loop(b, align) -> void:
+    """Pad `b.code` with Intel-optimal multi-byte NOPs to an `align`-byte boundary."""
+    rem = len(b.code) & (align - 1)
+    if rem == 0:
+        return
+    pad = align - rem
+    while pad >= 8:
+        # 8-byte NOP: 0F 1F 84 00 00 00 00 00
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x1F)
+        x64_u8(mut(b), 0x84)
+        x64_u8(mut(b), 0x00)
+        x64_u32(mut(b), 0)
+        pad = pad - 8
+    while pad >= 4:
+        # 4-byte NOP: 0F 1F 40 00
+        x64_u8(mut(b), 0x0F)
+        x64_u8(mut(b), 0x1F)
+        x64_u8(mut(b), 0x40)
+        x64_u8(mut(b), 0x00)
+        pad = pad - 4
+    while pad >= 2:
+        x64_u8(mut(b), 0x66)
+        x64_u8(mut(b), 0x90)
+        pad = pad - 2
+    if pad == 1:
+        x64_u8(mut(b), 0x90)
+
+
+def x64_push_callee_regs(b, mask) -> int:
+    """Lean RBP-free prologue: push callee-saved regs in `mask` and 16B-align RSP. Returns push count."""
+    cnt = 0
+    if (mask & 1) != 0:
+        x64_push(mut(b), RBX)
+        cnt = cnt + 1
+    if (mask & 2) != 0:
+        x64_push(mut(b), R12)
+        cnt = cnt + 1
+    if (mask & 4) != 0:
+        x64_push(mut(b), R13)
+        cnt = cnt + 1
+    if (mask & 8) != 0:
+        x64_push(mut(b), R14)
+        cnt = cnt + 1
+    if (mask & 16) != 0:
+        x64_push(mut(b), R15)
+        cnt = cnt + 1
+    if (cnt & 1) == 0:
+        x64_sub_ri(mut(b), RSP, 8)
+    return cnt
+
+
+def x64_pop_callee_regs(b, mask, cnt) -> void:
+    """Lean RBP-free epilogue matching `x64_push_callee_regs`."""
+    if (cnt & 1) == 0:
+        x64_add_ri(mut(b), RSP, 8)
+    if (mask & 16) != 0:
+        x64_pop(mut(b), R15)
+    if (mask & 8) != 0:
+        x64_pop(mut(b), R14)
+    if (mask & 4) != 0:
+        x64_pop(mut(b), R13)
+    if (mask & 2) != 0:
+        x64_pop(mut(b), R12)
+    if (mask & 1) != 0:
+        x64_pop(mut(b), RBX)
+    x64_ret(mut(b))
+
+
 def x64_arg_reg(idx) -> int:
     return lut_x64_arg_reg(idx)
 

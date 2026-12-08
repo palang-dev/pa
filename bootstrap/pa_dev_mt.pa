@@ -50,6 +50,7 @@ from pa_x64_asm import (
     x64_mov_ri,
     x64_mov_rr,
     x64_new_lbl,
+    x64_pause,
     x64_prologue,
     x64_restore_callee_regs,
     x64_ret,
@@ -172,8 +173,10 @@ def _emit_mt_spawn_loop(b, lbl_child, lbl_run0) -> void:
     x64_store_mem64(mut(b), RSI, 16, R14)
     x64_load_mem64(mut(b), RCX, RBP, -72)
     x64_store_mem64(mut(b), RSI, 24, RCX)
-    # Set ctid[t] = 1 at [rbp - 352 + t*8]
-    x64_lea_disp(mut(b), R10, RBP, -352)
+    # Set 64B cache-line-padded ctid[t] = 1 at [rbp - 1280 + t*64] (zero false sharing)
+    x64_lea_disp(mut(b), R10, RBP, -1280)
+    x64_mov_rr(mut(b), R9, R12)
+    x64_shl_imm(mut(b), R9, 6)
     x64_add_rr(mut(b), R10, R9)
     x64_mov_ri(mut(b), RCX, 1)
     x64_store_mem32(mut(b), R10, 0, RCX)
@@ -189,9 +192,9 @@ def _emit_mt_spawn_loop(b, lbl_child, lbl_run0) -> void:
     lbl_sp_ok = x64_new_lbl(mut(b))
     x64_cmp_ri(mut(b), RAX, 0)
     x64_jcc(mut(b), CC_G, lbl_sp_ok)
-    x64_lea_disp(mut(b), R10, RBP, -352)
+    x64_lea_disp(mut(b), R10, RBP, -1280)
     x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 3)
+    x64_shl_imm(mut(b), R9, 6)
     x64_add_rr(mut(b), R10, R9)
     x64_mov_ri(mut(b), RCX, 0)
     x64_store_mem32(mut(b), R10, 0, RCX)
@@ -215,12 +218,22 @@ def _emit_mt_join_loop(b) -> void:
     x64_load_mem64(mut(b), RAX, RBP, -80)
     x64_cmp_rr(mut(b), R12, RAX)
     x64_jcc(mut(b), CC_GE, lbl_jdone)
-    x64_lea_disp(mut(b), R15, RBP, -352)
+    x64_lea_disp(mut(b), R15, RBP, -1280)
     x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 3)
+    x64_shl_imm(mut(b), R9, 6)
     x64_add_rr(mut(b), R15, R9)
+    # Hybrid spin-wait (4096 x `pause`) before falling back to kernel SYS_futex(FUTEX_WAIT)
+    lbl_spin = x64_new_lbl(mut(b))
     lbl_wt = x64_new_lbl(mut(b))
     lbl_wd = x64_new_lbl(mut(b))
+    x64_mov_ri(mut(b), RCX, 4096)
+    x64_bind_lbl(mut(b), lbl_spin)
+    x64_load_mem32s(mut(b), RAX, R15, 0)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_wd)
+    x64_pause(mut(b))
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jcc(mut(b), CC_NE, lbl_spin)
     x64_bind_lbl(mut(b), lbl_wt)
     x64_load_mem32s(mut(b), RAX, R15, 0)
     x64_test_rr(mut(b), RAX, RAX)
@@ -255,7 +268,7 @@ def emit_stage12_mt_rt(b) -> void:
     lbl_ret0 = x64_new_lbl(mut(b))
     x64_cmp_rr(mut(b), RDI, RSI)
     x64_jcc(mut(b), CC_GE, lbl_ret0)
-    x64_prologue(mut(b), 384)
+    x64_prologue(mut(b), 1280)
     x64_save_callee_regs(mut(b), 31)
     x64_store_mem64(mut(b), RBP, -48, RDI)
     x64_store_mem64(mut(b), RBP, -56, RSI)

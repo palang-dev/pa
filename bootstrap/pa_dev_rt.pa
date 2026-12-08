@@ -61,6 +61,7 @@ from pa_x64_asm import (
     x64_sub_rr,
     x64_test_rr,
     x64_u8,
+    x64_xor_rr,
 )
 
 
@@ -326,6 +327,73 @@ def _emit_rt_str_index_and_span(b) -> void:
     x64_epilogue(mut(b))
 
 
+def _emit_rt_str_eq_slice(b, lbl_cmp_loop, lbl_ne) -> void:
+    # __rt_str_eq_slice(s=rdi, start=rsi, end=rdx, other=rcx) -> rax (1 if s[start:end]==other else 0)
+    # Zero-allocation slice equality: skips __rt_str_slice & 24B header allocation completely!
+    sym_set(mut(b.fn_offs), "__rt_str_eq_slice", len(b.code))
+    x64_load_mem64(mut(b), R10, RDI, 8)
+    lbl_s0 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_GE, lbl_s0)
+    x64_mov_ri(mut(b), RSI, 0)
+    x64_bind_lbl(mut(b), lbl_s0)
+    lbl_s1 = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RSI, R10)
+    x64_jcc(mut(b), CC_LE, lbl_s1)
+    x64_mov_rr(mut(b), RSI, R10)
+    x64_bind_lbl(mut(b), lbl_s1)
+    lbl_e0 = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RDX, RSI)
+    x64_jcc(mut(b), CC_GE, lbl_e0)
+    x64_mov_rr(mut(b), RDX, RSI)
+    x64_bind_lbl(mut(b), lbl_e0)
+    lbl_e1 = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RDX, R10)
+    x64_jcc(mut(b), CC_LE, lbl_e1)
+    x64_mov_rr(mut(b), RDX, R10)
+    x64_bind_lbl(mut(b), lbl_e1)
+    x64_mov_rr(mut(b), R9, RDX)
+    x64_sub_rr(mut(b), R9, RSI)
+    x64_load_mem64(mut(b), R11, RCX, 8)
+    x64_cmp_rr(mut(b), R9, R11)
+    x64_jcc(mut(b), CC_NE, lbl_ne)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_add_rr(mut(b), R8, RSI)
+    x64_load_mem64(mut(b), R10, RCX, 0)
+    x64_jmp(mut(b), lbl_cmp_loop)
+
+
+def _emit_rt_sym_hash(b) -> void:
+    # __rt_sym_hash(s=rdi) -> rax: zero-frame leaf FNV-1a 63-bit non-zero hash matching pa_tables._sym_hash
+    sym_set(mut(b.fn_offs), "__rt_sym_hash", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    x64_mov_ri(mut(b), RAX, 2166136261)
+    x64_mov_ri(mut(b), R10, 16777619)
+    x64_mov_ri(mut(b), R11, 0x7FFFFFFFFFFFFFFF)
+    x64_mov_ri(mut(b), RCX, 0)
+    lbl_hl = x64_new_lbl(mut(b))
+    lbl_hd = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_hl)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_hd)
+    x64_load_indexed8z(mut(b), RDX, R8, RCX)
+    x64_xor_rr(mut(b), RAX, RDX)
+    x64_imul_rr(mut(b), RAX, R10)
+    x64_u8(mut(b), 0x4C)
+    x64_u8(mut(b), 0x21)
+    x64_u8(mut(b), 0xD8)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_hl)
+    x64_bind_lbl(mut(b), lbl_hd)
+    lbl_nz = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_nz)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_bind_lbl(mut(b), lbl_nz)
+    x64_u8(mut(b), 0xC3)
+
+
 def _emit_rt_str_eq(b) -> void:
     # __rt_str_eq(a=rdi, b=rsi) -> rax (1 if equal else 0); leaf ptr-eq + 8-byte indexed word compare
     sym_set(mut(b.fn_offs), "__rt_str_eq", len(b.code))
@@ -333,10 +401,12 @@ def _emit_rt_str_eq(b) -> void:
     x64_load_mem64(mut(b), R11, RSI, 8)
     lbl_ne = x64_new_lbl(mut(b))
     lbl_ok = x64_new_lbl(mut(b))
+    lbl_cmp_loop = x64_new_lbl(mut(b))
     x64_cmp_rr(mut(b), R9, R11)
     x64_jcc(mut(b), CC_NE, lbl_ne)
     x64_load_mem64(mut(b), R8, RDI, 0)
     x64_load_mem64(mut(b), R10, RSI, 0)
+    x64_bind_lbl(mut(b), lbl_cmp_loop)
     x64_cmp_rr(mut(b), R8, R10)
     x64_jcc(mut(b), CC_E, lbl_ok)
     x64_mov_ri(mut(b), RCX, 0)
@@ -368,6 +438,8 @@ def _emit_rt_str_eq(b) -> void:
     x64_bind_lbl(mut(b), lbl_ne)
     x64_mov_ri(mut(b), RAX, 0)
     x64_u8(mut(b), 0xC3)
+    _emit_rt_str_eq_slice(b=mut(b), lbl_cmp_loop=lbl_cmp_loop, lbl_ne=lbl_ne)
+    _emit_rt_sym_hash(mut(b))
 
 
 def _emit_rt_str_cmp(b) -> void:

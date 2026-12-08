@@ -27,6 +27,7 @@ from pa_x64_asm import (
     x64_add_ri,
     x64_add_rodata_raw,
     x64_add_rr,
+    x64_add_static_str_hdr,
     x64_bind_lbl,
     x64_call_name,
     x64_cmp_ri,
@@ -67,15 +68,18 @@ JD_DEPTH = 88
 
 
 def _emit_j_core_helpers(b) -> void:
-    # __rt_jvec_new() -> rax = empty 24B Vec header
+    # __rt_jvec_new() -> rax = 24B Vec header + 8-slot inline buffer (1 alloc, 0 grows for <=8 items)
     sym_set(mut(b.fn_offs), "__rt_jvec_new", len(b.code))
     x64_prologue(mut(b), 16)
-    x64_mov_ri(mut(b), RDI, 24)
+    x64_mov_ri(mut(b), RDI, 88)
     x64_call_name(mut(b), "__rt_alloc")
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_add_ri(mut(b), R8, 24)
     x64_mov_ri(mut(b), RCX, 0)
-    x64_store_mem64(mut(b), RAX, 0, RCX)
+    x64_mov_ri(mut(b), RDX, 8)
+    x64_store_mem64(mut(b), RAX, 0, R8)
     x64_store_mem64(mut(b), RAX, 8, RCX)
-    x64_store_mem64(mut(b), RAX, 16, RCX)
+    x64_store_mem64(mut(b), RAX, 16, RDX)
     x64_epilogue(mut(b))
 
     # __rt_json_set_err(doc=rdi): marks doc.ok = 0 with error message if ok == 1
@@ -97,16 +101,48 @@ def _emit_j_core_helpers(b) -> void:
     x64_store_mem64(mut(b), RDI, JD_ERR, RAX)
     x64_bind_lbl(mut(b), lbl_dn)
     x64_epilogue(mut(b))
+    _emit_j_push_tok(mut(b))
 
+
+def _emit_j_push_tok(b) -> void:
     # __rt_json_push_tok(doc=rdi, ty=rsi, st=rdx, ln=rcx) -> rax = tok_id
+    # Zero-frame leaf fast path when pre-allocated batch tape has room (100% of calls)
     sym_set(mut(b.fn_offs), "__rt_json_push_tok", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_TY)
+    x64_load_mem64(mut(b), RAX, R8, 8)
+    x64_load_mem64(mut(b), R9, R8, 16)
+    lbl_ptslow = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RAX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_ptslow)
+    x64_mov_rr(mut(b), R11, RAX)
+    x64_add_ri(mut(b), R11, 1)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_store_indexed64(mut(b), R10, RAX, RSI)
+    x64_store_mem64(mut(b), R8, 8, R11)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_ST)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_store_indexed64(mut(b), R10, RAX, RDX)
+    x64_store_mem64(mut(b), R8, 8, R11)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_LN)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_store_indexed64(mut(b), R10, RAX, RCX)
+    x64_store_mem64(mut(b), R8, 8, R11)
+    x64_mov_ri(mut(b), R9, 0)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_COFF)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_store_indexed64(mut(b), R10, RAX, R9)
+    x64_store_mem64(mut(b), R8, 8, R11)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_CNT)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_store_indexed64(mut(b), R10, RAX, R9)
+    x64_store_mem64(mut(b), R8, 8, R11)
+    x64_u8(mut(b), 0xC3)
+    x64_bind_lbl(mut(b), lbl_ptslow)
     x64_prologue(mut(b), 48)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_store_mem64(mut(b), RBP, -16, RSI)
     x64_store_mem64(mut(b), RBP, -24, RDX)
     x64_store_mem64(mut(b), RBP, -32, RCX)
-    x64_load_mem64(mut(b), R8, RDI, JD_TOK_TY)
-    x64_load_mem64(mut(b), RAX, R8, 8)
     x64_store_mem64(mut(b), RBP, -40, RAX)
     x64_mov_rr(mut(b), RDI, R8)
     x64_call_name(mut(b), "__rt_vec_push")
@@ -680,11 +716,25 @@ def _emit_j_parse_val(b) -> void:
 
 
 def _emit_j_parse_entry(b) -> void:
-    # __rt_json_parse(src=rdi) -> rax = RtJsonDoc*
+    # __rt_json_parse(src=rdi) -> rax = RtJsonDoc*; 1-shot batch arena alloc (doc + 6 Vec hdrs + 6 tape buffers)
+    empty_hdr = x64_add_static_str_hdr(mut(b), 0, 0)
     sym_set(mut(b.fn_offs), "__rt_json_parse", len(b.code))
     x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
-    x64_mov_ri(mut(b), RDI, 96)
+    # cap = max(16, src_len + 4); total_bytes = 240 + cap * 48
+    x64_load_mem64(mut(b), RCX, RDI, 8)
+    x64_add_ri(mut(b), RCX, 4)
+    lbl_capok = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 16)
+    x64_jcc(mut(b), CC_GE, lbl_capok)
+    x64_mov_ri(mut(b), RCX, 16)
+    x64_bind_lbl(mut(b), lbl_capok)
+    x64_store_mem64(mut(b), RBP, -24, RCX)
+    x64_mov_rr(mut(b), RDI, RCX)
+    x64_shl_imm(mut(b), RDI, 1)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_shl_imm(mut(b), RDI, 4)
+    x64_add_ri(mut(b), RDI, 240)
     x64_call_name(mut(b), "__rt_alloc")
     x64_store_mem64(mut(b), RBP, -16, RAX)
     x64_load_mem64(mut(b), R8, RBP, -8)
@@ -697,16 +747,24 @@ def _emit_j_parse_entry(b) -> void:
     x64_mov_ri(mut(b), RCX, 0)
     x64_store_mem64(mut(b), RAX, JD_POS, RCX)
     x64_store_mem64(mut(b), RAX, JD_DEPTH, RCX)
-    x64_mov_ri(mut(b), RDI, 0)
-    x64_mov_ri(mut(b), RSI, 0)
-    x64_call_name(mut(b), "__rt_str_wrap")
-    x64_load_mem64(mut(b), R8, RBP, -16)
-    x64_store_mem64(mut(b), R8, JD_ERR, RAX)
+    x64_mov_ro_addr(mut(b), R9, empty_hdr)
+    x64_store_mem64(mut(b), RAX, JD_ERR, R9)
+    # Wire 6 pre-allocated Vec headers at [rax+96..+239] and data buffers at [rax+240..]
+    x64_load_mem64(mut(b), R11, RBP, -24)
+    x64_mov_rr(mut(b), RDX, R11)
+    x64_shl_imm(mut(b), RDX, 3)
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_add_ri(mut(b), R8, 96)
+    x64_mov_rr(mut(b), R9, RAX)
+    x64_add_ri(mut(b), R9, 240)
     for foff in [JD_TOK_TY, JD_TOK_ST, JD_TOK_LN, JD_TOK_COFF, JD_TOK_CNT, JD_CHILDREN]:
-        x64_call_name(mut(b), "__rt_jvec_new")
-        x64_load_mem64(mut(b), R8, RBP, -16)
-        x64_store_mem64(mut(b), R8, foff, RAX)
-    x64_load_mem64(mut(b), RDI, RBP, -16)
+        x64_store_mem64(mut(b), R8, 0, R9)
+        x64_store_mem64(mut(b), R8, 8, RCX)
+        x64_store_mem64(mut(b), R8, 16, R11)
+        x64_store_mem64(mut(b), RAX, foff, R8)
+        x64_add_ri(mut(b), R8, 24)
+        x64_add_rr(mut(b), R9, RDX)
+    x64_mov_rr(mut(b), RDI, RAX)
     x64_call_name(mut(b), "__rt_json_parse_val")
     x64_load_mem64(mut(b), RDI, RBP, -16)
     x64_call_name(mut(b), "__rt_json_skip_ws")

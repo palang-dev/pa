@@ -660,7 +660,7 @@ def _assign_vec_data_regs(st, opt, max_cs_slot, reg_start, reg_end) -> void:
                     break
 
 
-def _assign_lsra_regs(st, opt, pcount) -> void:
+def _assign_lsra_regs_core(st, opt, pcount, pin_vnm) -> void:
     """Priority-weighted Linear Scan into GPRs (R10/R11/R8/R9 caller-saved + RBX/R12..R15 callee-saved) & XMM8..XMM13."""
     nvars = len(st.names)
     assigned = [0] * nvars
@@ -668,6 +668,17 @@ def _assign_lsra_regs(st, opt, pcount) -> void:
     reg_start = [999999999, 999999999, 999999999, 999999999, 999999999, 999999999, 999999999, 999999999, 999999999]
     xmm_end = [-1, -1, -1, -1, -1, -1]
     xmm_start = [999999999, 999999999, 999999999, 999999999, 999999999, 999999999]
+    if len(pin_vnm) > 0:
+        # Reserve slot 1 (R12 = loop idx) and slot 2 (R13 = c_end) for parallel worker
+        reg_start[1] = 0
+        reg_end[1] = 999999999
+        reg_start[2] = 0
+        reg_end[2] = 999999999
+        opt.used_mask = opt.used_mask | 6
+        pvid = sym_get_or(st.id_map, pin_vnm, -1)
+        if pvid >= 0:
+            assigned[pvid] = 1
+        sym_set(mut(opt.var_reg), pin_vnm, R12)
     max_cs_slot = 9 if (opt.is_leaf == 1 and pcount <= 4) else 7
     for _ in range(nvars):
         best = _pick_best_var(st=st, assigned=assigned)
@@ -692,6 +703,10 @@ def _assign_lsra_regs(st, opt, pcount) -> void:
             all_reg = 0
             break
     opt.all_in_regs = all_reg
+
+
+def _assign_lsra_regs(st, opt, pcount) -> void:
+    _assign_lsra_regs_core(st=st, opt=mut(opt), pcount=pcount, pin_vnm="")
 
 
 def _finalize_struct_ro(st, opt) -> void:
@@ -811,6 +826,94 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, depth=0)
     _finalize_struct_ro(st=mut(st), opt=mut(opt))
     _assign_lsra_regs(st=st, opt=mut(opt), pcount=pcount)
+
+
+def opt_analyze_par_worker_into(src, ctx, ic, fi, vnm, ex_start, ex_len, opt) -> void:
+    """Analyze a `for i in parallel(...)` worker body for LSRA + `Vec.data` hoisting with R12=i, R13=c_end."""
+    sym_clear(mut(opt.var_reg))
+    sym_clear(mut(opt.var_xmm))
+    sym_clear(mut(opt.vec_mut))
+    sym_clear(mut(opt.vec_clen))
+    sym_clear(mut(opt.vec_len_var))
+    sym_clear(mut(opt.var_reassigned))
+    sym_clear(mut(opt.var_id))
+    sym_clear(mut(opt.loop_var_mut))
+    sym_clear(mut(opt.struct_ro_var))
+    sym_clear(mut(opt.vec_data_reg))
+    opt.used_mask = 6
+    opt.is_leaf = 1
+    opt.all_in_regs = 0
+    opt.has_for = 1
+    st = _ScanState(
+        names=[],
+        id_map=sym_new(32),
+        assigned_once=sym_new(32),
+        root_mutated=sym_new(32),
+        first_pos=[],
+        last_pos=[],
+        weight=[],
+        is_elig=[],
+        is_f64=[],
+        is_seq=[],
+        loop_sub=[],
+        is_struct=[],
+        struct_bad=[],
+        struct_src_vid=[],
+        struct_src_root=[],
+        clone_pos=[],
+        clone_lhs_vid=[],
+        call_pos=[],
+        pos=0,
+    )
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        if not sym_has(st.id_map, pnm):
+            vid = len(st.names)
+            sym_set(mut(st.id_map), pnm, vid)
+            sym_set(mut(opt.var_id), pnm, vid)
+            st.names.append(pnm)
+            st.first_pos.append(-1)
+            st.last_pos.append(-1)
+            st.weight.append(0)
+            st.is_elig.append(1)
+            pt = int(pr.ty)
+            st.is_f64.append(1 if pt == TY_F64 else 0)
+            st.is_seq.append(1 if (is_vec_ty(pt) or is_str_ty(pt) or pt == TY_BYTES) else 0)
+            st.loop_sub.append(0)
+            st.is_struct.append(0)
+            st.struct_bad.append(1)
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        if not sym_has(st.id_map, lnm):
+            vid = len(st.names)
+            sym_set(mut(st.id_map), lnm, vid)
+            sym_set(mut(opt.var_id), lnm, vid)
+            st.names.append(lnm)
+            st.first_pos.append(-1)
+            st.last_pos.append(-1)
+            st.weight.append(0)
+            st.is_elig.append(1)
+            lt = int(loc.ty)
+            st.is_f64.append(1 if lt == TY_F64 else 0)
+            st.is_seq.append(1 if (is_vec_ty(lt) or is_str_ty(lt) or lt == TY_BYTES) else 0)
+            st.loop_sub.append(0)
+            st.is_struct.append(1 if is_struct_ty(lt) else 0)
+            st.struct_bad.append(0)
+        li = int(ic.local_next[li])
+    _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=ex_start, ex_len=ex_len, depth=1)
+    end_pos = st.pos + 1
+    for vid in range(len(st.names)):
+        if st.first_pos[vid] >= 0:
+            st.first_pos[vid] = 0
+            st.last_pos[vid] = end_pos
+    _finalize_struct_ro(st=mut(st), opt=mut(opt))
+    _assign_lsra_regs_core(st=st, opt=mut(opt), pcount=3, pin_vnm=vnm)
 
 
 def _reach_call_expr(src, ctx, ic, nd, reach, queue) -> void:

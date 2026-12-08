@@ -59,6 +59,7 @@ from pa_x64_asm import (
     x64_pop,
     x64_prologue,
     x64_push,
+    x64_rep_movsb,
     x64_shl_imm,
     x64_sse_binop,
     x64_store_indexed64,
@@ -323,10 +324,10 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_bind_lbl(mut(b), lbl_grow)
     x64_prologue(mut(b), 16)
     x64_store_mem64(mut(b), RBP, -8, RDI)
-    # chunk = max(4194304, nbytes + 4096)
+    # chunk = max(16777216, nbytes + 4096) — demand-paged by Linux, 4x fewer SYS_mmap syscalls
     x64_mov_rr(mut(b), RSI, RDI)
     x64_add_ri(mut(b), RSI, 4096)
-    x64_mov_ri(mut(b), R11, 4194304)
+    x64_mov_ri(mut(b), R11, 16777216)
     lbl_use_sz = x64_new_lbl(mut(b))
     x64_cmp_rr(mut(b), RSI, R11)
     x64_jcc(mut(b), CC_GE, lbl_use_sz)
@@ -413,28 +414,14 @@ def _emit_rt_vec_helpers(b) -> void:
     x64_mov_rr(mut(b), RDI, RAX)
     x64_shl_imm(mut(b), RDI, 3)
     x64_call_name(mut(b), "__rt_alloc")
-    # Copy old elements using caller-saved regs only: r11=new_ptr, r10=old_ptr, rsi=len
+    # Copy old elements via ERMS `rep movsb` (rdi=new_ptr, rsi=old_ptr, rcx=len*8)
     x64_mov_rr(mut(b), R11, RAX)
-    x64_load_mem64(mut(b), RDI, RBP, -8)
-    x64_load_mem64(mut(b), R10, RDI, 0)
-    x64_load_mem64(mut(b), RSI, RDI, 8)
-    x64_mov_ri(mut(b), RCX, 0)
-    lbl_cp = x64_new_lbl(mut(b))
-    lbl_cp_end = x64_new_lbl(mut(b))
-    x64_bind_lbl(mut(b), lbl_cp)
-    x64_cmp_rr(mut(b), RCX, RSI)
-    x64_jcc(mut(b), CC_GE, lbl_cp_end)
-    x64_mov_rr(mut(b), R8, RCX)
-    x64_shl_imm(mut(b), R8, 3)
-    x64_mov_rr(mut(b), R9, R10)
-    x64_add_rr(mut(b), R9, R8)
-    x64_load_mem64(mut(b), RAX, R9, 0)
-    x64_mov_rr(mut(b), R9, R11)
-    x64_add_rr(mut(b), R9, R8)
-    x64_store_mem64(mut(b), R9, 0, RAX)
-    x64_add_ri(mut(b), RCX, 1)
-    x64_jmp(mut(b), lbl_cp)
-    x64_bind_lbl(mut(b), lbl_cp_end)
+    x64_load_mem64(mut(b), R8, RBP, -8)
+    x64_load_mem64(mut(b), RSI, R8, 0)
+    x64_load_mem64(mut(b), RCX, R8, 8)
+    x64_shl_imm(mut(b), RCX, 3)
+    x64_mov_rr(mut(b), RDI, R11)
+    x64_rep_movsb(mut(b))
     x64_load_mem64(mut(b), RDI, RBP, -8)
     x64_load_mem64(mut(b), RAX, RBP, -24)
     x64_store_mem64(mut(b), RDI, 0, R11)
