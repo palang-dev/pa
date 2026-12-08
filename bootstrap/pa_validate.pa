@@ -330,7 +330,10 @@ def push_stmt_children(ctx, nid, stack) -> void:
         if int(nd.a) >= 0:
             stack.append(int(nd.a))
         return
-    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_MODULE:
+    if tg == ND_MODULE:
+        push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+        return
+    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE:
         push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
         push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
         return

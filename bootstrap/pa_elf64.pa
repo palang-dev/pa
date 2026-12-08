@@ -53,6 +53,7 @@ from pa_x64_asm import (
     x64_neg,
     x64_new_lbl,
     x64_patch_labels,
+    x64_patch_ro_u64,
     x64_patch_u32,
     x64_patch_u64,
     x64_pop,
@@ -531,6 +532,8 @@ def _patch_all_fixups(b, rodata_vaddr, data_vaddr) -> int:
     x64_patch_labels(mut(b))
     for i in range(len(b.ro_fix_at)):
         x64_patch_u64(mut(b), b.ro_fix_at[i], rodata_vaddr + b.ro_fix_off[i])
+    for i in range(len(b.ro_ptr_at)):
+        x64_patch_ro_u64(mut(b), b.ro_ptr_at[i], rodata_vaddr + b.ro_ptr_off[i])
     for i in range(len(b.data_fix_at)):
         x64_patch_u64(mut(b), b.data_fix_at[i], data_vaddr + b.data_fix_off[i])
     names_str = sb_to_str(b.call_names)

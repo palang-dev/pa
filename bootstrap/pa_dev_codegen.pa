@@ -144,6 +144,8 @@ from pa_x64_asm import (
     x64_add_ri,
     x64_add_rodata_raw,
     x64_add_rr,
+    x64_add_static_str_hdr,
+    x64_and_ri,
     x64_and_rr,
     x64_arg_reg,
     x64_bind_lbl,
@@ -156,17 +158,25 @@ from pa_x64_asm import (
     x64_i64_to_f64_rax,
     x64_idiv,
     x64_imul_rr,
+    x64_imul_rri,
     x64_jcc,
     x64_jmp,
+    x64_load_indexed8z,
     x64_load_indexed64,
     x64_load_mem8z,
     x64_load_mem64,
     x64_mov_ri,
     x64_mov_ro_addr,
     x64_mov_rr,
+    x64_movq_gpr_xmm,
+    x64_movq_xmm_gpr,
+    x64_movsd_load,
+    x64_movsd_rr,
+    x64_movsd_store,
     x64_neg,
     x64_new,
     x64_new_lbl,
+    x64_or_ri,
     x64_or_rr,
     x64_patch_u32,
     x64_pop,
@@ -174,13 +184,18 @@ from pa_x64_asm import (
     x64_prologue_patchable,
     x64_push,
     x64_restore_callee_regs,
+    x64_ret,
+    x64_sar_imm,
     x64_save_callee_regs,
     x64_setcc_rax,
     x64_shift_cl,
     x64_shl_imm,
+    x64_shr_imm,
     x64_sse_binop,
     x64_sse_cmp,
     x64_sse_cmp_ieee,
+    x64_sse_op_load_idx8,
+    x64_sse_op_rr,
     x64_sse_sqrt_rax,
     x64_store_indexed64,
     x64_store_mem8,
@@ -189,6 +204,7 @@ from pa_x64_asm import (
     x64_sub_rr,
     x64_test_rr,
     x64_udiv,
+    x64_xor_ri,
     x64_xor_rr,
 )
 
@@ -207,27 +223,128 @@ class DevCg:
     loop_end: Vec[int]
     epilogue_lbl: int
     cur_ret_ty: int
+    inline_ok: Vec[int32]
+    inl_depth: int
+    inl_base: Vec[int]
+    inl_names: Vec[str_view]
+    inl_off: Vec[int]
+    inl_ty: Vec[int]
+    inl_reg: Vec[int]
+
+
+def _inl_find(dcg, nm) -> int:
+    if dcg.inl_depth <= 0:
+        return -1
+    base = dcg.inl_base[dcg.inl_depth - 1]
+    i = len(dcg.inl_names) - 1
+    while i >= base:
+        if dcg.inl_names[i] == nm:
+            return i
+        i = i - 1
+    return -1
+
+
+def _has_local(dcg, nm) -> bool:
+    if dcg.inl_depth > 0:
+        return _inl_find(dcg, nm) >= 0
+    return sym_has(dcg.var_off, nm)
+
+
+def _var_gpr(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_reg[idx] if idx >= 0 else -1
+    return sym_get_or(dcg.opt.var_reg, nm, -1)
+
+
+def _var_xmm_reg(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        return -1
+    return sym_get_or(dcg.opt.var_xmm, nm, -1)
+
+
+def _var_stack_off(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_off[idx] if idx >= 0 else 0
+    return sym_get(dcg.var_off, nm)
+
+
+def _var_type_of(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_ty[idx] if idx >= 0 else TY_I64
+    return sym_get(dcg.var_ty, nm)
 
 
 def _load_var(dcg, nm, dst) -> void:
-    r = sym_get_or(dcg.opt.var_reg, nm, -1)
+    r = _var_gpr(dcg, nm)
     if r >= 0:
         if r != dst:
             x64_mov_rr(mut(dcg.buf), dst, r)
-    else:
-        x64_load_mem64(mut(dcg.buf), dst, RBP, sym_get(dcg.var_off, nm))
+        return
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movq_gpr_xmm(mut(dcg.buf), dst, xr)
+        return
+    x64_load_mem64(mut(dcg.buf), dst, RBP, _var_stack_off(dcg, nm))
 
 
 def _store_var(dcg, nm, src_r) -> void:
-    r = sym_get_or(dcg.opt.var_reg, nm, -1)
+    r = _var_gpr(dcg, nm)
     if r >= 0:
         if r != src_r:
             x64_mov_rr(mut(dcg.buf), r, src_r)
-    else:
-        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, nm), src_r)
+        return
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movq_xmm_gpr(mut(dcg.buf), xr, src_r)
+        return
+    x64_store_mem64(mut(dcg.buf), RBP, _var_stack_off(dcg, nm), src_r)
+
+
+def _load_f64_var_xmm(dcg, nm, dst_xmm) -> void:
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movsd_rr(mut(dcg.buf), dst_xmm, xr)
+        return
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        x64_movq_xmm_gpr(mut(dcg.buf), dst_xmm, r)
+        return
+    x64_movsd_load(mut(dcg.buf), dst_xmm, RBP, _var_stack_off(dcg, nm))
+
+
+def _store_f64_var_xmm(dcg, nm, src_xmm) -> void:
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movsd_rr(mut(dcg.buf), xr, src_xmm)
+        return
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        x64_movq_gpr_xmm(mut(dcg.buf), r, src_xmm)
+        return
+    x64_movsd_store(mut(dcg.buf), RBP, _var_stack_off(dcg, nm), src_xmm)
+
+
+def _eval_const_int(src, ctx, ic, dcg, nid, ok) -> int:
+    if dcg.inl_depth == 0:
+        return opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=nid, ok=mut(ok))
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_INT:
+        ok[0] = 1
+        return parse_pa_int(_ts(src, ctx, int(nd.tok_idx)))
+    if tg == ND_BOOL:
+        ok[0] = 1
+        return int(nd.a)
+    ok[0] = 0
+    return 0
 
 
 def _is_bce_safe(src, ctx, ic, dcg, vec_nid, idx_nid) -> int:
+    if dcg.inl_depth > 0:
+        return 0
     vnd = ctx.nodes[vec_nid]
     if int(vnd.tag) != ND_NAME:
         return 0
@@ -235,6 +352,7 @@ def _is_bce_safe(src, ctx, ic, dcg, vec_nid, idx_nid) -> int:
     if sym_has(dcg.opt.vec_mut, vnm):
         return 0
     clen = sym_get_or(dcg.opt.vec_clen, vnm, -1)
+    vlen_vid = sym_get_or(dcg.opt.vec_len_var, vnm, -1)
     ind = ctx.nodes[idx_nid]
     if int(ind.tag) == ND_NAME:
         inm = _ts(src, ctx, int(ind.tok_idx))
@@ -242,7 +360,10 @@ def _is_bce_safe(src, ctx, ic, dcg, vec_nid, idx_nid) -> int:
             if dcg.bce_var[k] == inm:
                 if dcg.bce_vec[k] == vnm:
                     return 1
-                if dcg.bce_max[k] >= 0 and clen >= dcg.bce_max[k]:
+                bm = dcg.bce_max[k]
+                if bm >= 0 and clen >= bm:
+                    return 1
+                if bm <= -2 and vlen_vid >= 0 and (0 - bm - 2) == vlen_vid:
                     return 1
     ok = [0]
     cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=idx_nid, ok=mut(ok))
@@ -569,6 +690,10 @@ def can_dev_fast_compile(src, ctx, ic, uses_stdlib) -> int:
 def _alloc_slot(dcg, name, ty) -> int:
     if sym_has(dcg.var_off, name):
         return sym_get(dcg.var_off, name)
+    if sym_has(dcg.opt.var_reg, name) or sym_has(dcg.opt.var_xmm, name):
+        sym_set(mut(dcg.var_off), name, 0)
+        sym_set(mut(dcg.var_ty), name, ty)
+        return 0
     dcg.next_off = dcg.next_off + 8
     off = 0 - dcg.next_off
     sym_set(mut(dcg.var_off), name, off)
@@ -786,7 +911,7 @@ def _emit_vec_elem_load(src, ctx, ic, dcg, sub_nd) -> void:
             return
         ind = ctx.nodes[int(sub_nd.b)]
         if int(ind.tag) == ND_NAME:
-            ir = sym_get_or(dcg.opt.var_reg, _ts(src, ctx, int(ind.tok_idx)), -1)
+            ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
             if ir >= 0:
                 x64_load_indexed64(mut(dcg.buf), RAX, RCX, ir)
                 return
@@ -812,7 +937,7 @@ def _emit_vec_elem_store_rax(src, ctx, ic, dcg, sub_nd) -> void:
             return
         ind = ctx.nodes[int(sub_nd.b)]
         if int(ind.tag) == ND_NAME:
-            ir = sym_get_or(dcg.opt.var_reg, _ts(src, ctx, int(ind.tok_idx)), -1)
+            ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
             if ir >= 0:
                 x64_store_indexed64(mut(dcg.buf), RCX, ir, RAX)
                 return
@@ -833,15 +958,11 @@ def _emit_vec_elem_addr(src, ctx, ic, dcg, sub_nd) -> void:
         x64_push(mut(dcg.buf), RAX)
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
         x64_pop(mut(dcg.buf), RDI)
-    # RDI = hdr, RAX = idx
-    lbl_oob = x64_new_lbl(mut(dcg.buf))
+    # RDI = hdr, RAX = idx (unsigned idx < len proves 0 <= idx < len in 1 branch)
     lbl_ok = x64_new_lbl(mut(dcg.buf))
-    x64_cmp_ri(mut(dcg.buf), RAX, 0)
-    x64_jcc(mut(dcg.buf), CC_L, lbl_oob)
     x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
     x64_cmp_rr(mut(dcg.buf), RAX, RCX)
-    x64_jcc(mut(dcg.buf), CC_L, lbl_ok)
-    x64_bind_lbl(mut(dcg.buf), lbl_oob)
+    x64_jcc(mut(dcg.buf), CC_B, lbl_ok)
     x64_call_name(mut(dcg.buf), "__rt_fault_oob")
     x64_bind_lbl(mut(dcg.buf), lbl_ok)
     x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
@@ -854,20 +975,32 @@ def _emit_dev_map_method(src, ctx, ic, dcg, nd, meth, recv_ty) -> void:
     ex = int(nd.extra_start)
     nargs = int(nd.extra_len)
     vty = map_val_ty(recv_ty)
-    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
     if meth == "clear":
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
         x64_call_name(mut(dcg.buf), "__rt_map_clear")
         return
-    x64_push(mut(dcg.buf), RAX)
-    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+    a0 = int(ctx.extra[ex])
     if meth == "set" or meth == "get":
+        a1 = int(ctx.extra[ex + 1]) if nargs >= 2 else -1
+        if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=a0) and (a1 < 0 or (not is_float_ty(vty) and _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=a1))):
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
+            x64_mov_rr(mut(dcg.buf), RDI, RAX)
+            _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0, dst_reg=RSI)
+            if a1 >= 0:
+                _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a1, dst_reg=RDX)
+            else:
+                x64_mov_ri(mut(dcg.buf), RDX, 0)
+            x64_call_name(mut(dcg.buf), "__rt_map_set" if meth == "set" else "__rt_map_get")
+            return
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
         x64_push(mut(dcg.buf), RAX)
-        if nargs >= 2:
-            v_nid = int(ctx.extra[ex + 1])
-            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=v_nid)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0)
+        x64_push(mut(dcg.buf), RAX)
+        if a1 >= 0:
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a1)
             if is_float_ty(vty):
-                _coerce_rax(mut(dcg.buf), int(ic.expr_ty[v_nid]), TY_F64)
+                _coerce_rax(mut(dcg.buf), int(ic.expr_ty[a1]), TY_F64)
         else:
             x64_mov_ri(mut(dcg.buf), RAX, 0)
         x64_mov_rr(mut(dcg.buf), RDX, RAX)
@@ -875,8 +1008,16 @@ def _emit_dev_map_method(src, ctx, ic, dcg, nd, meth, recv_ty) -> void:
         x64_pop(mut(dcg.buf), RDI)
         x64_call_name(mut(dcg.buf), "__rt_map_set" if meth == "set" else "__rt_map_get")
         return
-    x64_mov_rr(mut(dcg.buf), RSI, RAX)
-    x64_pop(mut(dcg.buf), RDI)
+    if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=a0):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
+        x64_mov_rr(mut(dcg.buf), RDI, RAX)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0, dst_reg=RSI)
+    else:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
+        x64_push(mut(dcg.buf), RAX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0)
+        x64_mov_rr(mut(dcg.buf), RSI, RAX)
+        x64_pop(mut(dcg.buf), RDI)
     if meth == "has":
         x64_call_name(mut(dcg.buf), "__rt_map_has")
     elif meth == "delete":
@@ -1444,11 +1585,24 @@ def _is_direct_arg(src, ctx, ic, dcg, nid) -> bool:
     u = _unwrap_simple_arg(src, ctx, nid)
     nd = ctx.nodes[u]
     tg = int(nd.tag)
-    if tg == ND_INT or tg == ND_BOOL:
+    if tg == ND_INT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES:
         return True
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
-        return sym_has(dcg.var_off, nm) or sym_has(ic.const_map, nm)
+        return _has_local(dcg, nm) or sym_has(ic.const_map, nm)
+    if tg == ND_ATTR:
+        base = ctx.nodes[int(nd.a)]
+        return int(base.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(base.tok_idx))) and is_struct_ty(int(ic.expr_ty[int(nd.a)]))
+    if tg == ND_CALL and int(nd.extra_len) == 1:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME:
+            cnm = _ts(src, ctx, int(cal.tok_idx))
+            a0 = int(ctx.extra[int(nd.extra_start)])
+            if cnm == "len":
+                a0nd = ctx.nodes[a0]
+                return int(a0nd.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(a0nd.tok_idx)))
+            if (cnm == "int" or cnm == "int32" or cnm == "i32") and not is_float_ty(int(ic.expr_ty[a0])):
+                return _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=a0)
     return False
 
 
@@ -1458,14 +1612,202 @@ def _load_direct_arg(src, ctx, ic, dcg, nid, dst_reg) -> void:
     tg = int(nd.tag)
     if tg == ND_INT:
         x64_mov_ri(mut(dcg.buf), dst_reg, parse_pa_int(_ts(src, ctx, int(nd.tok_idx))))
-    elif tg == ND_BOOL:
+        return
+    if tg == ND_BOOL:
         x64_mov_ri(mut(dcg.buf), dst_reg, int(nd.a))
-    else:
+        return
+    if tg == ND_STR or tg == ND_BYTES:
+        _emit_dev_str_lit_to_reg(src=src, ctx=ctx, dcg=mut(dcg), nd=nd, dst_reg=dst_reg)
+        return
+    if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
-        if sym_has(dcg.var_off, nm):
+        if _has_local(dcg, nm):
             _load_var(mut(dcg), nm, dst_reg)
         else:
             x64_mov_ri(mut(dcg.buf), dst_reg, sym_get(ic.const_map, nm))
+        return
+    if tg == ND_ATTR:
+        bnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+        st_id = int(ic.expr_ty[int(nd.a)]) - TY_STRUCT_BASE
+        fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(nd.tok_idx)))
+        _load_var(mut(dcg), bnm, dst_reg)
+        x64_load_mem64(mut(dcg.buf), dst_reg, dst_reg, fidx * 8)
+        return
+    cal = ctx.nodes[int(nd.a)]
+    cnm = _ts(src, ctx, int(cal.tok_idx))
+    a0 = int(ctx.extra[int(nd.extra_start)])
+    if cnm == "len":
+        _load_var(mut(dcg), _ts(src, ctx, int(ctx.nodes[a0].tok_idx)), dst_reg)
+        x64_load_mem64(mut(dcg.buf), dst_reg, dst_reg, 8)
+        return
+    _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0, dst_reg=dst_reg)
+
+
+def _inl_count_extra(src, ctx, ic, ex, n, self_nm, pnames, bad_box) -> int:
+    cnt = 0
+    for i in range(n):
+        cnt = cnt + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i]), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return cnt
+
+
+def _inl_count_if(src, ctx, ic, nd, self_nm, pnames, bad_box) -> int:
+    cnt = 1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    cnt = cnt + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            cnt = cnt + _inl_count_if(src=src, ctx=ctx, ic=ic, nd=eb, self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        else:
+            cnt = cnt + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(eb.extra_start), n=int(eb.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return cnt
+
+
+def _inl_is_param_name(src, ctx, nid, pnames) -> bool:
+    lnd = ctx.nodes[nid]
+    if int(lnd.tag) != ND_NAME:
+        return False
+    lnm = _ts(src, ctx, int(lnd.tok_idx))
+    for pn in pnames:
+        if pn == lnm:
+            return True
+    return False
+
+
+def _inl_is_inline_builtin(cnm) -> bool:
+    if cnm == "len" or cnm == "int" or cnm == "int32" or cnm == "i32" or cnm == "bool":
+        return True
+    return cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "mut"
+
+
+def _inl_count_nodes(src, ctx, ic, nid, self_nm, pnames, bad_box) -> int:
+    if nid < 0 or bad_box[0] != 0:
+        return 0
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_FOR or tg == ND_WHILE or tg == ND_LIST or tg == ND_TUPLE or tg == ND_SLICE:
+        bad_box[0] = 1
+        return 0
+    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+        if _inl_is_param_name(src=src, ctx=ctx, nid=int(nd.a), pnames=pnames):
+            bad_box[0] = 1
+            return 0
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_CALL:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) != ND_NAME or not _inl_is_inline_builtin(_ts(src, ctx, int(cal.tok_idx))):
+            bad_box[0] = 1
+            return 0
+        return 1 + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_IF:
+        return _inl_count_if(src=src, ctx=ctx, ic=ic, nd=nd, self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG or tg == ND_RETURN or tg == ND_EXPR_STMT:
+        return 1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_IFEXP:
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        c2 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + c2 + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return 1
+
+
+def _compute_inline_ok(src, ctx, ic, reach) -> Vec[int32]:
+    nf = len(ic.funcs)
+    out = [int32(0)] * nf
+    for fi in range(nf):
+        if reach[fi] == 0 or int(ic.fn_local_head[fi]) >= 0:
+            continue
+        sig = ic.funcs[fi]
+        fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+        pc = int(sig.param_len)
+        if fnm == "main" or pc > 4:
+            continue
+        fnd = ctx.nodes[int(sig.node_id)]
+        nstmts = int(fnd.extra_len) - pc
+        if nstmts <= 0 or nstmts > 3:
+            continue
+        pnames = [""] * 0
+        ps = int(sig.param_start)
+        for j in range(pc):
+            pr = ic.params[ps + j]
+            pnames.append(src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)])
+        bad = [0]
+        tot = 0
+        ex = int(fnd.extra_start)
+        for i in range(nstmts):
+            tot = tot + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + pc + i]), self_nm=fnm, pnames=pnames, bad_box=mut(bad))
+            if bad[0] != 0 or tot > 16:
+                bad[0] = 1
+                break
+        if bad[0] == 0 and tot <= 16:
+            out[fi] = int32(1)
+    return out
+
+
+def _try_emit_inline_call(src, ctx, ic, dcg, ordered, fi) -> int:
+    if dcg.inl_depth >= 1 or dcg.opt.is_leaf == 1 or int(dcg.inline_ok[fi]) == 0:
+        return 0
+    sig = ic.funcs[fi]
+    pc = int(sig.param_len)
+    ps = int(sig.param_start)
+    arg_regs = [-1] * pc
+    arg_offs = [0] * pc
+    for j in range(pc):
+        u = _unwrap_simple_arg(src, ctx, ordered[j])
+        und = ctx.nodes[u]
+        pr = ic.params[ps + j]
+        aliased = 0
+        if int(und.tag) == ND_NAME:
+            vnm = _ts(src, ctx, int(und.tok_idx))
+            if _has_local(dcg, vnm) and _var_xmm_reg(dcg, vnm) < 0 and not is_float_ty(int(pr.ty)):
+                arg_regs[j] = _var_gpr(dcg, vnm)
+                arg_offs[j] = _var_stack_off(dcg, vnm)
+                aliased = 1
+        if aliased == 0:
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[j])
+            slot = _alloc_anon_slot(mut(dcg))
+            x64_store_mem64(mut(dcg.buf), RBP, slot, RAX)
+            arg_regs[j] = -1
+            arg_offs[j] = slot
+
+    base = len(dcg.inl_names)
+    dcg.inl_base.append(base)
+    for j in range(pc):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        dcg.inl_names.append(pnm)
+        dcg.inl_off.append(arg_offs[j])
+        dcg.inl_ty.append(int(pr.ty))
+        dcg.inl_reg.append(arg_regs[j])
+
+    old_epi = dcg.epilogue_lbl
+    old_ret = dcg.cur_ret_ty
+    dcg.cur_ret_ty = int(sig.ret_ty)
+    dcg.inl_depth = dcg.inl_depth + 1
+    fnd = ctx.nodes[int(sig.node_id)]
+    nstmts = int(fnd.extra_len) - pc
+    s0 = int(ctx.extra[int(fnd.extra_start) + pc])
+    if nstmts == 1 and int(ctx.nodes[s0].tag) == ND_RETURN:
+        rn = ctx.nodes[s0]
+        if int(rn.a) >= 0 and dcg.cur_ret_ty != TY_VOID:
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(rn.a))
+            _coerce_rax(mut(dcg.buf), int(ic.expr_ty[int(rn.a)]), dcg.cur_ret_ty)
+    else:
+        dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
+        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(fnd.extra_start) + pc, ex_len=nstmts)
+        x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
+    dcg.inl_depth = dcg.inl_depth - 1
+    dcg.epilogue_lbl = old_epi
+    dcg.cur_ret_ty = old_ret
+    dcg.inl_base.pop()
+    while len(dcg.inl_names) > base:
+        dcg.inl_names.pop()
+        dcg.inl_off.pop()
+        dcg.inl_ty.pop()
+        dcg.inl_reg.pop()
+    return 1
 
 
 def _try_emit_direct_call(src, ctx, ic, dcg, ordered, cnm) -> int:
@@ -1504,6 +1846,8 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
         return
     fi = sym_get(ic.fn_map, cnm)
     ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=nd, fi=fi)
+    if _try_emit_inline_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, fi=fi) == 1:
+        return
     if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm) == 1:
         return
     nargs = len(ordered)
@@ -1527,10 +1871,54 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
         x64_add_ri(mut(dcg.buf), RSP, stk_cnt * 8)
 
 
+def _emit_int_imm_alu_rax(dcg, opk, rc, is_u) -> int:
+    if (opk == TK_PLUS or opk == TK_MINUS or opk == TK_PIPE or opk == TK_CARET) and rc == 0:
+        return 1
+    if opk == TK_STAR:
+        if rc == 1:
+            return 1
+        if rc == 2:
+            x64_shl_imm(mut(dcg.buf), RAX, 1)
+        elif rc == 4:
+            x64_shl_imm(mut(dcg.buf), RAX, 2)
+        elif rc == 8:
+            x64_shl_imm(mut(dcg.buf), RAX, 3)
+        else:
+            x64_imul_rri(mut(dcg.buf), RAX, RAX, rc)
+        return 1
+    if opk == TK_PLUS:
+        x64_add_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_MINUS:
+        x64_sub_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_AMP:
+        x64_and_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_PIPE:
+        x64_or_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_CARET:
+        x64_xor_ri(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_LSHIFT:
+        if rc > 0:
+            x64_shl_imm(mut(dcg.buf), RAX, rc)
+        return 1
+    if opk == TK_RSHIFT:
+        if rc > 0:
+            if is_u:
+                x64_shr_imm(mut(dcg.buf), RAX, rc)
+            else:
+                x64_sar_imm(mut(dcg.buf), RAX, rc)
+        return 1
+    return 0
+
+
 def _try_emit_int_imm_op(src, ctx, ic, dcg, nd, is_cmp) -> int:
     opk = int(ctx.toks[int(nd.tok_idx)].kind)
     ok = [0]
-    rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.b), ok=mut(ok))
+    rc = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b), ok=mut(ok))
     if ok[0] == 0 or not opt_fits_i32(rc):
         return 0
     if is_cmp:
@@ -1538,32 +1926,17 @@ def _try_emit_int_imm_op(src, ctx, ic, dcg, nd, is_cmp) -> int:
         x64_cmp_ri(mut(dcg.buf), RAX, rc)
         x64_setcc_rax(mut(dcg.buf), lut_x64_int_cc(opk))
         return 1
-    if (opk == TK_PLUS or opk == TK_MINUS or opk == TK_PIPE or opk == TK_CARET) and rc == 0:
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        return 1
-    if opk == TK_STAR and (rc == 1 or rc == 2 or rc == 4 or rc == 8):
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        if rc == 2:
-            x64_shl_imm(mut(dcg.buf), RAX, 1)
-        elif rc == 4:
-            x64_shl_imm(mut(dcg.buf), RAX, 2)
-        elif rc == 8:
-            x64_shl_imm(mut(dcg.buf), RAX, 3)
-        return 1
-    if opk == TK_PLUS:
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        x64_add_ri(mut(dcg.buf), RAX, rc)
-        return 1
-    if opk == TK_MINUS:
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        x64_sub_ri(mut(dcg.buf), RAX, rc)
-        return 1
-    return 0
+    is_alu = opk == TK_PLUS or opk == TK_MINUS or opk == TK_STAR or opk == TK_AMP or opk == TK_PIPE or opk == TK_CARET
+    is_sh = (opk == TK_LSHIFT or opk == TK_RSHIFT) and rc >= 0 and rc < 64
+    if not is_alu and not is_sh:
+        return 0
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+    return _emit_int_imm_alu_rax(dcg=mut(dcg), opk=opk, rc=rc, is_u=is_unsigned_ty(int(ic.expr_ty[int(nd.a)])))
 
 
 def _emit_dev_str_binop(src, ctx, ic, dcg, nd, opk, is_cmp) -> void:
     rnd = ctx.nodes[int(nd.b)]
-    if int(rnd.tag) == ND_NAME and sym_has(dcg.var_off, _ts(src, ctx, int(rnd.tok_idx))):
+    if int(rnd.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(rnd.tok_idx))):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
         _load_var(mut(dcg), _ts(src, ctx, int(rnd.tok_idx)), RSI)
@@ -1588,10 +1961,9 @@ def _emit_dev_str_binop(src, ctx, ic, dcg, nd, opk, is_cmp) -> void:
 
 
 def _emit_dev_binop_operands(src, ctx, ic, dcg, nd, lt, rt, is_f) -> void:
-    rnd = ctx.nodes[int(nd.b)]
-    if not is_f and int(rnd.tag) == ND_NAME and sym_has(dcg.var_off, _ts(src, ctx, int(rnd.tok_idx))):
+    if not is_f and _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        _load_var(mut(dcg), _ts(src, ctx, int(rnd.tok_idx)), RCX)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RCX)
         return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
     if is_f:
@@ -1696,26 +2068,36 @@ def _emit_dev_subscript(src, ctx, ic, dcg, nd) -> void:
         x64_call_name(mut(dcg.buf), "__rt_str_slice")
         return
     if is_map_ty(int(ic.expr_ty[int(nd.a)])):
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-        x64_push(mut(dcg.buf), RAX)
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
-        x64_mov_rr(mut(dcg.buf), RSI, RAX)
-        x64_pop(mut(dcg.buf), RDI)
+        if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+            x64_mov_rr(mut(dcg.buf), RDI, RAX)
+            _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RSI)
+        else:
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
+            x64_push(mut(dcg.buf), RAX)
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
+            x64_mov_rr(mut(dcg.buf), RSI, RAX)
+            x64_pop(mut(dcg.buf), RDI)
         x64_mov_ri(mut(dcg.buf), RDX, 0)
         x64_call_name(mut(dcg.buf), "__rt_map_get")
         return
     if _is_byte_seq_ty(int(ic.expr_ty[int(nd.a)])):
         if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(nd.a), idx_nid=int(nd.b)) == 1:
             _load_var(mut(dcg), _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)), RDI)
-            x64_load_mem64(mut(dcg.buf), RDX, RDI, 0)
+            x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+            ind = ctx.nodes[int(nd.b)]
+            if int(ind.tag) == ND_NAME:
+                ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
+                if ir >= 0:
+                    x64_load_indexed8z(mut(dcg.buf), RAX, RCX, ir)
+                    return
             if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
                 _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RAX)
             else:
-                x64_push(mut(dcg.buf), RDX)
+                x64_push(mut(dcg.buf), RCX)
                 emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
-                x64_pop(mut(dcg.buf), RDX)
-            x64_add_rr(mut(dcg.buf), RDX, RAX)
-            x64_load_mem8z(mut(dcg.buf), RAX, RDX, 0)
+                x64_pop(mut(dcg.buf), RCX)
+            x64_load_indexed8z(mut(dcg.buf), RAX, RCX, RAX)
             return
         if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b)):
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
@@ -1727,7 +2109,14 @@ def _emit_dev_subscript(src, ctx, ic, dcg, nd) -> void:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
             x64_mov_rr(mut(dcg.buf), RSI, RAX)
             x64_pop(mut(dcg.buf), RDI)
-        x64_call_name(mut(dcg.buf), "__rt_str_index")
+        lbl_bok = x64_new_lbl(mut(dcg.buf))
+        x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
+        x64_cmp_rr(mut(dcg.buf), RSI, RCX)
+        x64_jcc(mut(dcg.buf), CC_B, lbl_bok)
+        x64_call_name(mut(dcg.buf), "__rt_fault_oob")
+        x64_bind_lbl(mut(dcg.buf), lbl_bok)
+        x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+        x64_load_indexed8z(mut(dcg.buf), RAX, RCX, RSI)
         return
     _emit_vec_elem_load(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=nd)
 
@@ -1740,15 +2129,20 @@ def _emit_dev_attr_read(src, ctx, ic, dcg, nd) -> void:
     x64_load_mem64(mut(dcg.buf), RAX, RAX, fidx * 8)
 
 
-def _emit_dev_str_lit(src, ctx, dcg, nd) -> void:
+def _emit_dev_str_lit_to_reg(src, ctx, dcg, nd, dst_reg) -> void:
     ti0 = int(nd.tok_idx)
     cnt = int(nd.a) if int(nd.a) > 1 else 1
     start_off = len(dcg.buf.rodata)
     for k in range(cnt):
         _emit_unescaped_ro(mut(dcg.buf), _ts(src, ctx, ti0 + k))
-    x64_mov_ro_addr(mut(dcg.buf), RDI, start_off)
-    x64_mov_ri(mut(dcg.buf), RSI, len(dcg.buf.rodata) - start_off)
-    x64_call_name(mut(dcg.buf), "__rt_str_wrap")
+    slen = len(dcg.buf.rodata) - start_off
+    dcg.buf.rodata.append(u8(0))
+    hdr_off = x64_add_static_str_hdr(mut(dcg.buf), start_off, slen)
+    x64_mov_ro_addr(mut(dcg.buf), dst_reg, hdr_off)
+
+
+def _emit_dev_str_lit(src, ctx, dcg, nd) -> void:
+    _emit_dev_str_lit_to_reg(src=src, ctx=ctx, dcg=mut(dcg), nd=nd, dst_reg=RAX)
 
 
 def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
@@ -1769,7 +2163,7 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
         return
     if tg == ND_NAME:
         nm = _ts(src, ctx, int(nd.tok_idx))
-        if not sym_has(dcg.var_off, nm):
+        if not _has_local(dcg, nm):
             if sym_has(ic.const_map, nm):
                 x64_mov_ri(mut(dcg.buf), RAX, sym_get(ic.const_map, nm))
                 return
@@ -1792,7 +2186,7 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
     if tg == ND_CALL:
         _emit_dev_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
         return
-    if not is_float_ty(int(ic.expr_ty[nid])) and not is_str_ty(int(ic.expr_ty[nid])):
+    if dcg.inl_depth == 0 and not is_float_ty(int(ic.expr_ty[nid])) and not is_str_ty(int(ic.expr_ty[nid])):
         ok_c = [0]
         cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=nid, ok=mut(ok_c))
         if ok_c[0] == 1:
@@ -1805,7 +2199,7 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
     tnd = ctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
         nm = _ts(src, ctx, int(tnd.tok_idx))
-        vt = sym_get(dcg.var_ty, nm)
+        vt = _var_type_of(dcg, nm)
         if is_float_ty(vt) or is_float_ty(rty):
             _coerce_rax(mut(dcg.buf), rty, vt)
         _store_var(mut(dcg), nm, RAX)
@@ -1817,6 +2211,11 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
         ft = int(ic.fields[int(ic.structs[st_id].field_start) + fidx].ty)
         if is_float_ty(ft):
             _coerce_rax(mut(dcg.buf), rty, TY_F64)
+        base_nd = ctx.nodes[int(tnd.a)]
+        if int(base_nd.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(base_nd.tok_idx))):
+            _load_var(mut(dcg), _ts(src, ctx, int(base_nd.tok_idx)), RCX)
+            x64_store_mem64(mut(dcg.buf), RCX, fidx * 8, RAX)
+            return
         x64_push(mut(dcg.buf), RAX)
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a))
         x64_pop(mut(dcg.buf), RCX)
@@ -1826,6 +2225,12 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
         if is_map_ty(int(ic.expr_ty[int(tnd.a)])):
             if is_float_ty(map_val_ty(int(ic.expr_ty[int(tnd.a)]))):
                 _coerce_rax(mut(dcg.buf), rty, TY_F64)
+            if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(tnd.a)) and _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(tnd.b)):
+                x64_mov_rr(mut(dcg.buf), RDX, RAX)
+                _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a), dst_reg=RDI)
+                _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.b), dst_reg=RSI)
+                x64_call_name(mut(dcg.buf), "__rt_map_set")
+                return
             x64_push(mut(dcg.buf), RAX)
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a))
             x64_push(mut(dcg.buf), RAX)
@@ -1848,6 +2253,149 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
         _emit_vec_elem_store_rax(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=tnd)
 
 
+def _f64_sse_op(opk) -> int:
+    if opk == TK_PLUS:
+        return 0x58
+    if opk == TK_MINUS:
+        return 0x5C
+    if opk == TK_STAR:
+        return 0x59
+    if opk == TK_SLASH:
+        return 0x5E
+    return 0
+
+
+def _try_emit_bce_f64_op(src, ctx, ic, dcg, sub_nid, op, dst_xmm) -> int:
+    sub = ctx.nodes[sub_nid]
+    if int(sub.tag) != ND_SUBSCRIPT or not is_float_ty(int(ic.expr_ty[sub_nid])):
+        return 0
+    if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub.a), idx_nid=int(sub.b)) == 0:
+        return 0
+    ind = ctx.nodes[int(sub.b)]
+    if int(ind.tag) != ND_NAME:
+        return 0
+    ir = _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx)))
+    if ir < 0:
+        return 0
+    _load_var(mut(dcg), _ts(src, ctx, int(ctx.nodes[int(sub.a)].tok_idx)), RDI)
+    x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+    x64_sse_op_load_idx8(mut(dcg.buf), op, dst_xmm, RCX, ir)
+    return 1
+
+
+def _can_emit_bce_f64(src, ctx, ic, dcg, sub_nid) -> bool:
+    sub = ctx.nodes[sub_nid]
+    if int(sub.tag) != ND_SUBSCRIPT or not is_float_ty(int(ic.expr_ty[sub_nid])):
+        return False
+    if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub.a), idx_nid=int(sub.b)) == 0:
+        return False
+    ind = ctx.nodes[int(sub.b)]
+    return int(ind.tag) == ND_NAME and _var_gpr(dcg, _ts(src, ctx, int(ind.tok_idx))) >= 0
+
+
+def _can_emit_f64_xmm(src, ctx, ic, dcg, nid, dst_xmm) -> bool:
+    if dst_xmm > 3 or not is_float_ty(int(ic.expr_ty[nid])):
+        return False
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        return _has_local(dcg, _ts(src, ctx, int(nd.tok_idx)))
+    if tg == ND_FLOAT:
+        return True
+    if tg == ND_SUBSCRIPT:
+        return _can_emit_bce_f64(src=src, ctx=ctx, ic=ic, dcg=dcg, sub_nid=nid)
+    if tg == ND_BINOP and dst_xmm < 3:
+        if _f64_sse_op(int(ctx.toks[int(nd.tok_idx)].kind)) == 0:
+            return False
+        if not is_float_ty(int(ic.expr_ty[int(nd.a)])) or not is_float_ty(int(ic.expr_ty[int(nd.b)])):
+            return False
+        if not _can_emit_f64_xmm(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a), dst_xmm=dst_xmm):
+            return False
+        if _can_emit_bce_f64(src=src, ctx=ctx, ic=ic, dcg=dcg, sub_nid=int(nd.b)):
+            return True
+        return _can_emit_f64_xmm(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b), dst_xmm=dst_xmm + 1)
+    return False
+
+
+def _try_emit_f64_into_xmm(src, ctx, ic, dcg, nid, dst_xmm) -> int:
+    if not _can_emit_f64_xmm(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=nid, dst_xmm=dst_xmm):
+        return 0
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        _load_f64_var_xmm(mut(dcg), _ts(src, ctx, int(nd.tok_idx)), dst_xmm)
+        return 1
+    if tg == ND_FLOAT:
+        fv = str_parse_f64(_ts(src, ctx, int(nd.tok_idx)))
+        x64_mov_ri(mut(dcg.buf), RAX, _f64_to_bits(fv))
+        x64_movq_xmm_gpr(mut(dcg.buf), dst_xmm, RAX)
+        return 1
+    if tg == ND_SUBSCRIPT:
+        return _try_emit_bce_f64_op(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nid=nid, op=0x10, dst_xmm=dst_xmm)
+    sop = _f64_sse_op(int(ctx.toks[int(nd.tok_idx)].kind))
+    _try_emit_f64_into_xmm(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a), dst_xmm=dst_xmm)
+    if _try_emit_bce_f64_op(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nid=int(nd.b), op=sop, dst_xmm=dst_xmm) == 1:
+        return 1
+    rnd = ctx.nodes[int(nd.b)]
+    if int(rnd.tag) == ND_NAME:
+        rx = _var_xmm_reg(dcg, _ts(src, ctx, int(rnd.tok_idx)))
+        if rx >= 0:
+            x64_sse_op_rr(mut(dcg.buf), sop, dst_xmm, rx)
+            return 1
+    _try_emit_f64_into_xmm(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_xmm=dst_xmm + 1)
+    x64_sse_op_rr(mut(dcg.buf), sop, dst_xmm, dst_xmm + 1)
+    return 1
+
+
+def _try_emit_f64_assign(src, ctx, ic, dcg, nd) -> int:
+    lnd = ctx.nodes[int(nd.a)]
+    if int(lnd.tag) != ND_NAME:
+        return 0
+    lnm = _ts(src, ctx, int(lnd.tok_idx))
+    if not is_float_ty(_var_type_of(dcg, lnm)):
+        return 0
+    sx = _var_xmm_reg(dcg, lnm)
+    rnd = ctx.nodes[int(nd.b)]
+    if sx >= 0 and int(rnd.tag) == ND_BINOP:
+        sop = _f64_sse_op(int(ctx.toks[int(rnd.tok_idx)].kind))
+        if sop != 0 and int(ctx.nodes[int(rnd.a)].tag) == ND_NAME and _ts(src, ctx, int(ctx.nodes[int(rnd.a)].tok_idx)) == lnm:
+            if _try_emit_bce_f64_op(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nid=int(rnd.b), op=sop, dst_xmm=sx) == 1:
+                return 1
+            if _try_emit_f64_into_xmm(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(rnd.b), dst_xmm=0) == 1:
+                x64_sse_op_rr(mut(dcg.buf), sop, sx, 0)
+                return 1
+    if _try_emit_f64_into_xmm(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_xmm=0) == 1:
+        _store_f64_var_xmm(mut(dcg), lnm, 0)
+        return 1
+    return 0
+
+
+def _try_emit_reg_self_assign(src, ctx, ic, dcg, nd) -> int:
+    """Fast-path `r = r + imm` / `r = r - imm` directly on physical GPR `r`."""
+    lnd = ctx.nodes[int(nd.a)]
+    rnd = ctx.nodes[int(nd.b)]
+    if int(lnd.tag) != ND_NAME or int(rnd.tag) != ND_BINOP or dcg.inl_depth > 0:
+        return 0
+    lnm = _ts(src, ctx, int(lnd.tok_idx))
+    lr = _var_gpr(dcg, lnm)
+    if lr < 0 or is_float_ty(_var_type_of(dcg, lnm)) or is_str_ty(_var_type_of(dcg, lnm)):
+        return 0
+    if int(ctx.nodes[int(rnd.a)].tag) != ND_NAME or _ts(src, ctx, int(ctx.nodes[int(rnd.a)].tok_idx)) != lnm:
+        return 0
+    opk = int(ctx.toks[int(rnd.tok_idx)].kind)
+    if opk != TK_PLUS and opk != TK_MINUS:
+        return 0
+    ok = [0]
+    rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(rnd.b), ok=mut(ok))
+    if ok[0] == 1 and opt_fits_i32(rc):
+        if opk == TK_PLUS:
+            x64_add_ri(mut(dcg.buf), lr, rc)
+        else:
+            x64_sub_ri(mut(dcg.buf), lr, rc)
+        return 1
+    return 0
+
+
 def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
     lnd = ctx.nodes[int(nd.a)]
     rnd = ctx.nodes[int(nd.b)]
@@ -1862,6 +2410,10 @@ def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
             rnid = int(ctx.extra[int(rnd.extra_start) + k])
             _store_target_from_rax(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), tnid=int(ctx.extra[int(lnd.extra_start) + k]), rty=int(ic.expr_ty[rnid]))
             k = k - 1
+        return
+    if _try_emit_reg_self_assign(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd) == 1:
+        return
+    if _try_emit_f64_assign(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd) == 1:
         return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
     rty = int(ic.expr_ty[int(nd.b)])
@@ -1879,14 +2431,24 @@ def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
 
 
 def _try_emit_reg_aug(src, ctx, ic, dcg, nd, opk) -> int:
-    """Fast-path `reg += rhs` / `reg -= rhs` with zero stack spills."""
-    if (opk != TK_PLUS and opk != TK_MINUS) or int(ctx.nodes[int(nd.a)].tag) != ND_NAME:
-        return 0
-    lt = int(ic.expr_ty[int(nd.a)])
-    if is_float_ty(lt) or is_str_ty(lt):
+    """Fast-path `reg += rhs` / `reg -= rhs` / `xmm += rhs` with zero stack spills."""
+    if int(ctx.nodes[int(nd.a)].tag) != ND_NAME:
         return 0
     lnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
-    lr = sym_get_or(dcg.opt.var_reg, lnm, -1)
+    lt = int(ic.expr_ty[int(nd.a)])
+    if is_float_ty(lt):
+        sx = _var_xmm_reg(dcg, lnm)
+        sop = _f64_sse_op(opk)
+        if sx >= 0 and sop != 0:
+            if _try_emit_bce_f64_op(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nid=int(nd.b), op=sop, dst_xmm=sx) == 1:
+                return 1
+            if _try_emit_f64_into_xmm(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_xmm=0) == 1:
+                x64_sse_op_rr(mut(dcg.buf), sop, sx, 0)
+                return 1
+        return 0
+    if (opk != TK_PLUS and opk != TK_MINUS) or is_str_ty(lt) or dcg.inl_depth > 0:
+        return 0
+    lr = _var_gpr(dcg, lnm)
     if lr < 0:
         return 0
     ok = [0]
@@ -1969,50 +2531,70 @@ def _detect_len_vec_name(src, ctx, nid) -> str_view:
     return _ts(src, ctx, int(a0.tok_idx)) if int(a0.tag) == ND_NAME else ""
 
 
+def _push_for_range_bce(src, ctx, dcg, vnm, stop_nid, has_cstop, cstop) -> int:
+    if sym_has(dcg.opt.loop_var_mut, vnm):
+        return 0
+    lvec = _detect_len_vec_name(src, ctx, stop_nid)
+    if len(lvec) > 0 and not sym_has(dcg.opt.vec_mut, lvec):
+        dcg.bce_var.append(vnm)
+        dcg.bce_vec.append(lvec)
+        dcg.bce_max.append(-1)
+        return 1
+    if has_cstop == 1 and cstop >= 0:
+        dcg.bce_var.append(vnm)
+        dcg.bce_vec.append("")
+        dcg.bce_max.append(cstop)
+        return 1
+    snd = ctx.nodes[stop_nid]
+    if int(snd.tag) == ND_NAME:
+        snm = _ts(src, ctx, int(snd.tok_idx))
+        if not sym_has(dcg.opt.var_reassigned, snm):
+            vid = sym_get_or(dcg.opt.var_id, snm, -1)
+            if vid >= 0:
+                dcg.bce_var.append(vnm)
+                dcg.bce_vec.append("")
+                dcg.bce_max.append(0 - vid - 2)
+                return 1
+    return 0
+
+
 def _emit_for_range_fast(src, ctx, ic, dcg, nd, stop_nid, has_cstop, cstop) -> void:
     """Fast path for positive unit-step `for i in range(0, stop)` with register induction + BCE."""
     vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
-    vr = sym_get_or(dcg.opt.var_reg, vnm, -1)
+    vr = _var_gpr(dcg, vnm)
+    stop_reg = -1
     stop_off = 0
     if has_cstop == 0:
-        stop_off = _alloc_anon_slot(mut(dcg))
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=stop_nid)
-        x64_store_mem64(mut(dcg.buf), RBP, stop_off, RAX)
+        snd = ctx.nodes[stop_nid]
+        if int(snd.tag) == ND_NAME:
+            snm = _ts(src, ctx, int(snd.tok_idx))
+            if not sym_has(dcg.opt.var_reassigned, snm):
+                stop_reg = _var_gpr(dcg, snm)
+        if stop_reg < 0:
+            stop_off = _alloc_anon_slot(mut(dcg))
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=stop_nid)
+            x64_store_mem64(mut(dcg.buf), RBP, stop_off, RAX)
     if vr >= 0:
         x64_mov_ri(mut(dcg.buf), vr, 0)
     else:
         x64_mov_ri(mut(dcg.buf), RAX, 0)
         _store_var(mut(dcg), vnm, RAX)
-    pushed_bce = 0
-    if not sym_has(dcg.opt.loop_var_mut, vnm):
-        lvec = _detect_len_vec_name(src, ctx, stop_nid)
-        if len(lvec) > 0 and not sym_has(dcg.opt.vec_mut, lvec):
-            dcg.bce_var.append(vnm)
-            dcg.bce_vec.append(lvec)
-            dcg.bce_max.append(-1)
-            pushed_bce = 1
-        elif has_cstop == 1 and cstop >= 0:
-            dcg.bce_var.append(vnm)
-            dcg.bce_vec.append("")
-            dcg.bce_max.append(cstop)
-            pushed_bce = 1
+    pushed_bce = _push_for_range_bce(src=src, ctx=ctx, dcg=mut(dcg), vnm=vnm, stop_nid=stop_nid, has_cstop=has_cstop, cstop=cstop)
     lc = x64_new_lbl(mut(dcg.buf))
     ls = x64_new_lbl(mut(dcg.buf))
     le = x64_new_lbl(mut(dcg.buf))
     x64_bind_lbl(mut(dcg.buf), lc)
-    if vr >= 0:
-        if has_cstop == 1:
-            x64_cmp_ri(mut(dcg.buf), vr, cstop)
-        else:
-            x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
-            x64_cmp_rr(mut(dcg.buf), vr, RCX)
-    else:
+    cmp_lhs = vr
+    if vr < 0:
         _load_var(mut(dcg), vnm, RAX)
-        if has_cstop == 1:
-            x64_cmp_ri(mut(dcg.buf), RAX, cstop)
-        else:
-            x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
-            x64_cmp_rr(mut(dcg.buf), RAX, RCX)
+        cmp_lhs = RAX
+    if has_cstop == 1:
+        x64_cmp_ri(mut(dcg.buf), cmp_lhs, cstop)
+    elif stop_reg >= 0:
+        x64_cmp_rr(mut(dcg.buf), cmp_lhs, stop_reg)
+    else:
+        x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
+        x64_cmp_rr(mut(dcg.buf), cmp_lhs, RCX)
     x64_jcc(mut(dcg.buf), CC_GE, le)
     dcg.loop_cont.append(ls)
     dcg.loop_end.append(le)
@@ -2154,7 +2736,7 @@ def _emit_branch_if_false(src, ctx, ic, dcg, cond_nid, lbl_false) -> void:
             opk = int(ctx.toks[int(cnd.tok_idx)].kind)
             inv_cc = lut_x64_int_cc(opk) ^ 1
             ok = [0]
-            rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(cnd.b), ok=mut(ok))
+            rc = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(cnd.b), ok=mut(ok))
             if ok[0] == 1 and opt_fits_i32(rc):
                 emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cnd.a))
                 x64_cmp_ri(mut(dcg.buf), RAX, rc)
@@ -2171,7 +2753,7 @@ def _emit_branch_if_false(src, ctx, ic, dcg, cond_nid, lbl_false) -> void:
 
 def _emit_dev_while(src, ctx, ic, dcg, nd) -> void:
     ok_c = [0]
-    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.a), ok=mut(ok_c))
+    cv = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a), ok=mut(ok_c))
     if ok_c[0] == 1 and cv == 0:
         return
     lc = x64_new_lbl(mut(dcg.buf))
@@ -2234,7 +2816,7 @@ def emit_dev_block(src, ctx, ic, dcg, ex_start, ex_len) -> void:
 def _emit_dev_elif(src, ctx, ic, dcg, if_nid) -> void:
     nd = ctx.nodes[if_nid]
     ok_c = [0]
-    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(nd.a), ok=mut(ok_c))
+    cv = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a), ok=mut(ok_c))
     if ok_c[0] == 1:
         if cv != 0:
             emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
@@ -2267,7 +2849,6 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sym_clear(mut(dcg.var_off))
     sym_clear(mut(dcg.var_ty))
     opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fi, opt=mut(dcg.opt))
-    # Reserve [rbp-8..-40] for callee-saved LSRA registers whenever used_mask != 0
     dcg.next_off = 40 if dcg.opt.used_mask != 0 else 0
     dcg.cur_ret_ty = int(sig.ret_ty)
     dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
@@ -2284,8 +2865,19 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
         lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
         _alloc_slot(mut(dcg), lnm, int(loc.ty))
         li = int(ic.local_next[li])
-    frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
-    x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+
+    is_frameless = (
+        dcg.opt.is_leaf == 1
+        and dcg.opt.all_in_regs == 1
+        and dcg.opt.used_mask == 0
+        and dcg.opt.has_for == 0
+        and dcg.next_off == 0
+        and pcount <= 6
+    )
+    frame_imm_off = -1
+    if not is_frameless:
+        frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
+        x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
     for j in range(pcount):
         pr = ic.params[ps + j]
         pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
@@ -2297,10 +2889,13 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     fnd = ctx.nodes[int(sig.node_id)]
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount)
     x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
-    x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
-    x64_epilogue(mut(dcg.buf))
-    aligned_frame = ((dcg.next_off + 31) // 16) * 16
-    x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
+    if is_frameless:
+        x64_ret(mut(dcg.buf))
+    else:
+        x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+        x64_epilogue(mut(dcg.buf))
+        aligned_frame = ((dcg.next_off + 15) // 16) * 16
+        x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
 
 
 def _detect_rt_needs(src, ctx, ic) -> int:
@@ -2322,6 +2917,7 @@ def _detect_rt_needs(src, ctx, ic) -> int:
 
 
 def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
+    inl_ok = _compute_inline_ok(src=src, ctx=ctx, ic=ic, reach=reach)
     dcg = DevCg(
         buf=x64_new(),
         var_off=sym_new(32),
@@ -2335,6 +2931,13 @@ def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
         loop_end=[],
         epilogue_lbl=0,
         cur_ret_ty=TY_VOID,
+        inline_ok=inl_ok,
+        inl_depth=0,
+        inl_base=[],
+        inl_names=[],
+        inl_off=[],
+        inl_ty=[],
+        inl_reg=[],
     )
     rt_mask = _detect_rt_needs(src=src, ctx=ctx, ic=ic)
     elf64_emit_runtime_and_start(mut(dcg.buf))

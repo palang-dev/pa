@@ -395,3 +395,62 @@ def test_pac_mini_undef_name_and_multimodule_sourcemap(pac_mini_env: tuple[Path,
         and d["line"] == 4
         for d in diags
     ), f"Expected sub_err.pa:4 in diagnostics, got: {diags}"
+
+
+def test_stage9_fast_codegen_optimizations_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for Stage 9 fast x86-64 optimizations (XMM8, symbolic BCE, frameless leaf, inline, static str, kw-reordering)."""
+    src = """\
+@struct
+class Pair:
+    a: int
+    b: int
+
+def is_even(x) -> bool:
+    return (x & 1) == 0
+
+def leaf_mix(a, b, c) -> int:
+    t = (a * 3) ^ (b << 2)
+    return (t | (c & 63)) + (a >> 1)
+
+def kw_target(first, second, third) -> int:
+    return first * 100 + second * 10 + third
+
+def lut_byte(i) -> int:
+    tbl = b"\\x03\\x07\\x0b\\x13\\x1d\\x25\\x29\\x35"
+    return int(tbl[i & 7])
+
+def main() -> int:
+    n = 128
+    xs = [1.25] * n
+    ys = [0.75] * n
+    s = 0.0
+    for i in range(n):
+        s = s + xs[i] * ys[i]
+    print(int(s * 100.0))
+
+    acc = 0
+    for i in range(n):
+        if is_even(i):
+            acc = acc + leaf_mix(i, i + 1, lut_byte(i))
+        else:
+            acc = acc - (i & 7)
+    print(acc)
+
+    # Stress caller-saved register preservation across struct ctor, list literal, and reordered kwargs
+    u = acc & 15
+    v = (acc >> 4) & 15
+    w = (acc >> 8) & 15
+    p = Pair(b=u + 1, a=v + 2)
+    arr = [u, v, w]
+    r = kw_target(third=v, first=leaf_mix(u, v, w), second=p.a + p.b + arr[2])
+    print(r)
+
+    txt = "Stage9-fast-x86-64"
+    h = 0
+    for i in range(len(txt)):
+        h = ((h ^ int(txt[i])) * 31) & 0x7FFFFFFF
+    print(h)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage9_opt", src)
+
