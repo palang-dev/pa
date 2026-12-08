@@ -25,7 +25,8 @@ from pa_dev_opt import (
 from pa_dev_json import elf64_emit_stage6h_json
 from pa_dev_map import emit_stage6j_map_and_arena_rt
 from pa_dev_mt import emit_stage12_mt_rt
-from pa_dev_state import DevCg, _alloc_anon_slot, _alloc_slot, _cs_gpr_of_slot, _store_var
+from pa_dev_net import emit_stage15_net_rt
+from pa_dev_state import DevCg, _alloc_anon_slot, _alloc_slot, _cs_gpr_of_slot, _load_var, _store_var, _var_gpr
 from pa_dev_check import (
     _block_has_add_tail_rec,
     _block_uses_rbp_slot,
@@ -52,6 +53,7 @@ from pa_x64_asm import (
     RDX,
     RSI,
     x64_add_ri,
+    x64_add_rr,
     x64_align_loop,
     x64_arg_reg,
     x64_bind_lbl,
@@ -73,6 +75,7 @@ from pa_x64_asm import (
     x64_ret,
     x64_save_callee_regs,
     x64_store_mem64,
+    x64_xor_rr,
 )
 from pa_dev_codegen import _emit_dev_elif, _par_worker_name, emit_dev_block
 
@@ -236,9 +239,53 @@ def _try_emit_shrinkwrap_base(src, ctx, ic, dcg, sig, fnd, pcount) -> int:
     return 1
 
 
+def _emit_sw_bottom_check(src, ctx, ic, dcg, sig, fnd, pcount, lbl_body1) -> void:
+    """Emit bottom-tested loop exit for shrink-wrapped `if p0 <op> kv: return p0|rc`."""
+    pr0 = ic.params[int(sig.param_start)]
+    pnm = src[int(pr0.name_start):int(pr0.name_start) + int(pr0.name_len)]
+    st0 = ctx.nodes[int(ctx.extra[int(fnd.extra_start) + pcount])]
+    cnd = ctx.nodes[int(st0.a)]
+    opk = int(ctx.toks[int(cnd.tok_idx)].kind)
+    ok_k = [0]
+    kv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(cnd.b), ok=mut(ok_k))
+    inv_cc = CC_G if opk == TK_LE else (CC_GE if opk == TK_LT else CC_NE)
+    vr = _var_gpr(dcg, pnm)
+    if vr >= 0:
+        x64_cmp_ri(mut(dcg.buf), vr, kv)
+    else:
+        _load_var(mut(dcg), pnm, RAX)
+        x64_cmp_ri(mut(dcg.buf), RAX, kv)
+    x64_jcc(mut(dcg.buf), inv_cc, lbl_body1)
+    ret_nd = ctx.nodes[int(ctx.extra[int(st0.extra_start)])]
+    rv = ctx.nodes[int(ret_nd.a)]
+    if int(rv.tag) == ND_NAME and _ts(src, ctx, int(rv.tok_idx)) == pnm:
+        _load_var(mut(dcg), pnm, RAX)
+    else:
+        ok_r = [0]
+        rc = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(ret_nd.a), ok=mut(ok_r))
+        x64_mov_ri(mut(dcg.buf), RAX, rc)
+    x64_add_rr(mut(dcg.buf), RAX, dcg.tail_acc_reg)
+
+
+def _emit_sw_loop_body(src, ctx, ic, dcg, sig, fnd, pcount, ex_s, ex_l) -> void:
+    lbl_body1 = x64_new_lbl(mut(dcg.buf))
+    x64_align_loop(mut(dcg.buf), 16)
+    x64_bind_lbl(mut(dcg.buf), lbl_body1)
+    if ex_l == 2:
+        dcg.cur_fn_loop_lbl = -2
+        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_s + 1, ex_len=1)
+    else:
+        lbl_chk = x64_new_lbl(mut(dcg.buf))
+        dcg.cur_fn_loop_lbl = lbl_chk
+        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_s + 1, ex_len=ex_l - 1)
+        x64_bind_lbl(mut(dcg.buf), lbl_chk)
+    _emit_sw_bottom_check(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sig=sig, fnd=fnd, pcount=pcount, lbl_body1=lbl_body1)
+
+
 def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sig = ic.funcs[fi]
     fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+    x64_align_loop(mut(dcg.buf), 16)
     sym_set(mut(dcg.buf.fn_offs), fnm, len(dcg.buf.code))
     sym_clear(mut(dcg.var_off))
     sym_clear(mut(dcg.var_ty))
@@ -299,18 +346,12 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
             x64_load_mem64(mut(dcg.buf), RAX, RBP, 16 + (j - 6) * 8)
             _store_var(mut(dcg), pnm, RAX)
     if dcg.tail_acc_reg >= 0:
-        x64_mov_ri(mut(dcg.buf), dcg.tail_acc_reg, 0)
+        x64_xor_rr(mut(dcg.buf), dcg.tail_acc_reg, dcg.tail_acc_reg)
     elif dcg.tail_acc_off != 0:
         x64_mov_ri(mut(dcg.buf), RAX, 0)
         x64_store_mem64(mut(dcg.buf), RBP, dcg.tail_acc_off, RAX)
     if did_sw == 1:
-        lbl_body1 = x64_new_lbl(mut(dcg.buf))
-        x64_jmp(mut(dcg.buf), lbl_body1)
-        dcg.cur_fn_loop_lbl = x64_new_lbl(mut(dcg.buf))
-        x64_bind_lbl(mut(dcg.buf), dcg.cur_fn_loop_lbl)
-        _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=int(ctx.extra[ex_s]))
-        x64_bind_lbl(mut(dcg.buf), lbl_body1)
-        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_s + 1, ex_len=ex_l - 1)
+        _emit_sw_loop_body(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sig=sig, fnd=fnd, pcount=pcount, ex_s=ex_s, ex_l=ex_l)
     else:
         if pcount <= 6:
             dcg.cur_fn_loop_lbl = x64_new_lbl(mut(dcg.buf))
@@ -392,6 +433,8 @@ def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
         emit_stage12_simd_rt(mut(dcg.buf))
     if (rt_mask & 32) != 0:
         emit_stage12_mt_rt(mut(dcg.buf))
+    if (rt_mask & 64) != 0:
+        emit_stage15_net_rt(mut(dcg.buf))
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:
             _emit_dev_func(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi)

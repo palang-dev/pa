@@ -787,6 +787,18 @@ def _emit_dev_sys_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
         rt = "__rt_fs_mkdir"
     elif cnm == "__pa_fs_rename":
         rt = "__rt_fs_rename"
+    elif cnm == "__pa_net_listen":
+        rt = "__rt_net_listen"
+    elif cnm == "__pa_net_accept":
+        rt = "__rt_net_accept"
+    elif cnm == "__pa_net_connect_v4":
+        rt = "__rt_net_connect_v4"
+    elif cnm == "__pa_net_read":
+        rt = "__rt_net_read"
+    elif cnm == "__pa_net_write":
+        rt = "__rt_net_write"
+    elif cnm == "__pa_net_close":
+        rt = "__rt_net_close"
     if len(rt) == 0:
         return 0
     _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=nargs)
@@ -1195,6 +1207,36 @@ def _try_emit_inline_call(src, ctx, ic, dcg, ordered, fi) -> int:
     return 1
 
 
+def _try_emit_lea_var_off(src, ctx, ic, dcg, nid, dst_reg) -> int:
+    """Emit 1-instruction `lea dst, [vr ± c]` (or `add/sub vr, c` when dst==vr) for `var ± const`."""
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_BINOP or int(nd.tok_idx) < 0:
+        return 0
+    opk = int(ctx.toks[int(nd.tok_idx)].kind)
+    if opk != TK_PLUS and opk != TK_MINUS:
+        return 0
+    if is_float_ty(int(ic.expr_ty[nid])) or is_str_ty(int(ic.expr_ty[int(nd.a)])):
+        return 0
+    lnd = ctx.nodes[int(nd.a)]
+    if int(lnd.tag) != ND_NAME:
+        return 0
+    vr = _var_gpr(dcg, _ts(src, ctx, int(lnd.tok_idx)))
+    if vr < 0:
+        return 0
+    ok = [0]
+    rc = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.b), ok=mut(ok))
+    if ok[0] == 0 or not opt_fits_i32(rc) or not opt_fits_i32(0 - rc):
+        return 0
+    if dst_reg == vr:
+        if opk == TK_PLUS:
+            x64_add_ri(mut(dcg.buf), vr, rc)
+        else:
+            x64_sub_ri(mut(dcg.buf), vr, rc)
+    else:
+        x64_lea_disp(mut(dcg.buf), dst_reg, vr, rc if opk == TK_PLUS else (0 - rc))
+    return 1
+
+
 def _try_emit_direct_call(src, ctx, ic, dcg, ordered, cnm) -> int:
     nargs = len(ordered)
     if nargs == 0:
@@ -1207,7 +1249,7 @@ def _try_emit_direct_call(src, ctx, ic, dcg, ordered, cnm) -> int:
             return 0
     if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=ordered[0]):
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0], dst_reg=RDI)
-    else:
+    elif _try_emit_lea_var_off(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0], dst_reg=RDI) == 0:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0])
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
     for i in range(1, nargs):
@@ -2367,6 +2409,13 @@ def _emit_branch_if_false(src, ctx, ic, dcg, cond_nid, lbl_false) -> void:
             ok = [0]
             rc = _eval_const_int(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(cnd.b), ok=mut(ok))
             if ok[0] == 1 and opt_fits_i32(rc):
+                lnd = ctx.nodes[int(cnd.a)]
+                if int(lnd.tag) == ND_NAME:
+                    vr = _var_gpr(dcg, _ts(src, ctx, int(lnd.tok_idx)))
+                    if vr >= 0:
+                        x64_cmp_ri(mut(dcg.buf), vr, rc)
+                        x64_jcc(mut(dcg.buf), inv_cc, lbl_false)
+                        return
                 emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cnd.a))
                 x64_cmp_ri(mut(dcg.buf), RAX, rc)
                 x64_jcc(mut(dcg.buf), inv_cc, lbl_false)
@@ -2406,9 +2455,11 @@ def _emit_tail_assign_params(src, ctx, ic, dcg, ordered) -> void:
     if pcount == 1:
         pr0 = ic.params[ps]
         pnm0 = src[int(pr0.name_start):int(pr0.name_start) + int(pr0.name_len)]
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0])
-        _coerce_rax(mut(dcg.buf), int(ic.expr_ty[ordered[0]]), int(pr0.ty))
-        _store_var(mut(dcg), pnm0, RAX)
+        vr0 = _var_gpr(dcg, pnm0)
+        if vr0 < 0 or _try_emit_lea_var_off(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0], dst_reg=vr0) == 0:
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0])
+            _coerce_rax(mut(dcg.buf), int(ic.expr_ty[ordered[0]]), int(pr0.ty))
+            _store_var(mut(dcg), pnm0, RAX)
     elif pcount > 1:
         for j in range(pcount):
             pr = ic.params[ps + j]
@@ -2422,11 +2473,12 @@ def _emit_tail_assign_params(src, ctx, ic, dcg, ordered) -> void:
             x64_pop(mut(dcg.buf), RAX)
             _store_var(mut(dcg), pnm, RAX)
             k = k - 1
-    x64_jmp(mut(dcg.buf), dcg.cur_fn_loop_lbl)
+    if dcg.cur_fn_loop_lbl >= 0:
+        x64_jmp(mut(dcg.buf), dcg.cur_fn_loop_lbl)
 
 
 def _try_emit_tail_return(src, ctx, ic, dcg, ret_nid) -> int:
-    if dcg.inl_depth > 0 or dcg.cur_fn_fi < 0 or dcg.cur_fn_loop_lbl < 0 or ret_nid < 0:
+    if dcg.inl_depth > 0 or dcg.cur_fn_fi < 0 or dcg.cur_fn_loop_lbl == -1 or ret_nid < 0:
         return 0
     if int(ic.funcs[dcg.cur_fn_fi].param_len) > 6:
         return 0
@@ -2627,15 +2679,17 @@ def _emit_dev_elif(src, ctx, ic, dcg, if_nid) -> void:
                 emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
         return
     lbl_f = x64_new_lbl(mut(dcg.buf))
-    lbl_e = x64_new_lbl(mut(dcg.buf))
     _emit_branch_if_false(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cond_nid=int(nd.a), lbl_false=lbl_f)
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
-    x64_jmp(mut(dcg.buf), lbl_e)
-    x64_bind_lbl(mut(dcg.buf), lbl_f)
     if int(nd.b) >= 0:
+        lbl_e = x64_new_lbl(mut(dcg.buf))
+        x64_jmp(mut(dcg.buf), lbl_e)
+        x64_bind_lbl(mut(dcg.buf), lbl_f)
         eb = ctx.nodes[int(nd.b)]
         if int(eb.tag) == ND_IF:
             _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=int(nd.b))
         else:
             emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
-    x64_bind_lbl(mut(dcg.buf), lbl_e)
+        x64_bind_lbl(mut(dcg.buf), lbl_e)
+    else:
+        x64_bind_lbl(mut(dcg.buf), lbl_f)

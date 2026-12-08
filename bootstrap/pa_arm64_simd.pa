@@ -98,6 +98,7 @@ from pa_arm64_asm import (
     a64_umaxv_16b,
     a64_umov_x_d,
 )
+from pa_arm64_col import emit_stage18_a64_col_rt
 from pa_tables import sym_set
 
 
@@ -595,7 +596,7 @@ def _emit_a64_find_byte(b) -> void:
 
 
 def emit_arm64_simd_rt(b) -> void:
-    """Emit all 9 Stage 14 AArch64 NEON 128-bit SIMD runtime kernels."""
+    """Emit all Stage 14 + Stage 18 AArch64 NEON 128-bit SIMD & columnar runtime kernels."""
     _emit_a64_dot_or_l2(mut(b), "__rt_simd_dot_f64", 0)
     _emit_a64_dot_or_l2(mut(b), "__rt_simd_l2_sq_f64", 1)
     _emit_a64_sum_f64(mut(b))
@@ -605,3 +606,4 @@ def emit_arm64_simd_rt(b) -> void:
     _emit_a64_axpy_f64(mut(b))
     _emit_a64_matmul_f64(mut(b))
     _emit_a64_find_byte(mut(b))
+    emit_stage18_a64_col_rt(mut(b))

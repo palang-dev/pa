@@ -580,6 +580,26 @@ def a64_cmeq_16b(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x6E208C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_cmeq_2d(b, vd, vn, vm) -> void:
+    """Emit `CMEQ Vd.2D, Vn.2D, Vm.2D` (LLVM-22 verified)."""
+    a64_u32(mut(b), 0x6EE08C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_and_16b(b, vd, vn, vm) -> void:
+    """Emit `AND Vd.16B, Vn.16B, Vm.16B` (LLVM-22 verified)."""
+    a64_u32(mut(b), 0x4E201C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_sxtl_2d(b, vd, vn) -> void:
+    """Emit `SSHLL Vd.2D, Vn.2S, #0` (sign-extend 2x i32 -> 2x i64, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x0F20A400 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_fcvtl_2d(b, vd, vn) -> void:
+    """Emit `FCVTL Vd.2D, Vn.2S` (promote 2x f32 -> 2x f64, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x0E617800 | ((vn & 31) << 5) | (vd & 31))
+
+
 def a64_umaxv_16b(b, vd, vn) -> void:
     a64_u32(mut(b), 0x6E30A800 | ((vn & 31) << 5) | (vd & 31))
 

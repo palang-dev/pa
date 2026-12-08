@@ -17,9 +17,11 @@ All scan/filter/GroupBy kernels operate directly on mmap `bytes_view` offsets wi
 zero deserialization and zero heap copy, backed by AVX2 256-bit SIMD in `--backend fast`.
 """
 
-from libpa.bytes import bytes_f64_at, bytes_i32_at, bytes_i64_at
-from libpa.io import fs_write_bytes
+from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_i64_at
+from libpa.csv import csv_batch2_new, csv_next_batch_i64_2
+from libpa.io import fs_mmap_ro, fs_munmap_ro, fs_write_bytes
 from libpa.string import sb_new, sb_push, sb_push_byte, sb_view
+from libpa.vec import find_byte, sum_f64, sum_i64
 
 COL_I64 = 1
 COL_F64 = 2
@@ -174,3 +176,221 @@ def col_groupby_sum_i64(buf, off_k, off_v, n, sums, counts) -> void:
         if k >= 0 and k < ng:
             sums[k] = sums[k] + bytes_i64_at(buf, off_v + i * 8)
             counts[k] = counts[k] + 1
+
+
+def col_sum_i32(buf, byte_off, n) -> int:
+    """Zero-copy sum of `n` little-endian int32 elements starting at `buf[byte_off]` (promoted to int64)."""
+    acc = 0
+    for i in range(n):
+        acc += bytes_i32_at(buf, byte_off + i * 4)
+    return acc
+
+
+def col_sum_f32(buf, byte_off, n) -> float:
+    """Zero-copy sum of `n` little-endian float32 elements starting at `buf[byte_off]` (accumulated in float64)."""
+    acc = 0.0
+    for i in range(n):
+        acc += bytes_f32_at(buf, byte_off + i * 4)
+    return acc
+
+
+def col_filter_sum_f64(buf, off_k, off_v, eq_k, gt_v, n) -> float:
+    """Zero-copy vectorized filter-aggregate on mixed `(int64 key, float64 val)` columns:
+    sums `val[i]` where `key[i] == eq_k and val[i] > gt_v`."""
+    acc = 0.0
+    for i in range(n):
+        if bytes_i64_at(buf, off_k + i * 8) == eq_k:
+            v = bytes_f64_at(buf, off_v + i * 8)
+            if v > gt_v:
+                acc += v
+    return acc
+
+
+def col_groupby_sum_f64(buf, off_k, off_v, n, sums, counts) -> void:
+    """Zero-copy GroupBy aggregation on `(int64 key, float64 val)` columns."""
+    ng = len(sums)
+    if len(counts) < ng:
+        ng = len(counts)
+    for i in range(n):
+        k = bytes_i64_at(buf, off_k + i * 8)
+        if k >= 0 and k < ng:
+            sums[k] = sums[k] + bytes_f64_at(buf, off_v + i * 8)
+            counts[k] = counts[k] + 1
+
+
+# ---- Composable SQL-Style Parallel Query Pipeline ------------------------
+
+@struct
+class QueryAggI64:
+    count: int
+    total: int
+
+
+@struct
+class GroupAggI64:
+    sums: Vec[int]
+    counts: Vec[int]
+
+
+def query_filter_agg_i64(buf, meta, col_k, eq_k, col_v, gt_v) -> QueryAggI64:
+    """Parallel SQL-style `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v`."""
+    n = meta.n_rows
+    if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return QueryAggI64(count=0, total=0)
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_cnt = [0] * chunks
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_cnt[c] = col_filter_count_i64(buf=buf, off_a=off_k + s * 8, off_b=off_v + s * 8, eq_a=eq_k, gt_b=gt_v, n=e - s)
+        p_sum[c] = col_filter_sum_i64(buf=buf, off_a=off_k + s * 8, off_b=off_v + s * 8, eq_a=eq_k, gt_b=gt_v, n=e - s)
+    return QueryAggI64(count=sum_i64(p_cnt), total=sum_i64(p_sum))
+
+
+def query_filter_sum_f64(buf, meta, col_k, eq_k, col_v, gt_v) -> float:
+    """Parallel SQL-style `SELECT SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v` (float64)."""
+    n = meta.n_rows
+    if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return 0.0
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_sum = [0.0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_sum[c] = col_filter_sum_f64(buf=buf, off_k=off_k + s * 8, off_v=off_v + s * 8, eq_k=eq_k, gt_v=gt_v, n=e - s)
+    return sum_f64(p_sum)
+
+
+@struct
+class _GroupChunk8:
+    v0: int
+    v1: int
+    v2: int
+    v3: int
+    v4: int
+    v5: int
+    v6: int
+    v7: int
+
+
+def _pack_chunk8(arr, ng) -> _GroupChunk8:
+    return _GroupChunk8(
+        v0=arr[0] if ng > 0 else 0,
+        v1=arr[1] if ng > 1 else 0,
+        v2=arr[2] if ng > 2 else 0,
+        v3=arr[3] if ng > 3 else 0,
+        v4=arr[4] if ng > 4 else 0,
+        v5=arr[5] if ng > 5 else 0,
+        v6=arr[6] if ng > 6 else 0,
+        v7=arr[7] if ng > 7 else 0,
+    )
+
+
+def _add_chunk8(dst, ng, ch) -> void:
+    if ng > 0:
+        dst[0] = dst[0] + ch.v0
+    if ng > 1:
+        dst[1] = dst[1] + ch.v1
+    if ng > 2:
+        dst[2] = dst[2] + ch.v2
+    if ng > 3:
+        dst[3] = dst[3] + ch.v3
+    if ng > 4:
+        dst[4] = dst[4] + ch.v4
+    if ng > 5:
+        dst[5] = dst[5] + ch.v5
+    if ng > 6:
+        dst[6] = dst[6] + ch.v6
+    if ng > 7:
+        dst[7] = dst[7] + ch.v7
+
+
+def query_groupby_i64(buf, meta, col_k, col_v, n_groups) -> GroupAggI64:
+    """Parallel SQL-style `SELECT col_k, COUNT(*), SUM(col_v) FROM tbl GROUP BY col_k`."""
+    ng = n_groups if n_groups > 0 else 1
+    sums = [0] * ng
+    counts = [0] * ng
+    n = meta.n_rows
+    if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return GroupAggI64(sums=sums, counts=counts)
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    if chunks == 1 or ng > 8:
+        col_groupby_sum_i64(buf=buf, off_k=off_k, off_v=off_v, n=n, sums=mut(sums), counts=mut(counts))
+        return GroupAggI64(sums=sums, counts=counts)
+    z = _GroupChunk8(v0=0, v1=0, v2=0, v3=0, v4=0, v5=0, v6=0, v7=0)
+    ws = [z] * chunks
+    wc = [z] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        ls = [0] * ng
+        lc = [0] * ng
+        col_groupby_sum_i64(buf=buf, off_k=off_k + s * 8, off_v=off_v + s * 8, n=e - s, sums=mut(ls), counts=mut(lc))
+        ws[c] = _pack_chunk8(ls, ng)
+        wc[c] = _pack_chunk8(lc, ng)
+    for c in range(chunks):
+        _add_chunk8(dst=mut(sums), ng=ng, ch=ws[c])
+        _add_chunk8(dst=mut(counts), ng=ng, ch=wc[c])
+    return GroupAggI64(sums=sums, counts=counts)
+
+
+def table_from_csv_i64_2(csv_path, out_path, delim, col_a, col_b) -> int:
+    """Fast zero-copy-input CSV -> 64B-aligned `.pacol` converter for two int64 columns.
+    Returns total rows converted (or -1 on empty/missing CSV)."""
+    raw = fs_mmap_ro(csv_path)
+    rn = len(raw)
+    if rn <= 0:
+        fs_munmap_ro(raw)
+        return -1
+    # Pass 1: parallel exact newline count to pre-allocate exact flat output arrays (half RSS!)
+    chunks = 64 if rn >= 65536 else 1
+    starts = [0] * chunks
+    ends = [0] * chunks
+    prev = 0
+    for c in range(chunks):
+        tgt = rn if c == chunks - 1 else (rn * (c + 1)) // chunks
+        if tgt < prev:
+            tgt = prev
+        if tgt < rn:
+            nl = find_byte(raw, 10, tgt)
+            tgt = nl + 1 if nl >= 0 else rn
+        starts[c] = prev
+        ends[c] = tgt
+        prev = tgt
+    chunk_n = [0] * chunks
+    for c in parallel(chunks):
+        p = starts[c]
+        e = ends[c]
+        cnt = 0
+        while p < e:
+            nl_pos = find_byte(raw, 10, p)
+            if nl_pos < 0 or nl_pos >= e:
+                cnt += 1
+                break
+            cnt += 1
+            p = nl_pos + 1
+        chunk_n[c] = cnt
+    total_rows = sum_i64(chunk_n)
+    all_a = [0] * total_rows
+    all_b = [0] * total_rows
+    batch = csv_batch2_new(start=0, end=rn, delim=delim, col_a=col_a, col_b=col_b, batch_size=4096)
+    pos_r = 0
+    while batch.pos < batch.end:
+        nr = csv_next_batch_i64_2(raw, mut(batch))
+        oa = batch.out_a
+        ob = batch.out_b
+        for i in range(nr):
+            if pos_r < total_rows:
+                all_a[pos_r] = oa[i]
+                all_b[pos_r] = ob[i]
+                pos_r += 1
+    fs_munmap_ro(raw)
+    table_write_i64_2(out_path, all_a, all_b)
+    return pos_r

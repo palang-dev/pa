@@ -180,8 +180,14 @@ def _is_fast_proc_prim(cnm) -> bool:
     return cnm == "__pa_proc_stdout" or cnm == "__pa_proc_stderr" or cnm == "__pa_proc_stdout_bytes" or cnm == "__pa_proc_stderr_bytes" or cnm == "__pa_proc_error" or cnm == "__pa_proc_which"
 
 
+def _is_fast_net_prim(cnm) -> bool:
+    if cnm == "__pa_net_listen" or cnm == "__pa_net_accept" or cnm == "__pa_net_connect_v4":
+        return True
+    return cnm == "__pa_net_read" or cnm == "__pa_net_write" or cnm == "__pa_net_close"
+
+
 def _is_fast_prim(cnm) -> bool:
-    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm) or _is_fast_map_arena_prim(cnm) or _is_fast_proc_prim(cnm):
+    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm) or _is_fast_map_arena_prim(cnm) or _is_fast_proc_prim(cnm) or _is_fast_net_prim(cnm):
         return True
     if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_bytes_from_view":
         return True
@@ -564,6 +570,22 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col_ext(ic, base, ps, pn, rt) -> str_view:
+    if base == "col_sum_i32" and pn == 3 and rt == TY_I64:
+        return "__rt_col_sum_i32" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_sum_f32" and pn == 3 and rt == TY_F64:
+        return "__rt_col_sum_f32" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_filter_sum_f64" and pn == 6 and rt == TY_F64:
+        return "__rt_col_filter_sum_f64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_groupby_sum_f64" and pn == 6 and rt == TY_VOID:
+        ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and _is_f64_seq(int(ic.params[ps + 4].ty)) and _is_i64_seq(int(ic.params[ps + 5].ty))
+        return "__rt_col_groupby_sum_f64" if ok else ""
+    if base == "table_write_i64_2" and pn == 3 and rt == TY_I64:
+        okw = is_str_ty(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 1].ty)) and _is_i64_seq(int(ic.params[ps + 2].ty))
+        return "__rt_col_write_i64_2" if okw else ""
+    return ""
+
+
 def _simd_rt_name_col(ic, base, ps, pn, rt) -> str_view:
     if base == "col_sum_i64" and pn == 3 and rt == TY_I64:
         return "__rt_col_sum_i64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
@@ -576,7 +598,7 @@ def _simd_rt_name_col(ic, base, ps, pn, rt) -> str_view:
     if base == "col_groupby_sum_i64" and pn == 6 and rt == TY_VOID:
         ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 4].ty)) and _is_i64_seq(int(ic.params[ps + 5].ty))
         return "__rt_col_groupby_sum_i64" if ok else ""
-    return ""
+    return _simd_rt_name_col_ext(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
 
 
 def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
@@ -723,6 +745,8 @@ def _detect_rt_needs(src, ctx, ic) -> int:
                 mask = mask | 4
             elif _is_fast_proc_prim(cnm):
                 mask = mask | 9
+            elif _is_fast_net_prim(cnm):
+                mask = mask | 64
             elif cnm == "dot" or cnm == "l2_sq":
                 mask = mask | 16
             elif cnm == "parallel":
