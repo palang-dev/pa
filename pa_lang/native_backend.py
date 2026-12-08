@@ -14,7 +14,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -101,8 +103,109 @@ def is_native_explicit(args=None) -> bool:
     return os.environ.get("PA_NATIVE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _is_fast_backend_host() -> bool:
+    """Return True when this host can execute zero-libc `--backend fast` binaries natively."""
+    if sys.platform != "linux":
+        return False
+    return platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64")
+
+
+def _prune_cached_pac_mini(cdir: Path, keep: int = 3) -> None:
+    """Keep only the most recently modified `pac_mini-*` binaries in `cdir`."""
+    try:
+        bins = [
+            p for p in cdir.glob("pac_mini-*")
+            if p.is_file() and not p.name.endswith(".tmp")
+        ]
+        if len(bins) <= keep:
+            return
+        bins.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in bins[keep:]:
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _find_latest_cached_pac_mini(cdir: Path) -> Path | None:
+    """Return the newest cached `pac_mini-*` binary in `cdir`, if any."""
+    try:
+        bins = [
+            p for p in cdir.glob("pac_mini-*")
+            if p.is_file() and not p.name.endswith(".tmp") and os.access(p, os.X_OK)
+        ]
+        if not bins:
+            return None
+        bins.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return bins[0]
+    except OSError:
+        return None
+
+
+def ensure_bundled_clang_wrapper(cache_dir: Path | None = None) -> Path | None:
+    """Create a tiny cached wrapper invoking bundled LLVM `clang` with required link/sysroot flags."""
+    if sys.platform == "win32":
+        return None
+    from .toolchain import find_bundled_toolchain
+
+    tc = find_bundled_toolchain()
+    if tc is None:
+        return None
+    cdir = cache_dir or _default_cache_dir()
+    try:
+        cdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    argv = [*tc.clang_argv, *tc.link_flags()]
+    quoted = " ".join(shlex.quote(a) for a in argv)
+    script = f"#!/bin/sh\nexec {quoted} \"$@\"\n"
+    key = hashlib.sha256(script.encode("utf-8")).hexdigest()[:12]
+    wrapper = cdir / f"bundled-clang-{key}.sh"
+    try:
+        if not wrapper.is_file() or wrapper.read_text(encoding="utf-8") != script:
+            wrapper.write_text(script, encoding="utf-8")
+            wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return wrapper
+    except OSError:
+        return None
+
+
+def pac_mini_status(cache_dir: Path | None = None) -> dict:
+    """Inspect self-hosted `pac_mini` availability without triggering a build (for `pac doctor`)."""
+    enabled = is_native_enabled(None)
+    fast_host = _is_fast_backend_host()
+    if not enabled:
+        return {"enabled": False, "source": "disabled", "path": None, "fast_backend_host": fast_host}
+    env_bin = os.environ.get("PA_NATIVE_BIN")
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and os.access(p, os.X_OK):
+            return {"enabled": True, "source": "PA_NATIVE_BIN", "path": str(p), "fast_backend_host": fast_host}
+    if sys.platform == "win32":
+        return {"enabled": True, "source": "unavailable", "path": None, "fast_backend_host": False}
+    try:
+        import pa_toolchain  # type: ignore[import-not-found]
+
+        bundled = pa_toolchain.pac_mini_path()
+        if bundled is not None:
+            bp = Path(bundled)
+            if bp.is_file() and os.access(bp, os.X_OK):
+                return {"enabled": True, "source": "pa-toolchain", "path": str(bp), "fast_backend_host": fast_host}
+    except Exception:
+        pass
+    if PAC_MINI_PA.is_file():
+        cdir = cache_dir or _default_cache_dir()
+        cached = cdir / f"pac_mini-{_bootstrap_fingerprint()}"
+        if cached.is_file() and os.access(cached, os.X_OK):
+            return {"enabled": True, "source": "cache", "path": str(cached), "fast_backend_host": fast_host}
+        return {"enabled": True, "source": "source-buildable", "path": str(PAC_MINI_PA), "fast_backend_host": fast_host}
+    return {"enabled": True, "source": "unavailable", "path": None, "fast_backend_host": fast_host}
+
+
 def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: bool = True) -> Path | None:
-    """Return path to native `pac_mini` binary (from PA_NATIVE_BIN, cache, or on-demand build)."""
+    """Return path to native `pac_mini` binary (from PA_NATIVE_BIN, pa-toolchain, cache, or on-demand build)."""
     env_bin = os.environ.get("PA_NATIVE_BIN")
     if env_bin:
         p = Path(env_bin)
@@ -133,12 +236,47 @@ def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: b
         return cached
     if not build_if_missing:
         return None
-    from .build import compile_pa
 
     tmp_out = cdir / f"pac_mini-{fp}.{os.getpid()}.tmp"
+    boot_mode = os.environ.get("PA_NATIVE_BOOTSTRAP", "auto").strip().lower()
+    if boot_mode != "llvm" and _is_fast_backend_host():
+        seed = _find_latest_cached_pac_mini(cdir)
+        if seed is not None:
+            try:
+                res = subprocess.run(
+                    [
+                        str(seed),
+                        "build",
+                        "--backend",
+                        "fast",
+                        "--stdlib",
+                        str(STDLIB_DIR),
+                        str(PAC_MINI_PA),
+                        "-o",
+                        str(tmp_out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                if res.returncode == 0 and tmp_out.is_file() and os.access(tmp_out, os.X_OK):
+                    os.replace(tmp_out, cached)
+                    _prune_cached_pac_mini(cdir)
+                    return cached
+            except Exception:
+                pass
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    from .build import compile_pa
+
     try:
         built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
         os.replace(built, cached)
+        _prune_cached_pac_mini(cdir)
         return cached
     except Exception:
         try:
@@ -278,12 +416,27 @@ def _toolchain_args(cache_dir: Path | None = None) -> list[str] | None:
         "--stdlib",
         str(STDLIB_DIR),
     ]
+    env_clang = os.environ.get("PA_CLANG", "").strip()
+    if env_clang:
+        resolved = shutil.which(env_clang) or (env_clang if os.path.isfile(env_clang) else "")
+        if resolved:
+            args += ["--clang", resolved]
+            return args
+    bundled_wrapper = ensure_bundled_clang_wrapper(cache_dir)
+    if bundled_wrapper is not None:
+        args += ["--clang", str(bundled_wrapper)]
+        return args
     clang = shutil.which("clang")
     if clang:
         args += ["--clang", clang]
         return args
     if importlib.util.find_spec("llvmlite") is not None:
         args += ["--ir2obj", str(ensure_ir2obj_helper(cache_dir))]
+        env_cc = os.environ.get("PA_CC", "").strip()
+        if env_cc:
+            resolved_cc = shutil.which(env_cc) or (env_cc if os.path.isfile(env_cc) else "")
+            if resolved_cc:
+                args += ["--cc", resolved_cc]
         return args
     return None
 
@@ -296,10 +449,13 @@ def native_check(
     ai_diagnostic: bool = False,
     compact: bool = False,
     max_tickets: int | None = None,
+    include_dirs: list[str] | None = None,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Run native `pac_mini check` on `.pa` files. Returns None if unavailable or Python-only."""
-    if not files or any(f.endswith(".paw") or needs_python_backend(f) for f in files):
+    if include_dirs and len(include_dirs) > 1:
+        return None
+    if not files or any(f.endswith(".paw") or needs_python_backend(f, include_dirs) for f in files):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
@@ -310,11 +466,13 @@ def native_check(
     all_diags: list[dict] = []
     has_err = False
     for f in files:
-        cmd = [str(bin_path), "check"]
+        cmd = [str(bin_path), "check", "--stdlib", str(STDLIB_DIR)]
         if strict:
             cmd.append("--strict")
         if fix:
             cmd.append("--fix")
+        if include_dirs:
+            cmd += ["-I", include_dirs[0]]
         cmd.append(f)
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         try:
@@ -339,6 +497,8 @@ def native_check(
                 "strategy": d.get("strategy", ""),
                 "rule_doc": d.get("rule_doc", ""),
             }
+            if d.get("file"):
+                entry["file"] = d["file"]
             all_diags.append(entry)
 
     limit = max_tickets
@@ -359,10 +519,11 @@ def native_check(
     if ai_diagnostic or compact:
         if compact:
             multi = len(files) > 1
+            target_file = files[0] if len(files) == 1 else None
             out_items = []
             for d in shown:
                 item: dict = {"code": d["code"], "severity": d["severity"]}
-                if multi:
+                if multi or (target_file and d["file"] != target_file):
                     item["file"] = d["file"]
                 item["line"] = d["line"]
                 item["summary"] = d["summary"]
@@ -403,11 +564,14 @@ def native_build(
     emit_ir: bool = False,
     mode: str = "dev",
     backend: str = "auto",
+    target: str | None = None,
     include_dirs: list[str] | None = None,
     strict: bool = False,
     pac_mini_bin: Path | None = None,
 ) -> tuple[int, str, str] | None:
     """Compile `pa_path` via self-hosted `pac_mini`. Returns None to trigger Python fallback."""
+    if include_dirs and len(include_dirs) > 1:
+        return None
     if needs_python_backend(pa_path, include_dirs):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
@@ -424,6 +588,8 @@ def native_build(
             out_path = stem + (".exe" if sys.platform == "win32" else "")
 
     cmd = [str(bin_path), "build", "--mode", mode, "--backend", backend]
+    if target:
+        cmd += ["--target", target]
     if strict:
         cmd.append("--strict")
     if emit_ir:
@@ -438,12 +604,12 @@ def native_build(
         cmd += ["--interop-inc", str(PKG_DIR)]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    if emit_ir or backend == "fast":
+    if emit_ir or backend == "fast" or target:
         cmd += ["--stdlib", str(STDLIB_DIR)]
     else:
         tc_args = _toolchain_args()
         if tc_args is None:
-            if backend == "auto" and mode == "dev" and not shared and sys.platform == "linux":
+            if backend == "auto" and mode in ("dev", "auto") and not shared and sys.platform == "linux":
                 cmd += ["--stdlib", str(STDLIB_DIR)]
             else:
                 return None
@@ -469,6 +635,8 @@ def native_run(
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Compile and execute `pa_path` via self-hosted `pac_mini`. Returns None for Python fallback."""
+    if include_dirs and len(include_dirs) > 1:
+        return None
     if needs_python_backend(pa_path, include_dirs):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
@@ -484,7 +652,7 @@ def native_run(
     else:
         tc_args = _toolchain_args()
         if tc_args is None:
-            if backend == "auto" and mode == "dev" and sys.platform == "linux":
+            if backend == "auto" and mode in ("dev", "auto") and sys.platform == "linux":
                 cmd += ["--stdlib", str(STDLIB_DIR)]
             else:
                 return None
@@ -503,20 +671,30 @@ def native_test(
     pa_path: str,
     *,
     mode: str = "dev",
+    backend: str = "auto",
     include_dirs: list[str] | None = None,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Discover and run `test_*()` functions via self-hosted `pac_mini test`."""
+    if include_dirs and len(include_dirs) > 1:
+        return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
-    tc_args = _toolchain_args()
-    if tc_args is None:
-        return None
-    cmd = [str(bin_path), "test", "--mode", mode]
+    cmd = [str(bin_path), "test", "--mode", mode, "--backend", backend]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
-    cmd += tc_args
+    if backend == "fast":
+        cmd += ["--stdlib", str(STDLIB_DIR)]
+    else:
+        tc_args = _toolchain_args()
+        if tc_args is None:
+            if backend == "auto" and mode in ("dev", "auto") and sys.platform == "linux":
+                cmd += ["--stdlib", str(STDLIB_DIR)]
+            else:
+                return None
+        else:
+            cmd += tc_args
     cmd.append(pa_path)
     res = subprocess.run(cmd, check=False)
     return res.returncode
@@ -530,6 +708,8 @@ def native_sig(
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Emit compact symbol signatures via self-hosted `pac_mini sig`."""
+    if include_dirs and len(include_dirs) > 1:
+        return None
     if os.path.isdir(target) or target.endswith(".paw"):
         return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()

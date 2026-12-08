@@ -62,7 +62,9 @@ jobs:
             tests/test_bootstrap_stage4_prod.py \
             tests/test_bootstrap_stage4b.py \
             tests/test_bootstrap_stage5_native.py \
-            tests/test_bootstrap_stage6_fast_and_tinyc.py
+            tests/test_bootstrap_stage6_fast_and_tinyc.py \
+            tests/test_bootstrap_stage8_borrow_and_autofix.py \
+            tests/test_native_cli_default.py
       - name: Verify PA_NATIVE=1 corpus parity across core compiler suites
         env:
           PA_NATIVE: "1"

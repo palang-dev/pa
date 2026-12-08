@@ -1445,7 +1445,7 @@ def _resolve_fast_rt_hook(ic, cnm, fi, nargs) -> str_view:
     if fi < 0 or fi >= len(ic.funcs):
         return ""
     sig = ic.funcs[fi]
-    if int(sig.ret_ty) != TY_I64 or int(sig.param_len) != nargs:
+    if nargs < 1 or int(sig.ret_ty) != TY_I64 or int(sig.param_len) != nargs:
         return ""
     base = _strip_mod_prefix(cnm)
     p0_ty = int(ic.params[int(sig.param_start)].ty)

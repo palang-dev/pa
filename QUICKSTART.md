@@ -9,15 +9,24 @@ Go from zero to native LLVM execution (`pac run`), in-place Python acceleration 
 
 ## 1. Install & Verify
 
-Install `pa-compiler` (which provides the `pac` CLI and `from pa_lang import pa`), verify your local toolchain, and optionally install the bundled AI coding skills:
+Choose the installation mode that fits your environment:
 
 ```bash
+# 1. Recommended (out-of-the-box): installs `pa-compiler-core` + `pa-toolchain`
+#    (trimmed host-only LLVM 19 + prebuilt self-hosted `pac_mini` on POSIX, ~25 MB wheel)
 pip install pa-compiler
+
+# 2. Pure-Python, zero-binary install (~350 KB; uses system clang/gcc or optional `[llvmlite]`):
+# pip install pa-compiler-core
+
+# 3. Standalone zero-Python POSIX prefix (`bin/pac_mini` + `share/pa/`, from a source checkout):
+# python3 scripts/build_standalone_pac.py --output ~/.local
+
 pac doctor
 pac skill --install claude     # also: cursor, codex, copilot, antigravity
 ```
 
-`pac doctor` checks the bundled trimmed LLVM toolchain (or `llvmlite` / system `clang`/`gcc`/`cl`), `Python.h`, and shared `libpython`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
+`pac doctor` checks the bundled trimmed LLVM toolchain (or `llvmlite` / system `clang`/`gcc`/`cl`), the default self-hosted `pac_mini` fast path, `Python.h`, and shared `libpython`. If you use `uv`, `uv python install 3.12` provides a CPython build with headers and a shared library out of the box.
 
 ---
 
@@ -40,13 +49,16 @@ def main() -> int:
     return 0
 ```
 
-Run directly in one step (compiles in a temp dir with zero leftover binary artifacts) or build a distributable binary:
+Run directly in one step (compiles in a temp dir with zero leftover binary artifacts) or build a distributable binary. On POSIX, pure-`.pa` commands (`check`, `run`, `build`, `test`, `sig`, `init`) route through the self-hosted `pac_mini` native backend by default (with automatic Python fallback for `.paw` bridges, `--allow-unsafe`, `--bounds-check`, or `--relocatable`; opt out anytime via `--python-backend` or `PA_NATIVE=0`):
 
 ```bash
-pac run hello.pa               # dev mode: bounds checks, auto-cleanup
+pac run hello.pa               # dev mode: zero-libc fast native backend (~5 ms compile), auto-cleanup
+pac run --mode auto hello.pa   # auto mode: tiered fast / LLVM -O2 routing
 pac run --mode prod hello.pa   # prod mode: LLVM -O2 (~1.7 MB peak RSS)
-# Or emit a standalone binary explicitly:
+pac test hello.pa              # discover & run `def test_*()` natively (zero LLVM needed in dev)
+# Or emit a standalone binary / cross-compile via zero-libc fast backend:
 pac build --mode prod hello.pa -o hello && ./hello
+pac build --target aarch64-linux hello.pa -o hello_arm64
 ```
 
 Output:
@@ -61,12 +73,12 @@ Because `hello.pa` imports no `.paw` modules, it compiles to pure native machine
 
 ## 2.3 Standalone Native Standard Library (`libpa.*`, Zero Python)
 
-For standalone CLI tools, parsers, and data pipelines with **zero `libpython` dependency**, import the 17 bundled `libpa.*` modules directly (no `-I` flags required; inspect any module's signatures with `pac sig libpa.<mod>`):
+For standalone CLI tools, parsers, and data pipelines with **zero `libpython` dependency**, import the 21 bundled `libpa.*` modules directly (no `-I` flags required; inspect any module's signatures with `pac sig libpa.<mod>`):
 
-- **Containers & streams:** `libpa.bytes` (`Bytes`, `bytes_view`, `b"..."`, `ByteReader`), `libpa.string`, `libpa.vec`, `libpa.map` (`Map[K, V]`), `libpa.arena` (`Arena`)
-- **Zero-copy parsing & capability I/O:** `libpa.json`, `libpa.csv`, `libpa.io` (`PA_SANDBOX` / `io_lock_policy()` / `FsDir`), `libpa.env`, `libpa.cli`
+- **Containers, streams & columnar engine:** `libpa.bytes` (`Bytes`, `bytes_view`, `b"..."`, `ByteReader`), `libpa.string`, `libpa.vec`, `libpa.map` (`Map[K, V]`), `libpa.arena` (`Arena`), `libpa.compress`, `libpa.table` (zero-copy `.pacol` columnar engine)
+- **Zero-copy parsing & capability I/O:** `libpa.json`, `libpa.csv`, `libpa.io` (`PA_SANDBOX` / `io_lock_policy()` / `FsDir` / `fs_mmap_ro`), `libpa.path`, `libpa.process`, `libpa.env`, `libpa.cli`
 - **Math, stats, RNG, crypto & timers:** LLVM math intrinsics + `libpa.math`, `libpa.stats`, `libpa.rand` (`Xoshiro256**` + OS CSPRNG), `libpa.hash` (SHA-256 / BLAKE3), `libpa.time` (ns clocks)
-- **Networking:** `libpa.http` (sync GET/POST via `libcurl` + HTTP/1.1 socket fallback, TLS verification & `PA_ALLOW_NET`), `libpa.net` (`TcpStream`)
+- **Networking:** `libpa.http` (sync GET/POST via `libcurl` + HTTP/1.1 socket fallback, TLS verification & `PA_ALLOW_NET`), `libpa.net` (`TcpStream` & TCP server/client primitives)
 
 ```python
 from libpa.io import io_allow_net, io_allow_write, io_lock_policy, fs_write_text

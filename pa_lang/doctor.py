@@ -473,6 +473,20 @@ def check_environment() -> Report:
                          optional=py_optional)
 
     item(True, f"python {sys.version.split()[0]} at {sys.executable}")
+
+    from .native_backend import pac_mini_status
+
+    pm = pac_mini_status()
+    fast_tag = ", zero-libc fast backend ready" if pm["fast_backend_host"] else ""
+    if not pm["enabled"]:
+        rep.lines.append("note   : self-hosted pac_mini disabled (PA_NATIVE=0; using Python backend)")
+    elif pm["source"] in ("PA_NATIVE_BIN", "pa-toolchain", "cache"):
+        item(True, f"self-hosted pac_mini ({pm['source']}, default --native{fast_tag}) at {pm['path']}")
+    elif pm["source"] == "source-buildable":
+        item(True, f"self-hosted pac_mini (on-demand cache from {pm['path']}, default --native{fast_tag})")
+    else:
+        rep.lines.append("note   : self-hosted pac_mini not bundled on this platform/install (using Python backend)")
+
     if rep.ok:
         if has_inc and has_pylib:
             rep.lines.append("status : OK (pure .pa, --shared, and .paw ready)")

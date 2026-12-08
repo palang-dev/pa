@@ -713,6 +713,8 @@ def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     sig = ic.funcs[fi]
     ps = int(sig.param_start)
     pn = int(sig.param_len)
+    if pn < 1:
+        return ""
     rt = int(sig.ret_ty)
     r = _simd_rt_name_f64(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
     if len(r) > 0:

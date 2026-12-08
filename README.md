@@ -96,8 +96,9 @@ def main() -> int:
 ### 3. Run Natively
 
 ```bash
-pac run hello.pa               # dev mode (bounds checks, auto-cleanup)
-pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
+pac run hello.pa               # dev mode: self-hosted pac_mini zero-libc fast path (~5 ms compile), auto-cleanup
+pac run --mode auto hello.pa   # auto mode: tiered fast / LLVM -O2 routing
+pac run --mode prod hello.pa   # prod mode: AOT LLVM -O2
 ```
 
 ### 4. Next Steps (Optional)
@@ -112,11 +113,12 @@ pac run --mode prod hello.pa   # prod mode (AOT LLVM -O2)
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (20 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
-- **Zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point)** — enabled by default on POSIX for pure-Pa builds (with automatic fallback for `.paw` bridges, or opt out via `--python-backend` / `PA_NATIVE=0`):
+- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (21 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `table`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
+- **Zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point, `< 100 MB` Peak RSS)** — enabled by default on POSIX for pure-Pa `check`/`run`/`build`/`test`/`sig`/`init` (with bundled `pa-toolchain` LLVM integration, zero-libc `--backend fast` / `--target` cross-compilation, automatic fallback for `.paw` bridges, or opt out via `--python-backend` / `PA_NATIVE=0`; build a standalone zero-Python POSIX prefix via `scripts/build_standalone_pac.py`):
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode prod hello.pa -o hello
+  pac check hello.pa && pac build --mode auto hello.pa -o hello
+  pac build --target aarch64-linux hello.pa -o hello_arm64
   ```
 - **Enable AI coding skills & structured self-healing**:
   ```bash
@@ -182,8 +184,8 @@ pytest -q                          # run full compiler, runtime, parallel, LSP, 
 
 ## Status & Roadmap
 
-**Current (`v0.1.2` alpha + `main`):**
-- **Supported:** Linux x86-64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14, bundled host-only trimmed LLVM toolchain (`clang` + `lld`) in platform wheels with automatic fallback to `llvmlite` / system `clang` / `gcc` / MSVC `cl`.
+**Current (`v0.2.0` alpha + `main`):**
+- **Supported:** Linux x86-64 / ARM64, macOS (arm64 / x86-64), Windows x64, CPython 3.10–3.14; platform wheels ship `pa-toolchain` (trimmed host-only LLVM 19 `clang` + `lld` + prebuilt self-hosted `pac_mini` on POSIX) with automatic fallback to `llvmlite` / system `clang` / `gcc` / MSVC `cl`.
 - **Included:** zero-annotation `.pa` compiler (`int`/`uint`/`float`/`bool`, explicit widths `int32`/`uint8`/`uint32`/`uint64`/`float32` + short aliases `i32`/`u8`/`u32`/`u64`/`f32`, `**`, zero-copy `str_view` slicing, `@struct`, stack/RAII `Vec`, flat CSR `Vec[Vec[T]]`, `String`, `libm`, `@parallel` / `parallel()` data-parallel loops with compile-time race check `PA_E042` & native pthread/Win32 thread pool, `zeroize(mut(buf))`, `ct_eq(a, b)`, multi-file `.pa` module imports via local dirs / `-I` / `PA_PATH` / pip packages), Python fast lane (`from pa_lang import pa`: `map`/`filter`/`reduce`), `.paw` zero-copy CPython bridge with two-way customs & static security audit (`PA_E091`), bidirectional zero-copy `--shared` / `--abi3` NumPy/AI interop (Python Buffer Protocol, `__array_interface__` v3, DLPack v0.8/v1.0, `PaBuffer` / `PaCSR`, in-place contiguous `ndarray` takeover), `--bounds-check` / `--allow-unsafe`, `pac check --fix` / `--ai-diagnostic --compact`, `pac sig`, `pac doctor` / `pac bundle` (ELF / Mach-O / PE), `pac skill`, `pac lsp`, and VS Code extension.
 
 **Planned:**

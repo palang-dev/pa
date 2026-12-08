@@ -99,3 +99,40 @@ All implementations are differential-verified (exact row count & ID sum; `Δ < 1
 ## 3. Token Efficiency & E2E LLM Benchmark (`token_bench/`)
 
 See [token_bench/README.md](token_bench/README.md) for the static token density and end-to-end LLM self-healing benchmark comparing Pa, Cython, and Rust + PyO3.
+
+---
+
+## 4. Self-Hosted `pac_mini` Default `--native` Fast-Path Benchmark (`native_cli_bench.py`)
+
+Measures end-to-end compilation latency and isolated Peak RSS (`/usr/bin/time -f %M`) for the default POSIX `--native` CLI fast path (`pac_mini` zero-libc `--backend fast` vs `--mode prod` LLVM `-O2` vs `--python-backend`) and full multi-module self-hosting (`Gen 2 == Gen 3` bit-for-bit fixed-point verification).
+
+### Reproduce
+
+```bash
+python benchmarks/native_cli_bench.py --runs 3
+```
+
+Optional JSON export:
+
+```bash
+python benchmarks/native_cli_bench.py --runs 3 --json /tmp/native_cli_results.json
+```
+
+### Reference Results (Linux x86-64, Python 3.12.16, 3× median)
+
+#### Single-File Compile (`hello.pa`)
+
+| Invocation | Median Compile Time | vs `--python-backend` | Peak RSS | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| **`pac_mini build --backend fast` (direct)** | **5.3 ms** | **86.3× faster** | **7.87 MB** | Zero Python, zero `libc`, static ELF64 |
+| **`pac build` (default `--native` → fast)** | **126.4 ms** | **3.6× faster** | **21.45 MB** | Default CLI path (includes ~120 ms Python CLI startup) |
+| `pac build --mode prod` (`--native` → LLVM `-O2`) | 501.8 ms | 0.9× | 87.86 MB | Bundled LLVM / `clang` / `llvmlite` `-O2` |
+| `pac build --python-backend --mode dev` | 457.2 ms | 1.0× | 90.17 MB | Reference Python frontend + LLVM backend |
+
+#### Full Self-Hosting Compiler (`bootstrap/pac_mini.pa`, 48–52 `.pa` modules, `Gen 2 == Gen 3`)
+
+| Workload | Median Time | Peak RSS | Fixed Point |
+| :--- | ---: | ---: | :--- |
+| `pac_mini check` (Stage 21–22 48–49 modules / 52 modules) | 382.6–428.2 ms | **70.9–75.0 MB** | — |
+| `pac_mini build --backend fast` (48–49 modules / 52 modules) | 561.4–609.0 ms | **87.5–99.6 MB** (`< 100 MB`) | **Bit-exact (`Gen 2 == Gen 3`)** |
+| LLVM-built `pac_mini` (`--mode prod`, 49 modules `check` / `self-host`) | 249.2 ms / 401.3 ms | **27.1 MB / 30.4 MB** | **Bit-exact (`Gen 2 == Gen 3`)** |

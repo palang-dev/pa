@@ -96,8 +96,9 @@ def main() -> int:
 ### 3. 直接原生运行
 
 ```bash
-pac run hello.pa               # dev 模式（带越界检查，运行后自动清理）
-pac run --mode prod hello.pa   # prod 模式（AOT LLVM -O2 优化）
+pac run hello.pa               # dev 模式：默认自举 pac_mini 零 libc 快路径（~5 ms 编译，运行后自动清理）
+pac run --mode auto hello.pa   # auto 模式：快后端 / LLVM -O2 分层自动路由
+pac run --mode prod hello.pa   # prod 模式：AOT LLVM -O2 优化
 ```
 
 ### 4. 下一步（可选）
@@ -112,11 +113,12 @@ pac run --mode prod hello.pa   # prod 模式（AOT LLVM -O2 优化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（20 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
-- **零 Python 自举编译器后端（`bootstrap/pac_mini.pa`，三代比特一致固定点）**：POSIX 平台下纯 Pa 构建默认启用（遇到 `.paw` 桥接自动回退 Python 后端，也可用 `--python-backend` 或 `PA_NATIVE=0` 切回）：
+- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（21 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
+- **零 Python 自举编译器后端（`bootstrap/pac_mini.pa`，三代比特一致固定点，自举峰值内存 `< 100 MB`）**：POSIX 平台下纯 Pa 的 `check`/`run`/`build`/`test`/`sig`/`init` 默认接入 `pac_mini` 快路径（内置衔接 `pa-toolchain` 裁剪 LLVM、支持零 libc `--backend fast` 与 `--target` 跨架构直出，遇到 `.paw` 桥接自动回退 Python 后端，也可用 `--python-backend` 或 `PA_NATIVE=0` 切回；源码目录可通过 `scripts/build_standalone_pac.py` 构建零 Python 独立 POSIX 安装包）：
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode prod hello.pa -o hello
+  pac check hello.pa && pac build --mode auto hello.pa -o hello
+  pac build --target aarch64-linux hello.pa -o hello_arm64
   ```
 - **安装内置 AI Skills 并运行结构化自愈检查**：
   ```bash
@@ -182,8 +184,8 @@ pytest -q                          # 运行编译器、运行时、并行、LSP�
 
 ## 当前状态与路线图
 
-**当前版本（`v0.1.2` alpha + `main`）：**
-- **支持平台**：Linux x86-64、macOS（arm64 / x86-64）、Windows x64，CPython 3.10–3.14；平台 wheel 内置宿主架构裁剪版 LLVM 工具链（`clang` + `lld`），源码安装自动回退至 `llvmlite` / 系统 `clang` / `gcc` / MSVC `cl`。
+**当前版本（`v0.2.0` alpha + `main`）：**
+- **支持平台**：Linux x86-64 / ARM64、macOS（arm64 / x86-64）、Windows x64，CPython 3.10–3.14；平台 wheel 分发 `pa-toolchain`（内置宿主架构裁剪版 LLVM 19 `clang` + `lld` 与 POSIX 预编译自举 `pac_mini`），源码安装自动回退至 `llvmlite` / 系统 `clang` / `gcc` / MSVC `cl`。
 - **已包含能力**：零函数体注解 `.pa` 编译器（`int`/`uint`/`float`/`bool`、显式位宽 `int32`/`uint8`/`uint32`/`uint64`/`float32` 及短别名 `i32`/`u8`/`u32`/`u64`/`f32`、`**`、零拷贝 `str_view` 切片、`@struct`、栈/RAII `Vec`、扁平 CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` 数据并行循环与编译期竞争检查 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、多文件 `.pa` 模块导入）、Python 原地快车道（`from pa_lang import pa`）、带双向海关校验与静态安全审计（`PA_E091`）的 `.paw` 零拷贝 CPython 桥接、基于 Python Buffer Protocol / `__array_interface__` v3 / DLPack v0.8–v1.0 的 `--shared` / `--abi3` 双向零拷贝 NumPy/AI 内存互通（`PaBuffer` / `PaCSR` 零拷贝导出与连续 `ndarray` 原地接管）、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp` 以及 VS Code 扩展。
 
 **后续规划：**
