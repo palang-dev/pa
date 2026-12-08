@@ -1,5 +1,9 @@
 /* Priority 2 runtime: Permission-controlled I/O, canonical path sandbox, FsDir, Env, CLI args. */
 #include "std_common.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/mman.h>
+#endif
 
 #define PA_MAX_RULES 64
 
@@ -374,6 +378,45 @@ void pa_fs_read_text(PaVec *out, const char *p, int64_t n) {
         pa_vec_init_copy(out, "", 0);
         pa_io_set_err(-EILSEQ, "ValueError: file is not valid UTF-8");
     }
+}
+
+void pa_fs_mmap_ro(PaView *out, const char *p, int64_t n) {
+    out->p = (const uint8_t *)"";
+    out->n = 0;
+    if (pa_has_nul(p, n)) { pa_io_set_err(-EINVAL, "invalid NUL byte in path"); return; }
+    char *path = pa_cstr_dup(p, n);
+    if (pa_policy_check_fs(path, 0) != 0) { free(path); return; }
+#ifndef _WIN32
+    int fd = open(path, O_RDONLY);
+    free(path);
+    if (fd < 0) { int e = errno ? errno : EIO; pa_io_set_err(-e, strerror(e)); return; }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        int e = (st.st_size == 0) ? 0 : (errno ? errno : EIO);
+        close(fd);
+        if (e != 0) pa_io_set_err(-e, strerror(e));
+        else pa_io_set_err(0, "");
+        return;
+    }
+    size_t sz = (size_t)st.st_size;
+    void *addr = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (addr == MAP_FAILED) { int e = errno ? errno : EIO; pa_io_set_err(-e, strerror(e)); return; }
+    out->p = (const uint8_t *)addr;
+    out->n = (int64_t)sz;
+    pa_io_set_err(0, "");
+#else
+    free(path);
+    pa_io_set_err(-ENOSYS, "fs_mmap_ro unsupported on Windows");
+#endif
+}
+
+void pa_fs_munmap_ro(const uint8_t *p, int64_t n) {
+#ifndef _WIN32
+    if (p && n > 0) munmap((void *)p, (size_t)n);
+#else
+    (void)p; (void)n;
+#endif
 }
 
 int64_t pa_fs_write_bytes(const char *p, int64_t n, const uint8_t *dp, int64_t dn) {

@@ -1,0 +1,607 @@
+"""Stage 14 pure-Pa AArch64 (ARM64) NEON 128-bit SIMD micro-kernels.
+
+Emits native ARMv8-A Advanced SIMD (NEON) 128-bit kernels using only caller-saved
+vector registers (`V0..V7`, `V16..V23`, zero callee-saved SIMD spills):
+  - __rt_simd_dot_f64(a=x0, b=x1) -> x0 (f64 bits)
+  - __rt_simd_l2_sq_f64(a=x0, b=x1) -> x0 (f64 bits)
+  - __rt_simd_sum_f64(a=x0) -> x0 (f64 bits)
+  - __rt_simd_sum_i64(a=x0) -> x0
+  - __rt_simd_count_gt_i64(a=x0, thresh=x1) -> x0
+  - __rt_simd_count_gt_f64(a=x0, thresh=x1) -> x0
+  - __rt_simd_axpy_f64(alpha=x0, x=x1, y=x2) -> void
+  - __rt_simd_matmul_f64(a=x0, b=x1, c=x2, m=x3, k=x4, n=x5) -> void  (4x4 register-blocked)
+  - __rt_simd_find_byte(buf=x0, target=x1, start=x2) -> x0  (16B/iter NEON)
+"""
+
+from pa_arm64_asm import (
+    A64_FP,
+    A64_GE,
+    A64_GT,
+    A64_LE,
+    A64_LT,
+    A64_X0,
+    A64_X1,
+    A64_X2,
+    A64_X3,
+    A64_X4,
+    A64_X5,
+    A64_X6,
+    A64_X7,
+    A64_X8,
+    A64_X9,
+    A64_X10,
+    A64_X11,
+    A64_X12,
+    A64_X13,
+    A64_X14,
+    A64_X15,
+    A64_X16,
+    A64_X19,
+    A64_X20,
+    A64_X21,
+    A64_X22,
+    A64_X23,
+    A64_X24,
+    A64_X25,
+    A64_X26,
+    a64_add_2d,
+    a64_add_ri,
+    a64_add_rr,
+    a64_addp_d,
+    a64_and_rr,
+    a64_b,
+    a64_b_cond,
+    a64_bind_lbl,
+    a64_cbnz,
+    a64_cbz,
+    a64_clz,
+    a64_cmeq_16b,
+    a64_cmgt_2d,
+    a64_cmp_ri,
+    a64_cmp_rr,
+    a64_dup_2d_elem,
+    a64_dup_2d_gpr,
+    a64_dup_16b_gpr,
+    a64_epilogue,
+    a64_fadd_2d,
+    a64_fadd_d,
+    a64_faddp_d,
+    a64_fcmgt_2d,
+    a64_fcmp_d,
+    a64_fmadd_d,
+    a64_fmla_2d,
+    a64_fmov_d_x,
+    a64_fmov_w_s,
+    a64_fmov_x_d,
+    a64_fsub_2d,
+    a64_fsub_d,
+    a64_ldr,
+    a64_ldr_d,
+    a64_ldr_q,
+    a64_ldrb,
+    a64_lsl_imm,
+    a64_lsr_imm,
+    a64_mov_ri,
+    a64_mov_rr,
+    a64_movi_2d_zero,
+    a64_mul,
+    a64_new_lbl,
+    a64_prologue,
+    a64_rbit,
+    a64_ret,
+    a64_str,
+    a64_str_d,
+    a64_str_q,
+    a64_sub_2d,
+    a64_sub_ri,
+    a64_sub_rr,
+    a64_umaxv_16b,
+    a64_umov_x_d,
+)
+from pa_tables import sym_set
+
+
+def _emit_a64_dot_or_l2(b, name, is_l2) -> void:
+    # (a=x0, b=x1) -> x0 (f64 bits); 2x unrolled 128-bit NEON (4 f64 / iter)
+    sym_set(mut(b.fn_offs), name, len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X10, A64_X1, 0)
+    a64_ldr(mut(b), A64_X11, A64_X0, 8)
+    a64_ldr(mut(b), A64_X12, A64_X1, 8)
+    lbl_min = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X11, A64_X12)
+    a64_b_cond(mut(b), A64_LE, lbl_min)
+    a64_mov_rr(mut(b), A64_X11, A64_X12)
+    a64_bind_lbl(mut(b), lbl_min)
+    a64_movi_2d_zero(mut(b), 0)
+    a64_movi_2d_zero(mut(b), 1)
+    lbl_v4 = a64_new_lbl(mut(b))
+    lbl_v2 = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v4)
+    a64_cmp_ri(mut(b), A64_X11, 4)
+    a64_b_cond(mut(b), A64_LT, lbl_v2)
+    a64_ldr_q(mut(b), 2, A64_X9, 0)
+    a64_ldr_q(mut(b), 3, A64_X10, 0)
+    a64_ldr_q(mut(b), 4, A64_X9, 16)
+    a64_ldr_q(mut(b), 5, A64_X10, 16)
+    if is_l2 == 1:
+        a64_fsub_2d(mut(b), 2, 2, 3)
+        a64_fsub_2d(mut(b), 4, 4, 5)
+        a64_fmla_2d(mut(b), 0, 2, 2)
+        a64_fmla_2d(mut(b), 1, 4, 4)
+    else:
+        a64_fmla_2d(mut(b), 0, 2, 3)
+        a64_fmla_2d(mut(b), 1, 4, 5)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 32)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 32)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 4)
+    a64_b(mut(b), lbl_v4)
+    a64_bind_lbl(mut(b), lbl_v2)
+    a64_fadd_2d(mut(b), 0, 0, 1)
+    a64_faddp_d(mut(b), 0, 0)
+    lbl_sc = a64_new_lbl(mut(b))
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_sc)
+    a64_cmp_ri(mut(b), A64_X11, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    a64_ldr_d(mut(b), 2, A64_X9, 0)
+    a64_ldr_d(mut(b), 3, A64_X10, 0)
+    if is_l2 == 1:
+        a64_fsub_d(mut(b), 2, 2, 3)
+        a64_fmadd_d(mut(b), 0, 2, 2, 0)
+    else:
+        a64_fmadd_d(mut(b), 0, 2, 3, 0)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 8)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    a64_ret(mut(b))
+
+
+def _emit_a64_sum_f64(b) -> void:
+    # __rt_simd_sum_f64(a=x0) -> x0 (f64 bits); 4x unrolled (8 f64 / iter)
+    sym_set(mut(b.fn_offs), "__rt_simd_sum_f64", len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X11, A64_X0, 8)
+    a64_movi_2d_zero(mut(b), 0)
+    a64_movi_2d_zero(mut(b), 1)
+    a64_movi_2d_zero(mut(b), 2)
+    a64_movi_2d_zero(mut(b), 3)
+    lbl_v8 = a64_new_lbl(mut(b))
+    lbl_tl = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v8)
+    a64_cmp_ri(mut(b), A64_X11, 8)
+    a64_b_cond(mut(b), A64_LT, lbl_tl)
+    a64_ldr_q(mut(b), 4, A64_X9, 0)
+    a64_ldr_q(mut(b), 5, A64_X9, 16)
+    a64_ldr_q(mut(b), 6, A64_X9, 32)
+    a64_ldr_q(mut(b), 7, A64_X9, 48)
+    a64_fadd_2d(mut(b), 0, 0, 4)
+    a64_fadd_2d(mut(b), 1, 1, 5)
+    a64_fadd_2d(mut(b), 2, 2, 6)
+    a64_fadd_2d(mut(b), 3, 3, 7)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 64)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 8)
+    a64_b(mut(b), lbl_v8)
+    a64_bind_lbl(mut(b), lbl_tl)
+    a64_fadd_2d(mut(b), 0, 0, 1)
+    a64_fadd_2d(mut(b), 2, 2, 3)
+    a64_fadd_2d(mut(b), 0, 0, 2)
+    a64_faddp_d(mut(b), 0, 0)
+    lbl_sc = a64_new_lbl(mut(b))
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_sc)
+    a64_cmp_ri(mut(b), A64_X11, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    a64_ldr_d(mut(b), 4, A64_X9, 0)
+    a64_fadd_d(mut(b), 0, 0, 4)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    a64_ret(mut(b))
+
+
+def _emit_a64_sum_i64(b) -> void:
+    # __rt_simd_sum_i64(a=x0) -> x0; 4x unrolled (8 i64 / iter)
+    sym_set(mut(b.fn_offs), "__rt_simd_sum_i64", len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X11, A64_X0, 8)
+    a64_movi_2d_zero(mut(b), 0)
+    a64_movi_2d_zero(mut(b), 1)
+    a64_movi_2d_zero(mut(b), 2)
+    a64_movi_2d_zero(mut(b), 3)
+    lbl_v8 = a64_new_lbl(mut(b))
+    lbl_tl = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v8)
+    a64_cmp_ri(mut(b), A64_X11, 8)
+    a64_b_cond(mut(b), A64_LT, lbl_tl)
+    a64_ldr_q(mut(b), 4, A64_X9, 0)
+    a64_ldr_q(mut(b), 5, A64_X9, 16)
+    a64_ldr_q(mut(b), 6, A64_X9, 32)
+    a64_ldr_q(mut(b), 7, A64_X9, 48)
+    a64_add_2d(mut(b), 0, 0, 4)
+    a64_add_2d(mut(b), 1, 1, 5)
+    a64_add_2d(mut(b), 2, 2, 6)
+    a64_add_2d(mut(b), 3, 3, 7)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 64)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 8)
+    a64_b(mut(b), lbl_v8)
+    a64_bind_lbl(mut(b), lbl_tl)
+    a64_add_2d(mut(b), 0, 0, 1)
+    a64_add_2d(mut(b), 2, 2, 3)
+    a64_add_2d(mut(b), 0, 0, 2)
+    a64_addp_d(mut(b), 0, 0)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    lbl_sc = a64_new_lbl(mut(b))
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_sc)
+    a64_cmp_ri(mut(b), A64_X11, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    a64_ldr(mut(b), A64_X12, A64_X9, 0)
+    a64_add_rr(mut(b), A64_X0, A64_X0, A64_X12)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_ret(mut(b))
+
+
+def _emit_a64_count_gt(b, name, is_f64) -> void:
+    # (a=x0, thresh=x1) -> x0; 2x unrolled 128-bit NEON (4 elems / iter)
+    sym_set(mut(b.fn_offs), name, len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X11, A64_X0, 8)
+    a64_dup_2d_gpr(mut(b), 6, A64_X1)
+    a64_movi_2d_zero(mut(b), 0)
+    a64_movi_2d_zero(mut(b), 1)
+    lbl_v4 = a64_new_lbl(mut(b))
+    lbl_tl = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v4)
+    a64_cmp_ri(mut(b), A64_X11, 4)
+    a64_b_cond(mut(b), A64_LT, lbl_tl)
+    a64_ldr_q(mut(b), 2, A64_X9, 0)
+    a64_ldr_q(mut(b), 3, A64_X9, 16)
+    if is_f64 == 1:
+        a64_fcmgt_2d(mut(b), 2, 2, 6)
+        a64_fcmgt_2d(mut(b), 3, 3, 6)
+    else:
+        a64_cmgt_2d(mut(b), 2, 2, 6)
+        a64_cmgt_2d(mut(b), 3, 3, 6)
+    a64_sub_2d(mut(b), 0, 0, 2)
+    a64_sub_2d(mut(b), 1, 1, 3)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 32)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 4)
+    a64_b(mut(b), lbl_v4)
+    a64_bind_lbl(mut(b), lbl_tl)
+    a64_add_2d(mut(b), 0, 0, 1)
+    a64_addp_d(mut(b), 0, 0)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    if is_f64 == 1:
+        a64_fmov_d_x(mut(b), 6, A64_X1)
+    lbl_sc = a64_new_lbl(mut(b))
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_sc)
+    a64_cmp_ri(mut(b), A64_X11, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    lbl_no = a64_new_lbl(mut(b))
+    if is_f64 == 1:
+        a64_ldr_d(mut(b), 2, A64_X9, 0)
+        a64_fcmp_d(mut(b), 2, 6)
+        a64_b_cond(mut(b), A64_LE, lbl_no)
+    else:
+        a64_ldr(mut(b), A64_X12, A64_X9, 0)
+        a64_cmp_rr(mut(b), A64_X12, A64_X1)
+        a64_b_cond(mut(b), A64_LE, lbl_no)
+    a64_add_ri(mut(b), A64_X0, A64_X0, 1)
+    a64_bind_lbl(mut(b), lbl_no)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_ret(mut(b))
+
+
+def _emit_a64_axpy_f64(b) -> void:
+    # __rt_simd_axpy_f64(alpha=x0, x=x1, y=x2) -> void
+    sym_set(mut(b.fn_offs), "__rt_simd_axpy_f64", len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X1, 0)
+    a64_ldr(mut(b), A64_X10, A64_X2, 0)
+    a64_ldr(mut(b), A64_X11, A64_X1, 8)
+    a64_ldr(mut(b), A64_X12, A64_X2, 8)
+    lbl_min = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X11, A64_X12)
+    a64_b_cond(mut(b), A64_LE, lbl_min)
+    a64_mov_rr(mut(b), A64_X11, A64_X12)
+    a64_bind_lbl(mut(b), lbl_min)
+    a64_dup_2d_gpr(mut(b), 6, A64_X0)
+    lbl_v4 = a64_new_lbl(mut(b))
+    lbl_sc = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v4)
+    a64_cmp_ri(mut(b), A64_X11, 4)
+    a64_b_cond(mut(b), A64_LT, lbl_sc)
+    a64_ldr_q(mut(b), 0, A64_X10, 0)
+    a64_ldr_q(mut(b), 1, A64_X9, 0)
+    a64_ldr_q(mut(b), 2, A64_X10, 16)
+    a64_ldr_q(mut(b), 3, A64_X9, 16)
+    a64_fmla_2d(mut(b), 0, 1, 6)
+    a64_fmla_2d(mut(b), 2, 3, 6)
+    a64_str_q(mut(b), 0, A64_X10, 0)
+    a64_str_q(mut(b), 2, A64_X10, 16)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 32)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 32)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 4)
+    a64_b(mut(b), lbl_v4)
+    a64_bind_lbl(mut(b), lbl_sc)
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X11, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    a64_ldr_d(mut(b), 0, A64_X10, 0)
+    a64_ldr_d(mut(b), 1, A64_X9, 0)
+    a64_fmadd_d(mut(b), 0, 1, 6, 0)
+    a64_str_d(mut(b), 0, A64_X10, 0)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 8)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_ret(mut(b))
+
+
+def _emit_a64_matmul_zero_c(b) -> void:
+    # Zeroes C (X21) of length m*n (X22 * X24) using 16B NEON stores
+    a64_mul(mut(b), A64_X9, A64_X22, A64_X24)
+    a64_mov_rr(mut(b), A64_X10, A64_X21)
+    a64_movi_2d_zero(mut(b), 0)
+    lbl_z2 = a64_new_lbl(mut(b))
+    lbl_z1 = a64_new_lbl(mut(b))
+    lbl_zd = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_z2)
+    a64_cmp_ri(mut(b), A64_X9, 2)
+    a64_b_cond(mut(b), A64_LT, lbl_z1)
+    a64_str_q(mut(b), 0, A64_X10, 0)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 16)
+    a64_sub_ri(mut(b), A64_X9, A64_X9, 2)
+    a64_b(mut(b), lbl_z2)
+    a64_bind_lbl(mut(b), lbl_z1)
+    a64_cmp_ri(mut(b), A64_X9, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_zd)
+    a64_str_d(mut(b), 0, A64_X10, 0)
+    a64_bind_lbl(mut(b), lbl_zd)
+
+
+def _emit_a64_matmul_4x4_tile(b) -> void:
+    # 4x4 NEON micro-kernel: C[i..i+3, j..j+3] kept live in V0..V7 across all k
+    # X19=A_ptr, X20=B_ptr, X21=C_ptr, X23=k, X25=k_bytes, X26=n_bytes
+    # X6=i_row_a_ptr, X7=i_row_c_ptr, X8=j_byte_off
+    for r in range(8):
+        a64_movi_2d_zero(mut(b), r)
+    a64_mov_rr(mut(b), A64_X9, A64_X6)
+    a64_add_rr(mut(b), A64_X10, A64_X9, A64_X25)
+    a64_add_rr(mut(b), A64_X11, A64_X10, A64_X25)
+    a64_add_rr(mut(b), A64_X12, A64_X11, A64_X25)
+    a64_add_rr(mut(b), A64_X13, A64_X20, A64_X8)
+    a64_mov_rr(mut(b), A64_X14, A64_X23)
+    lbl_k = a64_new_lbl(mut(b))
+    lbl_ke = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_k)
+    a64_cbz(mut(b), A64_X14, lbl_ke)
+    a64_ldr_q(mut(b), 16, A64_X13, 0)
+    a64_ldr_q(mut(b), 17, A64_X13, 16)
+    a64_ldr_d(mut(b), 18, A64_X9, 0)
+    a64_ldr_d(mut(b), 19, A64_X10, 0)
+    a64_ldr_d(mut(b), 20, A64_X11, 0)
+    a64_ldr_d(mut(b), 21, A64_X12, 0)
+    a64_dup_2d_elem(mut(b), 18, 18, 0)
+    a64_dup_2d_elem(mut(b), 19, 19, 0)
+    a64_dup_2d_elem(mut(b), 20, 20, 0)
+    a64_dup_2d_elem(mut(b), 21, 21, 0)
+    a64_fmla_2d(mut(b), 0, 16, 18)
+    a64_fmla_2d(mut(b), 1, 17, 18)
+    a64_fmla_2d(mut(b), 2, 16, 19)
+    a64_fmla_2d(mut(b), 3, 17, 19)
+    a64_fmla_2d(mut(b), 4, 16, 20)
+    a64_fmla_2d(mut(b), 5, 17, 20)
+    a64_fmla_2d(mut(b), 6, 16, 21)
+    a64_fmla_2d(mut(b), 7, 17, 21)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 8)
+    a64_add_ri(mut(b), A64_X11, A64_X11, 8)
+    a64_add_ri(mut(b), A64_X12, A64_X12, 8)
+    a64_add_rr(mut(b), A64_X13, A64_X13, A64_X26)
+    a64_sub_ri(mut(b), A64_X14, A64_X14, 1)
+    a64_b(mut(b), lbl_k)
+    a64_bind_lbl(mut(b), lbl_ke)
+    # Write 4x4 tile once to C[i..i+3, j..j+3]
+    a64_add_rr(mut(b), A64_X15, A64_X7, A64_X8)
+    a64_str_q(mut(b), 0, A64_X15, 0)
+    a64_str_q(mut(b), 1, A64_X15, 16)
+    a64_add_rr(mut(b), A64_X15, A64_X15, A64_X26)
+    a64_str_q(mut(b), 2, A64_X15, 0)
+    a64_str_q(mut(b), 3, A64_X15, 16)
+    a64_add_rr(mut(b), A64_X15, A64_X15, A64_X26)
+    a64_str_q(mut(b), 4, A64_X15, 0)
+    a64_str_q(mut(b), 5, A64_X15, 16)
+    a64_add_rr(mut(b), A64_X15, A64_X15, A64_X26)
+    a64_str_q(mut(b), 6, A64_X15, 0)
+    a64_str_q(mut(b), 7, A64_X15, 16)
+
+
+def _emit_a64_matmul_row_scalar(b) -> void:
+    # Single row i (X6=a_row_ptr, X7=c_row_ptr) over j from X8..X26 (step 8)
+    lbl_jl = a64_new_lbl(mut(b))
+    lbl_je = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_jl)
+    a64_cmp_rr(mut(b), A64_X8, A64_X26)
+    a64_b_cond(mut(b), A64_GE, lbl_je)
+    a64_movi_2d_zero(mut(b), 0)
+    a64_mov_rr(mut(b), A64_X9, A64_X6)
+    a64_add_rr(mut(b), A64_X13, A64_X20, A64_X8)
+    a64_mov_rr(mut(b), A64_X14, A64_X23)
+    lbl_k = a64_new_lbl(mut(b))
+    lbl_ke = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_k)
+    a64_cbz(mut(b), A64_X14, lbl_ke)
+    a64_ldr_d(mut(b), 1, A64_X9, 0)
+    a64_ldr_d(mut(b), 2, A64_X13, 0)
+    a64_fmadd_d(mut(b), 0, 1, 2, 0)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_add_rr(mut(b), A64_X13, A64_X13, A64_X26)
+    a64_sub_ri(mut(b), A64_X14, A64_X14, 1)
+    a64_b(mut(b), lbl_k)
+    a64_bind_lbl(mut(b), lbl_ke)
+    a64_add_rr(mut(b), A64_X15, A64_X7, A64_X8)
+    a64_str_d(mut(b), 0, A64_X15, 0)
+    a64_add_ri(mut(b), A64_X8, A64_X8, 8)
+    a64_b(mut(b), lbl_jl)
+    a64_bind_lbl(mut(b), lbl_je)
+
+
+def _emit_a64_matmul_f64(b) -> void:
+    # __rt_simd_matmul_f64(a=x0, b=x1, c=x2, m=x3, k=x4, n=x5) -> void
+    sym_set(mut(b.fn_offs), "__rt_simd_matmul_f64", len(b.code))
+    a64_prologue(mut(b), 80)
+    for idx in range(8):
+        a64_str(mut(b), A64_X19 + idx, A64_FP, 0 - (idx + 1) * 8)
+    a64_ldr(mut(b), A64_X19, A64_X0, 0)
+    a64_ldr(mut(b), A64_X20, A64_X1, 0)
+    a64_ldr(mut(b), A64_X21, A64_X2, 0)
+    a64_mov_rr(mut(b), A64_X22, A64_X3)
+    a64_mov_rr(mut(b), A64_X23, A64_X4)
+    a64_mov_rr(mut(b), A64_X24, A64_X5)
+    a64_lsl_imm(mut(b), A64_X25, A64_X23, 3)
+    a64_lsl_imm(mut(b), A64_X26, A64_X24, 3)
+    _emit_a64_matmul_zero_c(mut(b))
+    # X0=i, X6=a_row_ptr, X7=c_row_ptr
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_rr(mut(b), A64_X6, A64_X19)
+    a64_mov_rr(mut(b), A64_X7, A64_X21)
+    lbl_i4 = a64_new_lbl(mut(b))
+    lbl_i1 = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_i4)
+    a64_add_ri(mut(b), A64_X1, A64_X0, 4)
+    a64_cmp_rr(mut(b), A64_X1, A64_X22)
+    a64_b_cond(mut(b), A64_GT, lbl_i1)
+    # Inner j4 tile loop: X8 = j * 8, limit X2 = n_bytes - 32
+    a64_mov_ri(mut(b), A64_X8, 0)
+    lbl_j4 = a64_new_lbl(mut(b))
+    lbl_j4e = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_j4)
+    a64_add_ri(mut(b), A64_X2, A64_X8, 32)
+    a64_cmp_rr(mut(b), A64_X2, A64_X26)
+    a64_b_cond(mut(b), A64_GT, lbl_j4e)
+    _emit_a64_matmul_4x4_tile(mut(b))
+    a64_add_ri(mut(b), A64_X8, A64_X8, 32)
+    a64_b(mut(b), lbl_j4)
+    a64_bind_lbl(mut(b), lbl_j4e)
+    # Scalar tail columns for the 4 rows (j = X8..X26)
+    a64_mov_rr(mut(b), A64_X3, A64_X8)
+    a64_mov_ri(mut(b), A64_X4, 4)
+    lbl_r4t = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_r4t)
+    a64_mov_rr(mut(b), A64_X8, A64_X3)
+    _emit_a64_matmul_row_scalar(mut(b))
+    a64_add_rr(mut(b), A64_X6, A64_X6, A64_X25)
+    a64_add_rr(mut(b), A64_X7, A64_X7, A64_X26)
+    a64_sub_ri(mut(b), A64_X4, A64_X4, 1)
+    a64_cbnz(mut(b), A64_X4, lbl_r4t)
+    a64_add_ri(mut(b), A64_X0, A64_X0, 4)
+    a64_b(mut(b), lbl_i4)
+    # Remaining 0..3 rows
+    a64_bind_lbl(mut(b), lbl_i1)
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X0, A64_X22)
+    a64_b_cond(mut(b), A64_GE, lbl_dn)
+    a64_mov_ri(mut(b), A64_X8, 0)
+    _emit_a64_matmul_row_scalar(mut(b))
+    a64_add_rr(mut(b), A64_X6, A64_X6, A64_X25)
+    a64_add_rr(mut(b), A64_X7, A64_X7, A64_X26)
+    a64_add_ri(mut(b), A64_X0, A64_X0, 1)
+    a64_b(mut(b), lbl_i1)
+    a64_bind_lbl(mut(b), lbl_dn)
+    for idx in range(8):
+        a64_ldr(mut(b), A64_X19 + idx, A64_FP, 0 - (idx + 1) * 8)
+    a64_epilogue(mut(b))
+
+
+def _emit_a64_find_byte(b) -> void:
+    # __rt_simd_find_byte(buf=x0, target=x1, start=x2) -> x0 (idx or -1); 16B/iter NEON
+    sym_set(mut(b.fn_offs), "__rt_simd_find_byte", len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    lbl_s0 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X2, 0)
+    a64_b_cond(mut(b), A64_GE, lbl_s0)
+    a64_mov_ri(mut(b), A64_X2, 0)
+    a64_bind_lbl(mut(b), lbl_s0)
+    a64_mov_ri(mut(b), A64_X11, 255)
+    a64_and_rr(mut(b), A64_X1, A64_X1, A64_X11)
+    a64_dup_16b_gpr(mut(b), 0, A64_X1)
+    lbl_v16 = a64_new_lbl(mut(b))
+    lbl_hit = a64_new_lbl(mut(b))
+    lbl_sc = a64_new_lbl(mut(b))
+    lbl_nf = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v16)
+    a64_add_ri(mut(b), A64_X12, A64_X2, 16)
+    a64_cmp_rr(mut(b), A64_X12, A64_X10)
+    a64_b_cond(mut(b), A64_GT, lbl_sc)
+    a64_add_rr(mut(b), A64_X13, A64_X9, A64_X2)
+    a64_ldr_q(mut(b), 1, A64_X13, 0)
+    a64_cmeq_16b(mut(b), 2, 1, 0)
+    a64_umaxv_16b(mut(b), 3, 2)
+    a64_fmov_w_s(mut(b), A64_X14, 3)
+    a64_cbnz(mut(b), A64_X14, lbl_hit)
+    a64_add_ri(mut(b), A64_X2, A64_X2, 16)
+    a64_b(mut(b), lbl_v16)
+    # Match found in V2 (0xFF lanes): check low 8 bytes then high 8 bytes via RBIT+CLZ
+    a64_bind_lbl(mut(b), lbl_hit)
+    a64_umov_x_d(mut(b), A64_X14, 2, 0)
+    lbl_hi = a64_new_lbl(mut(b))
+    a64_cbz(mut(b), A64_X14, lbl_hi)
+    a64_rbit(mut(b), A64_X14, A64_X14)
+    a64_clz(mut(b), A64_X14, A64_X14)
+    a64_lsr_imm(mut(b), A64_X14, A64_X14, 3)
+    a64_add_rr(mut(b), A64_X0, A64_X2, A64_X14)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_hi)
+    a64_umov_x_d(mut(b), A64_X14, 2, 1)
+    a64_rbit(mut(b), A64_X14, A64_X14)
+    a64_clz(mut(b), A64_X14, A64_X14)
+    a64_lsr_imm(mut(b), A64_X14, A64_X14, 3)
+    a64_add_ri(mut(b), A64_X14, A64_X14, 8)
+    a64_add_rr(mut(b), A64_X0, A64_X2, A64_X14)
+    a64_ret(mut(b))
+    # Scalar tail
+    a64_bind_lbl(mut(b), lbl_sc)
+    a64_cmp_rr(mut(b), A64_X2, A64_X10)
+    a64_b_cond(mut(b), A64_GE, lbl_nf)
+    a64_add_rr(mut(b), A64_X13, A64_X9, A64_X2)
+    a64_ldrb(mut(b), A64_X14, A64_X13, 0)
+    lbl_nx = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X14, A64_X1)
+    a64_b_cond(mut(b), A64_LT, lbl_nx)
+    a64_b_cond(mut(b), A64_GT, lbl_nx)
+    a64_mov_rr(mut(b), A64_X0, A64_X2)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_nx)
+    a64_add_ri(mut(b), A64_X2, A64_X2, 1)
+    a64_b(mut(b), lbl_sc)
+    a64_bind_lbl(mut(b), lbl_nf)
+    a64_mov_ri(mut(b), A64_X0, -1)
+    a64_ret(mut(b))
+
+
+def emit_arm64_simd_rt(b) -> void:
+    """Emit all 9 Stage 14 AArch64 NEON 128-bit SIMD runtime kernels."""
+    _emit_a64_dot_or_l2(mut(b), "__rt_simd_dot_f64", 0)
+    _emit_a64_dot_or_l2(mut(b), "__rt_simd_l2_sq_f64", 1)
+    _emit_a64_sum_f64(mut(b))
+    _emit_a64_sum_i64(mut(b))
+    _emit_a64_count_gt(mut(b), "__rt_simd_count_gt_i64", 0)
+    _emit_a64_count_gt(mut(b), "__rt_simd_count_gt_f64", 1)
+    _emit_a64_axpy_f64(mut(b))
+    _emit_a64_matmul_f64(mut(b))
+    _emit_a64_find_byte(mut(b))

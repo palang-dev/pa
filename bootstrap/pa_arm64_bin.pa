@@ -560,6 +560,22 @@ def _a64_patch_all(b, code_vaddr, rodata_vaddr, data_vaddr) -> int:
         target = sym_get(b.fn_offs, nm)
         delta = (target - at) // 4
         a64_patch_u32(mut(b), at, 0x94000000 | (delta & 0x3FFFFFF))
+    for i in range(len(b.fn_addr_fix_at)):
+        at = b.fn_addr_fix_at[i]
+        nm = span(ro_str, b.fn_addr_name_s[i], b.fn_addr_name_n[i])
+        if not sym_has(b.fn_offs, nm):
+            write_stderr("pa_arm64_bin: undefined fn addr: ")
+            write_stderr(nm)
+            write_stderr("\n")
+            return 1
+        target = sym_get(b.fn_offs, nm)
+        a64_patch_adrp_pair(
+            b=mut(b),
+            at=at,
+            rd=b.fn_addr_rd[i],
+            code_vaddr=code_vaddr,
+            target_vaddr=code_vaddr + target,
+        )
     return 0
 
 

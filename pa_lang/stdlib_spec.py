@@ -151,6 +151,8 @@ _SPECS: tuple[PrimSpec, ...] = (
     PrimSpec("__pa_io_last_error_msg", "pa_io_last_error_msg", (), STR_VIEW),
     PrimSpec("__pa_fs_read_bytes", "pa_fs_read_bytes", (("view", STR_VIEW),), BYTES_OWNED),
     PrimSpec("__pa_fs_read_text", "pa_fs_read_text", (("view", STR_VIEW),), STR_OWNED),
+    PrimSpec("__pa_fs_mmap_ro", "pa_fs_mmap_ro", (("view", STR_VIEW),), BYTES_VIEW),
+    PrimSpec("__pa_fs_munmap_ro", "pa_fs_munmap_ro", (("view", BYTES_VIEW),), VOID),
     PrimSpec("__pa_fs_write_bytes", "pa_fs_write_bytes", (("view", STR_VIEW), ("view", BYTES_VIEW)), I64),
     PrimSpec("__pa_fs_append_bytes", "pa_fs_append_bytes", (("view", STR_VIEW), ("view", BYTES_VIEW)), I64),
     PrimSpec("__pa_fs_exists", "pa_fs_exists", (("view", STR_VIEW),), BOOL),

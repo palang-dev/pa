@@ -820,3 +820,206 @@ def test_stage12_tiered_auto_routing(pac_mini_env: tuple[Path, Path], tmp_path: 
     assert run2.stdout.strip() == "28512"
 
 
+def test_stage14_swisstable_map_and_json_i64_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for SSE2 16B SwissTable Map (short/long keys, delete/rehash/clear) and zero-frame json_i64."""
+    src = """\
+from libpa.json import json_get, json_i64, json_len, json_parse
+from libpa.map import map_int_int, map_str_int
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
+
+def _mk_key(prefix, idx) -> String:
+    sb = sb_new(32)
+    sb_push(mut(sb), prefix)
+    sb_push_int(mut(sb), idx)
+    return sb_to_str(sb)
+
+def main() -> int:
+    # 1. Map[str, int]: short (<=16B) & long (>16B) keys, updates, deletes, tombstone reuse, rehash
+    m = map_str_int()
+    for i in range(250):
+        k1 = _mk_key("k", i)
+        k2 = _mk_key("long_swisstable_key_", i)
+        m.set(k1, i * 3 + 1)
+        m.set(k2, i * 7 + 2)
+    for i in range(0, 250, 3):
+        dk1 = _mk_key("k", i)
+        dk2 = _mk_key("long_swisstable_key_", i)
+        m.delete(dk1)
+        m.delete(dk2)
+    for i in range(0, 250, 6):
+        rk1 = _mk_key("k", i)
+        m.set(rk1, i * 11 + 5)
+    acc = 0
+    hits = 0
+    for i in range(260):
+        k1 = _mk_key("k", i)
+        if m.has(k1):
+            acc += m.get(k1, 0)
+            hits += 1
+        k2 = _mk_key("long_swisstable_key_", i)
+        if m.has(k2):
+            acc += m.get(k2, 0)
+            hits += 1
+    print(len(m))
+    print(hits)
+    print(acc)
+    m.clear()
+    m.set("after_clear", 42)
+    print(len(m))
+    print(m.get("after_clear", -1))
+
+    # 2. Map[int, int]: reserve + fast leaf path + delete + rehash
+    mi = map_int_int()
+    mi.reserve(128)
+    for i in range(200):
+        mi.set(i * 17 + 3, i * 5)
+    for i in range(0, 200, 2):
+        mi.delete(i * 17 + 3)
+    s_i = 0
+    for i in range(200):
+        kk = i * 17 + 3
+        if mi.has(kk):
+            s_i += mi.get(kk, 0)
+    print(len(mi))
+    print(s_i)
+
+    # 3. Zero-frame zero-alloc json_i64
+    raw = "{\\"a\\":0,\\"b\\":42,\\"c\\":-9876543210,\\"d\\":1234567890123,\\"e\\":\\"str\\",\\"f\\":true}"
+    doc = json_parse(raw)
+    print(json_len(doc, 0))
+    print(json_i64(doc, json_get(doc, 0, "a")))
+    print(json_i64(doc, json_get(doc, 0, "b")))
+    print(json_i64(doc, json_get(doc, 0, "c")))
+    print(json_i64(doc, json_get(doc, 0, "d")))
+    print(json_i64(doc, json_get(doc, 0, "e")))
+    print(json_i64(doc, json_get(doc, 0, "f")))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage14_swiss_json", src)
+
+
+def test_stage14_fs_mmap_ro_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for zero-copy fs_mmap_ro / fs_munmap_ro + AVX2 find_byte + parallel(n)."""
+    csv_path = tmp_path / "sample_mmap.csv"
+    empty_path = tmp_path / "empty_mmap.csv"
+    missing_path = tmp_path / "does_not_exist_mmap.csv"
+    rows = [f"{i},cat{i % 7},{i * 13 + 5}\n" for i in range(2048)]
+    csv_path.write_text("".join(rows), encoding="utf-8")
+    empty_path.write_text("", encoding="utf-8")
+
+    src = f"""\
+from libpa.io import fs_mmap_ro, fs_munmap_ro
+from libpa.vec import find_byte, sum_i64
+
+def main() -> int:
+    v = fs_mmap_ro("{csv_path}")
+    n = len(v)
+    print(n)
+    # Count newlines via find_byte in 4 parallel chunks
+    chunks = 4
+    counts = [0] * chunks
+    for t in parallel(chunks):
+        c_start = (n * t) // chunks
+        c_end = (n * (t + 1)) // chunks
+        pos = c_start
+        nl = 0
+        while pos < c_end:
+            p = find_byte(v, 10, pos)
+            if p < 0 or p >= c_end:
+                break
+            nl += 1
+            pos = p + 1
+        counts[t] = nl
+    print(sum_i64(counts))
+    # Verify byte indexing on mmap bytes_view
+    print(int(v[0]))
+    print(int(v[n - 1]))
+    fs_munmap_ro(v)
+
+    # Empty & missing files return empty view cleanly
+    ve = fs_mmap_ro("{empty_path}")
+    print(len(ve))
+    fs_munmap_ro(ve)
+    vm = fs_mmap_ro("{missing_path}")
+    print(len(vm))
+    fs_munmap_ro(vm)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage14_fs_mmap_ro", src)
+
+
+def test_stage14_arm64_neon_simd_and_parallel_codegen(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Verify Stage 14 ARM64 cross-compilation emits valid ELF64 & Mach-O64 binaries with NEON SIMD & zero-libc MT."""
+    import struct
+
+    pac_mini_bin, ir2obj = pac_mini_env
+    src_path = tmp_path / "arm64_neon_mt.pa"
+    src_path.write_text(
+        "from libpa.vec import axpy_f64, count_gt_f64, count_gt_i64, find_byte, matmul_f64, sum_f64, sum_i64\n"
+        "\n"
+        "def main() -> int:\n"
+        "    a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]\n"
+        "    b = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]\n"
+        "    d = dot(a, b) + l2_sq(a, b)\n"
+        "    axpy_f64(2.0, a, mut(b))\n"
+        "    vi = [1, 5, 9, 12, 3, 20, 7, 15]\n"
+        "    s1 = sum_i64(vi) + count_gt_i64(vi, 6)\n"
+        "    s2 = int(sum_f64(b)) + count_gt_f64(b, 5.0)\n"
+        "    mc = [0.0] * 16\n"
+        "    matmul_f64(a=a, b=b, c=mut(mc), m=4, k=2, n=4)\n"
+        "    p = find_byte(\"0123456789abcdef,tail\", 44, 0)\n"
+        "    out = [0] * 2048\n"
+        "    for i in parallel(2048):\n"
+        "        out[i] = i * 3 + s1\n"
+        "    print(int(d) + s1 + s2 + p + out[2047])\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+
+    # 1. Linux AArch64 static ELF64
+    elf_out = tmp_path / "arm64_neon_mt_linux"
+    r_lin = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-linux",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(elf_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_lin.returncode == 0, f"aarch64-linux build failed: {r_lin.stderr}"
+    elf_bytes = elf_out.read_bytes()
+    assert elf_bytes[:4] == b"\x7fELF", "Invalid ELF magic"
+    e_machine = struct.unpack_from("<H", elf_bytes, 18)[0]
+    assert e_machine == 183, f"Expected EM_AARCH64 (183), got {e_machine}"
+    # Extract 32-bit instruction words from code region (starts at 0x100)
+    words_lin = set(struct.unpack_from(f"<{(len(elf_bytes) - 0x100) // 4}I", elf_bytes, 0x100))
+    # Verify key ARMv8-A NEON & zero-libc MT opcodes are present
+    assert 0x7E70D800 in words_lin, "Missing NEON `faddp d0, v0.2d`"
+    assert 0x5EF1B800 in words_lin, "Missing NEON `addp d0, v0.2d`"
+    assert 0x6E208C22 in words_lin, "Missing NEON `cmeq v2.16b, v1.16b, v0.16b`"
+    assert 0x6E30A843 in words_lin, "Missing NEON `umaxv b3, v2.16b`"
+    assert 0xD503203F in words_lin, "Missing `yield` spin-wait hint"
+    assert 0xD2801B88 in words_lin, "Missing `mov x8, #220` (Linux AArch64 SYS_clone)"
+    assert 0xD2800C48 in words_lin, "Missing `mov x8, #98` (Linux AArch64 SYS_futex)"
+
+    # 2. macOS Apple Silicon Mach-O64
+    macho_out = tmp_path / "arm64_neon_mt_macos"
+    r_mac = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-macos",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(macho_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_mac.returncode == 0, f"aarch64-macos build failed: {r_mac.stderr}"
+    mac_bytes = macho_out.read_bytes()
+    magic, cputype = struct.unpack_from("<II", mac_bytes, 0)
+    assert magic == 0xFEEDFACF, f"Expected MH_MAGIC_64, got {hex(magic)}"
+    assert cputype == 0x0100000C, f"Expected CPU_TYPE_ARM64, got {hex(cputype)}"
+    words_mac = set(struct.unpack_from(f"<{(len(mac_bytes) - 0x1000) // 4}I", mac_bytes, 0x1000))
+    assert 0x7E70D800 in words_mac, "Missing NEON `faddp d0, v0.2d` in Mach-O64"
+    assert 0x6E208C22 in words_mac, "Missing NEON `cmeq v2.16b, v1.16b, v0.16b` in Mach-O64"
+
+
+

@@ -31,6 +31,11 @@ A64_X20 = 20
 A64_X21 = 21
 A64_X22 = 22
 A64_X23 = 23
+A64_X24 = 24
+A64_X25 = 25
+A64_X26 = 26
+A64_X27 = 27
+A64_X28 = 28
 A64_FP = 29
 A64_LR = 30
 A64_SP = 31
@@ -77,6 +82,10 @@ class A64Buf:
     data_fix_at: Vec[int]
     data_fix_off: Vec[int]
     data_fix_rd: Vec[int]
+    fn_addr_fix_at: Vec[int]
+    fn_addr_name_s: Vec[int]
+    fn_addr_name_n: Vec[int]
+    fn_addr_rd: Vec[int]
     entry_off: int
     target_os: int
 
@@ -99,6 +108,10 @@ def a64_new(target_os) -> A64Buf:
         data_fix_at=[0] * 0,
         data_fix_off=[0] * 0,
         data_fix_rd=[0] * 0,
+        fn_addr_fix_at=[0] * 0,
+        fn_addr_name_s=[0] * 0,
+        fn_addr_name_n=[0] * 0,
+        fn_addr_rd=[0] * 0,
         entry_off=0,
         target_os=target_os,
     )
@@ -406,6 +419,163 @@ def a64_adr_data(b, rd, data_off) -> void:
     b.data_fix_rd.append(rd)
     a64_u32(mut(b), 0x90000000 | (rd & 31))
     a64_u32(mut(b), 0x91000000 | ((rd & 31) << 5) | (rd & 31))
+
+
+def a64_adr_fn(b, rd, name) -> void:
+    """Emit PC-relative `ADRP rd, page; ADD rd, rd, #off` targeting code function `name`."""
+    b.fn_addr_fix_at.append(len(b.code))
+    ns = a64_add_rodata_raw(mut(b), name)
+    b.fn_addr_name_s.append(ns)
+    b.fn_addr_name_n.append(len(name))
+    b.fn_addr_rd.append(rd)
+    a64_u32(mut(b), 0x90000000 | (rd & 31))
+    a64_u32(mut(b), 0x91000000 | ((rd & 31) << 5) | (rd & 31))
+
+
+def a64_blr(b, rn) -> void:
+    a64_u32(mut(b), 0xD63F0000 | ((rn & 31) << 5))
+
+
+def a64_ldr_w(b, rt, rn, off) -> void:
+    a64_u32(mut(b), 0xB9400000 | (((off >> 2) & 0xFFF) << 10) | ((rn & 31) << 5) | (rt & 31))
+
+
+def a64_str_w(b, rt, rn, off) -> void:
+    a64_u32(mut(b), 0xB9000000 | (((off >> 2) & 0xFFF) << 10) | ((rn & 31) << 5) | (rt & 31))
+
+
+def a64_yield(b) -> void:
+    a64_u32(mut(b), 0xD503203F)
+
+
+def a64_rbit(b, rd, rn) -> void:
+    a64_u32(mut(b), 0xDAC00000 | ((rn & 31) << 5) | (rd & 31))
+
+
+def a64_clz(b, rd, rn) -> void:
+    a64_u32(mut(b), 0xDAC01000 | ((rn & 31) << 5) | (rd & 31))
+
+
+def a64_lsl_imm(b, rd, rn, sh) -> void:
+    immr = (64 - sh) & 63
+    imms = (63 - sh) & 63
+    a64_u32(mut(b), 0xD3400000 | (immr << 16) | (imms << 10) | ((rn & 31) << 5) | (rd & 31))
+
+
+def a64_lsr_imm(b, rd, rn, sh) -> void:
+    a64_u32(mut(b), 0xD340FC00 | ((sh & 63) << 16) | ((rn & 31) << 5) | (rd & 31))
+
+
+def a64_ldr_q(b, vt, rn, off) -> void:
+    a64_u32(mut(b), 0x3DC00000 | (((off >> 4) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
+
+
+def a64_str_q(b, vt, rn, off) -> void:
+    a64_u32(mut(b), 0x3D800000 | (((off >> 4) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
+
+
+def a64_ldr_d(b, vt, rn, off) -> void:
+    a64_u32(mut(b), 0xFD400000 | (((off >> 3) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
+
+
+def a64_str_d(b, vt, rn, off) -> void:
+    a64_u32(mut(b), 0xFD000000 | (((off >> 3) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
+
+
+def a64_fmov_d_x(b, vd, xn) -> void:
+    a64_u32(mut(b), 0x9E670000 | ((xn & 31) << 5) | (vd & 31))
+
+
+def a64_fmov_x_d(b, xd, vn) -> void:
+    a64_u32(mut(b), 0x9E660000 | ((vn & 31) << 5) | (xd & 31))
+
+
+def a64_fmov_w_s(b, wd, vn) -> void:
+    a64_u32(mut(b), 0x1E260000 | ((vn & 31) << 5) | (wd & 31))
+
+
+def a64_movi_2d_zero(b, vd) -> void:
+    a64_u32(mut(b), 0x6F00E400 | (vd & 31))
+
+
+def a64_dup_2d_gpr(b, vd, rn) -> void:
+    a64_u32(mut(b), 0x4E080C00 | ((rn & 31) << 5) | (vd & 31))
+
+
+def a64_dup_16b_gpr(b, vd, rn) -> void:
+    a64_u32(mut(b), 0x4E010C00 | ((rn & 31) << 5) | (vd & 31))
+
+
+def a64_dup_2d_elem(b, vd, vn, lane) -> void:
+    a64_u32(mut(b), 0x4E080400 | ((lane & 1) << 20) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_fadd_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x4E60D400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_fsub_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x4EE0D400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_fmla_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x4E60CC00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_faddp_d(b, vd, vn) -> void:
+    a64_u32(mut(b), 0x7E70D800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_add_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x4EE08400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_sub_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x6EE08400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_cmgt_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x4EE03400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_fcmgt_2d(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x6EE0E400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_addp_d(b, vd, vn) -> void:
+    a64_u32(mut(b), 0x5EF1B800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_cmeq_16b(b, vd, vn, vm) -> void:
+    a64_u32(mut(b), 0x6E208C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_umaxv_16b(b, vd, vn) -> void:
+    a64_u32(mut(b), 0x6E30A800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_umov_x_d(b, xd, vn, lane) -> void:
+    a64_u32(mut(b), 0x4E083C00 | ((lane & 1) << 20) | ((vn & 31) << 5) | (xd & 31))
+
+
+def a64_fadd_d(b, dd, dn, dm) -> void:
+    a64_u32(mut(b), 0x1E602800 | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_fsub_d(b, dd, dn, dm) -> void:
+    a64_u32(mut(b), 0x1E603800 | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_fmul_d(b, dd, dn, dm) -> void:
+    a64_u32(mut(b), 0x1E600800 | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_fmadd_d(b, dd, dn, dm, da) -> void:
+    a64_u32(mut(b), 0x1F400000 | ((dm & 31) << 16) | ((da & 31) << 10) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_fcmp_d(b, dn, dm) -> void:
+    a64_u32(mut(b), 0x1E602000 | ((dm & 31) << 16) | ((dn & 31) << 5))
 
 
 def a64_syscall(b) -> void:

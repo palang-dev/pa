@@ -501,7 +501,9 @@ def _is_fast_sys_prim(cnm) -> bool:
         return True
     if cnm == "__pa_stdin_read_line" or cnm == "__pa_stdin_read_all":
         return True
-    if cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text" or cnm == "__pa_fs_write_bytes" or cnm == "__pa_fs_append_bytes":
+    if cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text" or cnm == "__pa_fs_mmap_ro" or cnm == "__pa_fs_munmap_ro":
+        return True
+    if cnm == "__pa_fs_write_bytes" or cnm == "__pa_fs_append_bytes":
         return True
     if cnm == "__pa_fs_exists" or cnm == "__pa_fs_is_dir" or cnm == "__pa_fs_is_file" or cnm == "__pa_fs_file_size":
         return True
@@ -1422,6 +1424,10 @@ def _emit_dev_sys_prim_rt(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
         rt = "__rt_stdin_read_all"
     elif cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text":
         rt = "__rt_fs_read_file"
+    elif cnm == "__pa_fs_mmap_ro":
+        rt = "__rt_fs_mmap_ro"
+    elif cnm == "__pa_fs_munmap_ro":
+        rt = "__rt_fs_munmap_ro"
     elif cnm == "__pa_fs_write_bytes":
         rt = "__rt_fs_write_bytes"
     elif cnm == "__pa_fs_append_bytes":
@@ -1793,7 +1799,11 @@ def _inl_is_param_name(src, ctx, nid, pnames) -> bool:
 def _inl_is_inline_builtin(cnm) -> bool:
     if cnm == "len" or cnm == "int" or cnm == "int32" or cnm == "i32" or cnm == "bool":
         return True
-    return cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "mut"
+    if cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "mut":
+        return True
+    if cnm == "__pa_json_root" or cnm == "__pa_json_type" or cnm == "__pa_json_len" or cnm == "__pa_json_at":
+        return True
+    return cnm == "__pa_json_val_at" or cnm == "__pa_json_str" or cnm == "__pa_json_parse" or cnm == "__pa_sb_len" or cnm == "__pa_sb_push_byte" or cnm == "__pa_sb_view"
 
 
 def _inl_count_nodes(src, ctx, ic, nid, self_nm, pnames, bad_box) -> int:
@@ -1812,7 +1822,11 @@ def _inl_count_nodes(src, ctx, ic, nid, self_nm, pnames, bad_box) -> int:
         return 1 + c1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
     if tg == ND_CALL:
         cal = ctx.nodes[int(nd.a)]
-        if int(cal.tag) != ND_NAME or not _inl_is_inline_builtin(_ts(src, ctx, int(cal.tok_idx))):
+        if int(cal.tag) != ND_NAME:
+            bad_box[0] = 1
+            return 0
+        cnm = _ts(src, ctx, int(cal.tok_idx))
+        if cnm == self_nm or (not _inl_is_inline_builtin(cnm) and not sym_has(ic.fn_map, cnm)):
             bad_box[0] = 1
             return 0
         return 1 + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
@@ -1879,9 +1893,11 @@ def _try_emit_inline_call(src, ctx, ic, dcg, ordered, fi) -> int:
         if int(und.tag) == ND_NAME:
             vnm = _ts(src, ctx, int(und.tok_idx))
             if _has_local(dcg, vnm) and _var_xmm_reg(dcg, vnm) < 0 and not is_float_ty(int(pr.ty)):
-                arg_regs[j] = _var_gpr(dcg, vnm)
-                arg_offs[j] = _var_stack_off(dcg, vnm)
-                aliased = 1
+                vr = _var_gpr(dcg, vnm)
+                if vr < 0 or vr == RBX or vr >= R12:
+                    arg_regs[j] = vr
+                    arg_offs[j] = _var_stack_off(dcg, vnm)
+                    aliased = 1
         if aliased == 0:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[j])
             slot = _alloc_anon_slot(mut(dcg))
@@ -2027,10 +2043,12 @@ def _try_emit_simd_stdlib_call(src, ctx, ic, dcg, ordered, cnm, fi) -> int:
     rt_nm = _simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=fi)
     if len(rt_nm) == 0:
         base = _strip_mod_prefix(cnm)
-        if base == "_sym_hash" and len(ordered) == 1 and fi >= 0 and fi < len(ic.funcs):
+        if fi >= 0 and fi < len(ic.funcs):
             sig = ic.funcs[fi]
-            if int(sig.param_len) == 1 and int(sig.ret_ty) == TY_I64 and is_str_ty(int(ic.params[int(sig.param_start)].ty)):
+            if base == "_sym_hash" and len(ordered) == 1 and int(sig.param_len) == 1 and int(sig.ret_ty) == TY_I64 and is_str_ty(int(ic.params[int(sig.param_start)].ty)):
                 rt_nm = "__rt_sym_hash"
+            elif base == "json_i64" and len(ordered) == 2 and int(sig.param_len) == 2 and int(sig.ret_ty) == TY_I64 and int(ic.params[int(sig.param_start)].ty) == TY_JSON_DOC:
+                rt_nm = "__rt_json_i64"
     if len(rt_nm) == 0:
         return 0
     if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=rt_nm) == 1:

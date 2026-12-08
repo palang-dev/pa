@@ -942,6 +942,58 @@ def x64_rep_stosq(b) -> void:
     x64_u8(mut(b), 0xAB)
 
 
+def x64_rep_stosb(b) -> void:
+    """Emit `rep stosb` (`F3 AA`) filling RCX bytes at [RDI] with AL."""
+    x64_u8(mut(b), 0xF3)
+    x64_u8(mut(b), 0xAA)
+
+
+def x64_movdqu_ld(b, xmm, base, disp) -> void:
+    """Emit `movdqu xmm, xmmword ptr [base + disp]` (16-byte unaligned SSE2 load)."""
+    x64_u8(mut(b), 0xF3)
+    if xmm >= 8 or base >= 8:
+        x64_u8(mut(b), _rex(0, xmm, base))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6F)
+    _emit_mem_disp(mut(b), xmm, base, disp)
+
+
+def x64_movdqa_rr(b, xd, xs) -> void:
+    x64_u8(mut(b), 0x66)
+    if xd >= 8 or xs >= 8:
+        x64_u8(mut(b), _rex(0, xd, xs))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6F)
+    x64_u8(mut(b), _modrm(3, xd, xs))
+
+
+def x64_pcmpeqb_rr(b, xd, xs) -> void:
+    x64_u8(mut(b), 0x66)
+    if xd >= 8 or xs >= 8:
+        x64_u8(mut(b), _rex(0, xd, xs))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x74)
+    x64_u8(mut(b), _modrm(3, xd, xs))
+
+
+def x64_pmovmskb(b, dst_gpr, xs) -> void:
+    x64_u8(mut(b), 0x66)
+    if dst_gpr >= 8 or xs >= 8:
+        x64_u8(mut(b), _rex(0, dst_gpr, xs))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xD7)
+    x64_u8(mut(b), _modrm(3, dst_gpr, xs))
+
+
+def x64_punpcklqdq(b, xd, xs) -> void:
+    x64_u8(mut(b), 0x66)
+    if xd >= 8 or xs >= 8:
+        x64_u8(mut(b), _rex(0, xd, xs))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x6C)
+    x64_u8(mut(b), _modrm(3, xd, xs))
+
+
 def x64_align_loop(b, align) -> void:
     """Pad `b.code` with Intel-optimal multi-byte NOPs to an `align`-byte boundary."""
     rem = len(b.code) & (align - 1)

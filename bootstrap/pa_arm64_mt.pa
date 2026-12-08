@@ -1,0 +1,318 @@
+"""Stage 14 pure-Pa AArch64 zero-libc multi-threaded `parallel(n)` runtime.
+
+Implements `__rt_parallel_for(start=x0, stop=x1, fn_ptr=x2, ctx_ptr=x3)` using
+direct Linux AArch64 syscalls (`SYS_sched_getaffinity=123`, `SYS_mmap=222`,
+`SYS_clone=220` with `CLONE_BACKWARDS` arg order `(flags, sp, ptid, tls, ctid)`,
+`SYS_futex=98`, `SYS_exit=93`, `SYS_munmap=215`) with 64B cache-line padded
+`ctid` slots and `yield` spin-before-futex. Falls back cleanly to single-threaded
+execution on macOS, small ranges (`N < 1024`), single-core hosts, or seccomp.
+"""
+
+from pa_arm64_asm import (
+    A64_EQ,
+    A64_FP,
+    A64_GE,
+    A64_GT,
+    A64_LE,
+    A64_NE,
+    A64_OS_MACOS,
+    A64_SP,
+    A64_X0,
+    A64_X1,
+    A64_X2,
+    A64_X3,
+    A64_X4,
+    A64_X5,
+    A64_X8,
+    A64_X9,
+    A64_X10,
+    A64_X11,
+    A64_X12,
+    A64_X13,
+    A64_X19,
+    A64_X20,
+    A64_X21,
+    A64_X22,
+    A64_X23,
+    a64_add_ri,
+    a64_add_rr,
+    a64_and_rr,
+    a64_b,
+    a64_b_cond,
+    a64_bind_lbl,
+    a64_bl_name,
+    a64_blr,
+    a64_cbnz,
+    a64_cbz,
+    a64_cmp_ri,
+    a64_cmp_rr,
+    a64_epilogue,
+    a64_ldr,
+    a64_ldr_w,
+    a64_lsl_imm,
+    a64_lsr_imm,
+    a64_mov_ri,
+    a64_mov_rr,
+    a64_new_lbl,
+    a64_prologue,
+    a64_restore_callee_regs,
+    a64_ret,
+    a64_save_callee_regs,
+    a64_sdiv,
+    a64_str,
+    a64_str_w,
+    a64_sub_ri,
+    a64_sub_rr,
+    a64_syscall,
+    a64_yield,
+)
+from pa_tables import sym_set
+
+
+def _emit_a64_ncpus(b) -> void:
+    # __rt_mt_ncpus() -> x0 (1..16); Linux SYS_sched_getaffinity(123), macOS -> 1
+    sym_set(mut(b.fn_offs), "__rt_mt_ncpus", len(b.code))
+    if b.target_os == A64_OS_MACOS:
+        a64_mov_ri(mut(b), A64_X0, 1)
+        a64_ret(mut(b))
+        return
+    a64_prologue(mut(b), 128)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_ri(mut(b), A64_X1, 128)
+    a64_sub_ri(mut(b), A64_X2, A64_FP, 128)
+    a64_mov_ri(mut(b), A64_X8, 123)
+    a64_syscall(mut(b))
+    lbl_one = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_one)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_ri(mut(b), A64_X9, 0)
+    a64_mov_ri(mut(b), A64_X13, 1)
+    lbl_qw = a64_new_lbl(mut(b))
+    lbl_done = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_qw)
+    a64_cmp_ri(mut(b), A64_X9, 2)
+    a64_b_cond(mut(b), A64_GE, lbl_done)
+    a64_sub_ri(mut(b), A64_X10, A64_FP, 128)
+    a64_lsl_imm(mut(b), A64_X11, A64_X9, 3)
+    a64_add_rr(mut(b), A64_X10, A64_X10, A64_X11)
+    a64_ldr(mut(b), A64_X11, A64_X10, 0)
+    lbl_bit = a64_new_lbl(mut(b))
+    lbl_qn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_bit)
+    a64_cbz(mut(b), A64_X11, lbl_qn)
+    a64_and_rr(mut(b), A64_X12, A64_X11, A64_X13)
+    a64_add_rr(mut(b), A64_X0, A64_X0, A64_X12)
+    a64_lsr_imm(mut(b), A64_X11, A64_X11, 1)
+    a64_b(mut(b), lbl_bit)
+    a64_bind_lbl(mut(b), lbl_qn)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 1)
+    a64_b(mut(b), lbl_qw)
+    a64_bind_lbl(mut(b), lbl_done)
+    lbl_ok1 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 1)
+    a64_b_cond(mut(b), A64_GE, lbl_ok1)
+    a64_bind_lbl(mut(b), lbl_one)
+    a64_mov_ri(mut(b), A64_X0, 1)
+    a64_bind_lbl(mut(b), lbl_ok1)
+    lbl_ok16 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 16)
+    a64_b_cond(mut(b), A64_LE, lbl_ok16)
+    a64_mov_ri(mut(b), A64_X0, 16)
+    a64_bind_lbl(mut(b), lbl_ok16)
+    a64_epilogue(mut(b))
+
+
+def _emit_a64_mt_spawn(b, lbl_child, lbl_run0) -> void:
+    # Frame layout in __rt_parallel_for (1344 bytes):
+    #   [FP-40..-8]:     callee-saved X19..X23
+    #   [FP-48..-96]:    start, stop, fn_ptr, ctx_ptr, nthreads, chunk_size, chunk0_end
+    #   [FP-224..-104]:  worker stack bases stk[0..15] (128B)
+    #   [FP-1280..-256]: 64B cache-line-padded ctid[0..15] (1024B)
+    # X19 = worker idx t (1..T-1), X20 = cur_start, X21 = cur_end
+    a64_mov_ri(mut(b), A64_X19, 1)
+    a64_ldr(mut(b), A64_X20, A64_FP, -96)
+    lbl_sp = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_sp)
+    a64_ldr(mut(b), A64_X9, A64_FP, -80)
+    a64_cmp_rr(mut(b), A64_X19, A64_X9)
+    a64_b_cond(mut(b), A64_GE, lbl_run0)
+    a64_ldr(mut(b), A64_X10, A64_FP, -88)
+    a64_add_rr(mut(b), A64_X21, A64_X20, A64_X10)
+    a64_sub_ri(mut(b), A64_X9, A64_X9, 1)
+    lbl_nl = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X19, A64_X9)
+    a64_b_cond(mut(b), A64_NE, lbl_nl)
+    a64_ldr(mut(b), A64_X21, A64_FP, -56)
+    a64_bind_lbl(mut(b), lbl_nl)
+    # SYS_mmap(222, 0, 65536, PROT_RW=3, MAP_PRIV_ANON=0x22, -1, 0)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_ri(mut(b), A64_X1, 65536)
+    a64_mov_ri(mut(b), A64_X2, 3)
+    a64_mov_ri(mut(b), A64_X3, 0x22)
+    a64_mov_ri(mut(b), A64_X4, -1)
+    a64_mov_ri(mut(b), A64_X5, 0)
+    a64_mov_ri(mut(b), A64_X8, 222)
+    a64_syscall(mut(b))
+    # Save stk[t] at [FP - 224 + t*8]
+    a64_sub_ri(mut(b), A64_X9, A64_FP, 224)
+    a64_lsl_imm(mut(b), A64_X10, A64_X19, 3)
+    a64_add_rr(mut(b), A64_X9, A64_X9, A64_X10)
+    a64_str(mut(b), A64_X0, A64_X9, 0)
+    # Prepare 16B-aligned child stack top = stk + 65504: {fn_ptr, c_start, c_end, ctx_ptr}
+    a64_add_ri(mut(b), A64_X1, A64_X0, 65504)
+    a64_ldr(mut(b), A64_X11, A64_FP, -64)
+    a64_str(mut(b), A64_X11, A64_X1, 0)
+    a64_str(mut(b), A64_X20, A64_X1, 8)
+    a64_str(mut(b), A64_X21, A64_X1, 16)
+    a64_ldr(mut(b), A64_X11, A64_FP, -72)
+    a64_str(mut(b), A64_X11, A64_X1, 24)
+    # Set ctid[t] = 1 at [FP - 1280 + t*64]
+    a64_sub_ri(mut(b), A64_X4, A64_FP, 1280)
+    a64_lsl_imm(mut(b), A64_X10, A64_X19, 6)
+    a64_add_rr(mut(b), A64_X4, A64_X4, A64_X10)
+    a64_mov_ri(mut(b), A64_X11, 1)
+    a64_str_w(mut(b), A64_X11, A64_X4, 0)
+    # Linux AArch64 SYS_clone(220): x0=flags, x1=sp, x2=ptid(0), x3=tls(0), x4=ctid
+    a64_mov_ri(mut(b), A64_X0, 0x00210F00)
+    a64_mov_ri(mut(b), A64_X2, 0)
+    a64_mov_ri(mut(b), A64_X3, 0)
+    a64_mov_ri(mut(b), A64_X8, 220)
+    a64_syscall(mut(b))
+    a64_cbz(mut(b), A64_X0, lbl_child)
+    # If clone failed (x0 < 0), clear ctid[t]=0 and run chunk synchronously
+    lbl_ok = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 0)
+    a64_b_cond(mut(b), A64_GT, lbl_ok)
+    a64_sub_ri(mut(b), A64_X4, A64_FP, 1280)
+    a64_lsl_imm(mut(b), A64_X10, A64_X19, 6)
+    a64_add_rr(mut(b), A64_X4, A64_X4, A64_X10)
+    a64_mov_ri(mut(b), A64_X11, 0)
+    a64_str_w(mut(b), A64_X11, A64_X4, 0)
+    a64_mov_rr(mut(b), A64_X0, A64_X20)
+    a64_mov_rr(mut(b), A64_X1, A64_X21)
+    a64_ldr(mut(b), A64_X2, A64_FP, -72)
+    a64_ldr(mut(b), A64_X9, A64_FP, -64)
+    a64_blr(mut(b), A64_X9)
+    a64_bind_lbl(mut(b), lbl_ok)
+    a64_mov_rr(mut(b), A64_X20, A64_X21)
+    a64_add_ri(mut(b), A64_X19, A64_X19, 1)
+    a64_b(mut(b), lbl_sp)
+
+
+def _emit_a64_mt_join(b) -> void:
+    # Join workers 1..T-1 via yield spin + SYS_futex(98, FUTEX_WAIT=0), then SYS_munmap(215)
+    a64_mov_ri(mut(b), A64_X19, 1)
+    lbl_jn = a64_new_lbl(mut(b))
+    lbl_jd = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_jn)
+    a64_ldr(mut(b), A64_X9, A64_FP, -80)
+    a64_cmp_rr(mut(b), A64_X19, A64_X9)
+    a64_b_cond(mut(b), A64_GE, lbl_jd)
+    a64_sub_ri(mut(b), A64_X22, A64_FP, 1280)
+    a64_lsl_imm(mut(b), A64_X10, A64_X19, 6)
+    a64_add_rr(mut(b), A64_X22, A64_X22, A64_X10)
+    lbl_spin = a64_new_lbl(mut(b))
+    lbl_wt = a64_new_lbl(mut(b))
+    lbl_wd = a64_new_lbl(mut(b))
+    a64_mov_ri(mut(b), A64_X23, 4096)
+    a64_bind_lbl(mut(b), lbl_spin)
+    a64_ldr_w(mut(b), A64_X9, A64_X22, 0)
+    a64_cbz(mut(b), A64_X9, lbl_wd)
+    a64_yield(mut(b))
+    a64_sub_ri(mut(b), A64_X23, A64_X23, 1)
+    a64_cbnz(mut(b), A64_X23, lbl_spin)
+    a64_bind_lbl(mut(b), lbl_wt)
+    a64_ldr_w(mut(b), A64_X9, A64_X22, 0)
+    a64_cbz(mut(b), A64_X9, lbl_wd)
+    a64_mov_rr(mut(b), A64_X0, A64_X22)
+    a64_mov_ri(mut(b), A64_X1, 0)
+    a64_mov_rr(mut(b), A64_X2, A64_X9)
+    a64_mov_ri(mut(b), A64_X3, 0)
+    a64_mov_ri(mut(b), A64_X8, 98)
+    a64_syscall(mut(b))
+    a64_b(mut(b), lbl_wt)
+    a64_bind_lbl(mut(b), lbl_wd)
+    a64_sub_ri(mut(b), A64_X9, A64_FP, 224)
+    a64_lsl_imm(mut(b), A64_X10, A64_X19, 3)
+    a64_add_rr(mut(b), A64_X9, A64_X9, A64_X10)
+    a64_ldr(mut(b), A64_X0, A64_X9, 0)
+    a64_mov_ri(mut(b), A64_X1, 65536)
+    a64_mov_ri(mut(b), A64_X8, 215)
+    a64_syscall(mut(b))
+    a64_add_ri(mut(b), A64_X19, A64_X19, 1)
+    a64_b(mut(b), lbl_jn)
+    a64_bind_lbl(mut(b), lbl_jd)
+
+
+def _emit_a64_parallel_for(b) -> void:
+    # __rt_parallel_for(start=x0, stop=x1, fn_ptr=x2, ctx_ptr=x3) -> void
+    sym_set(mut(b.fn_offs), "__rt_parallel_for", len(b.code))
+    a64_prologue(mut(b), 1344)
+    a64_save_callee_regs(mut(b), 31)
+    a64_str(mut(b), A64_X0, A64_FP, -48)
+    a64_str(mut(b), A64_X1, A64_FP, -56)
+    a64_str(mut(b), A64_X2, A64_FP, -64)
+    a64_str(mut(b), A64_X3, A64_FP, -72)
+    lbl_ret = a64_new_lbl(mut(b))
+    lbl_ser = a64_new_lbl(mut(b))
+    a64_sub_rr(mut(b), A64_X9, A64_X1, A64_X0)
+    a64_cmp_ri(mut(b), A64_X9, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_ret)
+    a64_cmp_ri(mut(b), A64_X9, 1024)
+    a64_b_cond(mut(b), A64_LE, lbl_ser)
+    a64_bl_name(mut(b), "__rt_mt_ncpus")
+    a64_cmp_ri(mut(b), A64_X0, 1)
+    a64_b_cond(mut(b), A64_LE, lbl_ser)
+    # T = min(ncpus, n); chunk_size = n / T; chunk0_end = start + chunk_size
+    a64_ldr(mut(b), A64_X9, A64_FP, -56)
+    a64_ldr(mut(b), A64_X10, A64_FP, -48)
+    a64_sub_rr(mut(b), A64_X9, A64_X9, A64_X10)
+    lbl_tn = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X0, A64_X9)
+    a64_b_cond(mut(b), A64_LE, lbl_tn)
+    a64_mov_rr(mut(b), A64_X0, A64_X9)
+    a64_bind_lbl(mut(b), lbl_tn)
+    a64_str(mut(b), A64_X0, A64_FP, -80)
+    a64_sdiv(mut(b), A64_X11, A64_X9, A64_X0)
+    a64_str(mut(b), A64_X11, A64_FP, -88)
+    a64_add_rr(mut(b), A64_X12, A64_X10, A64_X11)
+    a64_str(mut(b), A64_X12, A64_FP, -96)
+    lbl_child = a64_new_lbl(mut(b))
+    lbl_run0 = a64_new_lbl(mut(b))
+    _emit_a64_mt_spawn(mut(b), lbl_child, lbl_run0)
+    # Main thread executes chunk 0 [start, chunk0_end)
+    a64_bind_lbl(mut(b), lbl_run0)
+    a64_ldr(mut(b), A64_X0, A64_FP, -48)
+    a64_ldr(mut(b), A64_X1, A64_FP, -96)
+    a64_ldr(mut(b), A64_X2, A64_FP, -72)
+    a64_ldr(mut(b), A64_X9, A64_FP, -64)
+    a64_blr(mut(b), A64_X9)
+    _emit_a64_mt_join(mut(b))
+    a64_b(mut(b), lbl_ret)
+    # Serial fast-path
+    a64_bind_lbl(mut(b), lbl_ser)
+    a64_ldr(mut(b), A64_X0, A64_FP, -48)
+    a64_ldr(mut(b), A64_X1, A64_FP, -56)
+    a64_ldr(mut(b), A64_X2, A64_FP, -72)
+    a64_ldr(mut(b), A64_X9, A64_FP, -64)
+    a64_blr(mut(b), A64_X9)
+    a64_bind_lbl(mut(b), lbl_ret)
+    a64_restore_callee_regs(mut(b), 31)
+    a64_epilogue(mut(b))
+    # Worker entry (fresh 64KB stack): [SP+0]=fn, [SP+8]=start, [SP+16]=end, [SP+24]=ctx
+    a64_bind_lbl(mut(b), lbl_child)
+    a64_ldr(mut(b), A64_X9, A64_SP, 0)
+    a64_ldr(mut(b), A64_X0, A64_SP, 8)
+    a64_ldr(mut(b), A64_X1, A64_SP, 16)
+    a64_ldr(mut(b), A64_X2, A64_SP, 24)
+    a64_blr(mut(b), A64_X9)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_ri(mut(b), A64_X8, 93)
+    a64_syscall(mut(b))
+
+
+def emit_arm64_mt_rt(b) -> void:
+    """Emit AArch64 zero-libc multi-threading runtime (`__rt_mt_ncpus`, `__rt_parallel_for`)."""
+    _emit_a64_ncpus(mut(b))
+    _emit_a64_parallel_for(mut(b))

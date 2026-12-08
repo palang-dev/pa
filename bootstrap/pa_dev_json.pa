@@ -41,6 +41,7 @@ from pa_x64_asm import (
     x64_mov_ri,
     x64_mov_ro_addr,
     x64_mov_rr,
+    x64_neg,
     x64_new_lbl,
     x64_prologue,
     x64_shl_imm,
@@ -958,6 +959,74 @@ def _emit_j_accessors_kv(b) -> void:
     x64_mov_ri(mut(b), RSI, 0)
     x64_call_name(mut(b), "__rt_str_wrap")
     x64_epilogue(mut(b))
+    _emit_j_i64_fast(mut(b))
+
+
+def _emit_j_i64_fast(b) -> void:
+    # __rt_json_i64(doc=rdi, tok=rsi) -> rax: zero-frame zero-alloc decimal i64 parser
+    sym_set(mut(b.fn_offs), "__rt_json_i64", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_TY)
+    x64_load_mem64(mut(b), R9, R8, 8)
+    lbl_z = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_L, lbl_z)
+    x64_cmp_rr(mut(b), RSI, R9)
+    x64_jcc(mut(b), CC_GE, lbl_z)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_load_indexed64(mut(b), RAX, R10, RSI)
+    x64_cmp_ri(mut(b), RAX, 2)
+    x64_jcc(mut(b), CC_NE, lbl_z)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_ST)
+    x64_load_mem64(mut(b), R8, R8, 0)
+    x64_load_indexed64(mut(b), R10, R8, RSI)
+    x64_load_mem64(mut(b), R11, RDI, JD_SRC_PTR)
+    x64_add_rr(mut(b), R10, R11)
+    x64_load_mem64(mut(b), R8, RDI, JD_TOK_LN)
+    x64_load_mem64(mut(b), R8, R8, 0)
+    x64_load_indexed64(mut(b), R9, R8, RSI)
+    x64_cmp_ri(mut(b), R9, 0)
+    x64_jcc(mut(b), CC_LE, lbl_z)
+    x64_mov_ri(mut(b), RCX, 0)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_load_mem8z(mut(b), RAX, R10, 0)
+    lbl_pos = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RAX, 45)
+    x64_jcc(mut(b), CC_NE, lbl_pos)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_bind_lbl(mut(b), lbl_pos)
+    x64_mov_ri(mut(b), RAX, 0)
+    lbl_lp = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_lp)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_GE, lbl_dn)
+    x64_mov_rr(mut(b), R8, R10)
+    x64_add_rr(mut(b), R8, RCX)
+    x64_load_mem8z(mut(b), R11, R8, 0)
+    x64_sub_ri(mut(b), R11, 48)
+    x64_cmp_ri(mut(b), R11, 0)
+    x64_jcc(mut(b), CC_L, lbl_z)
+    x64_cmp_ri(mut(b), R11, 9)
+    x64_jcc(mut(b), CC_G, lbl_z)
+    # rax = rax * 10 + r11 = (rax << 3) + (rax << 1) + r11
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_shl_imm(mut(b), RAX, 3)
+    x64_add_rr(mut(b), RAX, R8)
+    x64_add_rr(mut(b), RAX, R8)
+    x64_add_rr(mut(b), RAX, R11)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_lp)
+    x64_bind_lbl(mut(b), lbl_dn)
+    lbl_ret = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RDX, RDX)
+    x64_jcc(mut(b), CC_E, lbl_ret)
+    x64_neg(mut(b), RAX)
+    x64_bind_lbl(mut(b), lbl_ret)
+    x64_u8(mut(b), 0xC3)
+    x64_bind_lbl(mut(b), lbl_z)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_u8(mut(b), 0xC3)
 
 
 def elf64_emit_stage6h_json(b) -> void:
