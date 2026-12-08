@@ -612,7 +612,61 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col_s23_bm(ic, base, ps, pn, rt) -> str_view:
+    if pn == 2 and base == "col_bitmap_and" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_bitmap_and" if (_is_i64_seq(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_or" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_bitmap_or" if (_is_i64_seq(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_and_in" and rt == TY_VOID:
+        return "__rt_col_bitmap_and_in" if (_is_i64_seq(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_or_in" and rt == TY_VOID:
+        return "__rt_col_bitmap_or_in" if (_is_i64_seq(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_count" and rt == TY_I64:
+        return "__rt_col_bitmap_count" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if not _is_byte_seq_ty(int(ic.params[ps].ty)):
+        return ""
+    if pn == 5 and base == "col_pred_bitmap_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_i64"
+    if pn == 5 and base == "col_pred_bitmap_range_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_range_i64"
+    if pn == 4 and base == "col_pred_bitmap_i32" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_i32"
+    if pn == 5 and base == "col_bitmap_sum_range_i64" and rt == TY_I64:
+        return "__rt_col_bitmap_sum_range_i64"
+    return ""
+
+
+def _simd_rt_name_col_s23(ic, base, ps, pn, rt) -> str_view:
+    rb = _simd_rt_name_col_s23_bm(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(rb) > 0:
+        return rb
+    if pn == 5 and base == "col_merge4_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_merge4_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if pn == 2 and base == "col_reserve_u8" and rt == TY_VOID:
+        return "__rt_col_reserve_u8" if int(ic.params[ps].ty) == TY_VEC_BASE + TY_U8 else ""
+    if pn == 3 and base == "col_pack_i32_chunk" and rt == TY_VOID:
+        return "__rt_col_pack_i32_chunk" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if pn == 4 and base == "col_encode_delta_i64_chunk" and rt == TY_VOID:
+        return "__rt_col_encode_delta_i64_chunk" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if not _is_byte_seq_ty(int(ic.params[ps].ty)):
+        return ""
+    if pn == 4 and base == "col_radix_sort_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_radix_sort_i64"
+    if pn == 4 and base == "col_hash_join_2k_build_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_2k_build_i64"
+    if pn == 5 and base == "col_hash_join_2k_probe_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_2k_probe_i64"
+    if pn == 5 and base == "csv_parse_chunk_str_i64" and rt == TY_I64:
+        return "__rt_csv_parse_str_i64_chunk"
+    if pn == 6 and base == "col_dict_intern_chunk" and rt == TY_I64:
+        return "__rt_col_dict_intern_chunk"
+    return ""
+
+
 def _simd_rt_name_col_s22(ic, base, ps, pn, rt) -> str_view:
+    r23 = _simd_rt_name_col_s23(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r23) > 0:
+        return r23
     if pn == 1 and base == "col_encode_delta_i64" and rt == TY_VEC_BASE + TY_U8:
         return "__rt_col_encode_delta_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
     if not _is_byte_seq_ty(int(ic.params[ps].ty)):

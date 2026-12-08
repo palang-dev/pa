@@ -2663,3 +2663,205 @@ def test_stage22_columnar_v4_dict_groupby_and_compression_parity(
     assert int(parts[14]) == 205 and int(parts[15]) == 1 and int(parts[16]) < 25
     assert cmp_path.stat().st_size < dict_path.stat().st_size
 
+
+def test_stage23_columnar_v5_sort_join2k_bitmaps_streaming_csv_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 23 Columnar Engine v5 (4-core parallel LSD Radix Sort + 4-way merge ORDER BY,
+    multi-column 2-key Hash Join, AVX2 256-bit predicate bitmaps AND/OR/NOT/POPCNT/BSF masked agg,
+    and bounded-batch streaming CSV -> compressed COL_DICT_STR + COL_I64_DELTA .pacol)
+    across Fast x86-64, Pure-Pa LLVM, and Python LLVM compilers."""
+    from pa_lang.build import compile_pa
+
+    t3_l = tmp_path / "s23_l.pacol"
+    t3_r = tmp_path / "s23_r.pacol"
+    t_small = tmp_path / "s23_small.pacol"
+    t_const = tmp_path / "s23_const.pacol"
+    csv_path = tmp_path / "s23_stream.csv"
+    stream_pacol = tmp_path / "s23_stream.pacol"
+
+    # Generate 70,005-row CSV (> 65536 batch size -> tests multi-batch streaming + header skip + CRLF)
+    regions = ["tokyo", "osaka", "nagoya", "fukuoka", "sapporo", "sendai"]
+    lines = ["id,region,ts\r\n"]
+    cur_ts = 1700000000000
+    exp_ts_sum = 0
+    exp_osaka_cnt = 0
+    for i in range(70005):
+        reg = regions[(i * 7 + 3) % 6]
+        if reg == "osaka":
+            exp_osaka_cnt += 1
+        cur_ts += ((i * 13) & 31) - 5
+        exp_ts_sum += cur_ts
+        eol = "\r\n" if (i & 3) == 0 else "\n"
+        lines.append(f"{i},{reg},{cur_ts}{eol}")
+    csv_path.write_text("".join(lines), encoding="utf-8")
+
+    src = (
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.table import (\n"
+        "    PRED_EQ,\n"
+        "    PRED_GE,\n"
+        "    PRED_GT,\n"
+        "    PRED_LE,\n"
+        "    PRED_LT,\n"
+        "    PRED_NE,\n"
+        "    col_bitmap_and,\n"
+        "    col_bitmap_and_in,\n"
+        "    col_bitmap_count,\n"
+        "    col_bitmap_not,\n"
+        "    col_bitmap_or,\n"
+        "    col_bitmap_or_in,\n"
+        "    col_radix_sort_i64,\n"
+        "    query_bitmap_agg_i64,\n"
+        "    query_dict_bitmap,\n"
+        "    query_hash_join_2k_sum_i64,\n"
+        "    query_order_by_i64,\n"
+        "    query_pred_bitmap_i64,\n"
+        "    query_pred_bitmap_range_i64,\n"
+        "    table_from_csv_compressed_dict_i64,\n"
+        "    table_read_col_i64,\n"
+        "    table_read_meta,\n"
+        "    table_write_i64_2,\n"
+        "    table_write_i64_3,\n"
+        ")\n"
+        "\n"
+        "def _check_order_and_edges(bl, ml, n) -> int:\n"
+        "    i64_min = -9223372036854775807 - 1\n"
+        "    i64_max = 9223372036854775807\n"
+        "    s_asc = query_order_by_i64(bl, ml, 2, 0)\n"
+        "    s_desc = query_order_by_i64(bl, ml, 2, 1)\n"
+        "    ok = 1 if (len(s_asc) == n and len(s_desc) == n and s_asc[0] == i64_min and s_asc[n - 1] == i64_max) else 0\n"
+        "    for i in range(n - 1):\n"
+        "        if s_asc[i] > s_asc[i + 1] or s_asc[i] != s_desc[n - 1 - i]:\n"
+        "            ok = 0\n"
+        "    sm = [5, -100, 0, i64_max, i64_min, 42, -1, 5, 17, 17, -999, 1000, 3]\n"
+        f"    table_write_i64_2(\"{t_small}\", sm, sm)\n"
+        f"    bs = fs_mmap_ro(\"{t_small}\")\n"
+        "    ms = table_read_meta(bs)\n"
+        "    sm_s = col_radix_sort_i64(bs, ms.col_offs[0], ms.n_rows, 0)\n"
+        "    sm_1 = col_radix_sort_i64(bs, ms.col_offs[0], 1, 1)\n"
+        "    fs_munmap_ro(bs)\n"
+        "    cs = [777777] * 300\n"
+        f"    table_write_i64_2(\"{t_const}\", cs, cs)\n"
+        f"    bc = fs_mmap_ro(\"{t_const}\")\n"
+        "    mc = table_read_meta(bc)\n"
+        "    cs_s = col_radix_sort_i64(bc, mc.col_offs[0], mc.n_rows, 0)\n"
+        "    fs_munmap_ro(bc)\n"
+        "    eok = 1 if (sm_s[0] == i64_min and sm_s[12] == i64_max and sm_1[0] == 5 and cs_s[0] == 777777 and cs_s[299] == 777777) else 0\n"
+        "    return ok * 10 + eok\n"
+        "\n"
+        "def _check_bitmaps(bl, ml, n) -> Vec[int]:\n"
+        "    b_eq = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=0, op=PRED_EQ, target=5)\n"
+        "    b_ne = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=0, op=PRED_NE, target=5)\n"
+        "    b_gt = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=1, op=PRED_GT, target=0)\n"
+        "    b_le = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=1, op=PRED_LE, target=0)\n"
+        "    b_lt = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=1, op=PRED_LT, target=0)\n"
+        "    b_ge = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=1, op=PRED_GE, target=0)\n"
+        "    b_rng = query_pred_bitmap_range_i64(buf=bl, meta=ml, col_idx=0, lo=-10, hi=10)\n"
+        "    b_cmp = col_bitmap_or(col_bitmap_and(b_rng, b_gt), b_eq)\n"
+        "    b_in = query_pred_bitmap_range_i64(buf=bl, meta=ml, col_idx=0, lo=-10, hi=10)\n"
+        "    col_bitmap_and_in(mut(b_in), b_gt)\n"
+        "    col_bitmap_or_in(mut(b_in), b_eq)\n"
+        "    b_not = col_bitmap_not(b_cmp, n)\n"
+        "    id_ok = 1\n"
+        "    if col_bitmap_count(b_in, n) != col_bitmap_count(b_cmp, n):\n"
+        "        id_ok = 0\n"
+        "    if col_bitmap_count(b_eq, n) + col_bitmap_count(b_ne, n) != n:\n"
+        "        id_ok = 0\n"
+        "    if col_bitmap_count(b_gt, n) + col_bitmap_count(b_le, n) != n:\n"
+        "        id_ok = 0\n"
+        "    if col_bitmap_count(b_lt, n) + col_bitmap_count(b_ge, n) != n:\n"
+        "        id_ok = 0\n"
+        "    if col_bitmap_count(b_cmp, n) + col_bitmap_count(b_not, n) != n:\n"
+        "        id_ok = 0\n"
+        "    agg_cmp = query_bitmap_agg_i64(bl, ml, 0, b_cmp)\n"
+        "    b_all = query_pred_bitmap_i64(buf=bl, meta=ml, col_idx=0, op=PRED_GE, target=-1000)\n"
+        "    agg_all = query_bitmap_agg_i64(bl, ml, 0, b_all)\n"
+        "    res: Vec[int] = []\n"
+        "    res.append(id_ok)\n"
+        "    res.append(agg_cmp.count)\n"
+        "    res.append(agg_cmp.total)\n"
+        "    res.append(agg_all.count)\n"
+        "    res.append(agg_all.total)\n"
+        "    return res\n"
+        "\n"
+        "def _check_stream_csv() -> Vec[int]:\n"
+        f"    n_st = table_from_csv_compressed_dict_i64(csv_path=\"{csv_path}\", out_path=\"{stream_pacol}\", col_str=1, col_i64=2, delim=44)\n"
+        f"    bst = fs_mmap_ro(\"{stream_pacol}\")\n"
+        "    mst = table_read_meta(bst)\n"
+        "    bm_osaka = query_dict_bitmap(bst, mst, 0, \"osaka\")\n"
+        "    osaka_cnt = col_bitmap_count(bm_osaka, mst.n_rows)\n"
+        "    dec_ts = table_read_col_i64(bst, mst, 1)\n"
+        "    ts_sum = 0\n"
+        "    for i in range(len(dec_ts)):\n"
+        "        ts_sum += dec_ts[i]\n"
+        "    ord_ts = query_order_by_i64(bst, mst, 1, 0)\n"
+        "    ord_ts_ok = 1 if (len(ord_ts) == n_st and ord_ts[0] <= ord_ts[n_st - 1]) else 0\n"
+        "    for i in range(len(ord_ts) - 1):\n"
+        "        if ord_ts[i] > ord_ts[i + 1]:\n"
+        "            ord_ts_ok = 0\n"
+        "    fs_munmap_ro(bst)\n"
+        "    res: Vec[int] = []\n"
+        "    res.append(n_st)\n"
+        "    res.append(osaka_cnt)\n"
+        "    res.append(ts_sum)\n"
+        "    res.append(ord_ts_ok)\n"
+        "    return res\n"
+        "\n"
+        "def main() -> int:\n"
+        "    n = 17003\n"
+        "    i64_min = -9223372036854775807 - 1\n"
+        "    i64_max = 9223372036854775807\n"
+        "    lk1 = [0] * n\n"
+        "    lk2 = [0] * n\n"
+        "    lv = [0] * n\n"
+        "    for i in range(n):\n"
+        "        lk1[i] = ((i * 17) % 89) - 44\n"
+        "        lk2[i] = ((i * 31) % 53) - 26\n"
+        "        lv[i] = ((i * 97) % 4001) - 2000\n"
+        "    lv[0] = i64_min\n"
+        "    lv[n - 1] = i64_max\n"
+        "    lv[1234] = i64_min\n"
+        "    lv[7777] = i64_max\n"
+        f"    table_write_i64_3(\"{t3_l}\", lk1, lk2, lv)\n"
+        "    nr = 1200\n"
+        "    rk1 = [0] * nr\n"
+        "    rk2 = [0] * nr\n"
+        "    rv = [0] * nr\n"
+        "    for i in range(nr):\n"
+        "        rk1[i] = ((i * 13) % 41) - 20\n"
+        "        rk2[i] = ((i * 19) % 29) - 14\n"
+        "        rv[i] = (i % 101) - 50\n"
+        f"    table_write_i64_3(\"{t3_r}\", rk1, rk2, rv)\n"
+        f"    bl = fs_mmap_ro(\"{t3_l}\")\n"
+        "    ml = table_read_meta(bl)\n"
+        f"    br = fs_mmap_ro(\"{t3_r}\")\n"
+        "    mr = table_read_meta(br)\n"
+        "    o_code = _check_order_and_edges(bl, ml, n)\n"
+        "    j2 = query_hash_join_2k_sum_i64(buf_l=bl, meta_l=ml, lk1=0, lk2=1, lv=2, buf_r=br, meta_r=mr, rk1=0, rk2=1, rv=2)\n"
+        "    fs_munmap_ro(br)\n"
+        "    bm = _check_bitmaps(bl, ml, n)\n"
+        "    fs_munmap_ro(bl)\n"
+        "    st = _check_stream_csv()\n"
+        "    print(f\"{o_code // 10} {o_code % 10} {j2.match_count} {j2.sum_left} {j2.sum_right} {bm[0]} {bm[1]} {bm[2]} {bm[3]} {bm[4]} {st[0]} {st[1]} {st[2]} {st[3]}\")\n"
+        "    return 0\n"
+    )
+
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage23_v5", src)
+    py_bin = tmp_path / "bin_s23_v5_py"
+    compile_pa(str(tmp_path / "stage23_v5.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == out_fast, f"Fast vs Python mismatch:\nFast: {out_fast}\nPy: {r_py.stdout}"
+    parts = out_fast.strip().split()
+    assert int(parts[0]) == 1 and int(parts[1]) == 1
+    assert int(parts[2]) > 0
+    assert int(parts[5]) == 1
+    assert int(parts[6]) > 0 and int(parts[8]) == 17003
+    assert int(parts[10]) == 70005
+    assert int(parts[11]) == exp_osaka_cnt
+    assert int(parts[12]) == exp_ts_sum
+    assert int(parts[13]) == 1
+    # Verify compression: 70,005 rows x (4B dict code + ~1B delta) << 70,005 x 12B uncompressed
+    assert stream_pacol.stat().st_size < 70005 * 7
+
+
