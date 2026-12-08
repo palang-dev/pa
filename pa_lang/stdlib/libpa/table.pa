@@ -17,11 +17,11 @@ All scan/filter/GroupBy kernels operate directly on mmap `bytes_view` offsets wi
 zero deserialization and zero heap copy, backed by AVX2 256-bit SIMD in `--backend fast`.
 """
 
-from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_i64_at
+from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_i64_at, from_utf8
 from libpa.csv import csv_batch2_new, csv_next_batch_i64_2
-from libpa.io import fs_mmap_ro, fs_munmap_ro, fs_write_bytes
+from libpa.io import fs_append_bytes, fs_mmap_ro, fs_munmap_ro, fs_write_bytes
 from libpa.map import map_str_int
-from libpa.string import sb_new, sb_push, sb_push_byte, sb_view
+from libpa.string import sb_len, sb_new, sb_push, sb_push_byte, sb_view
 from libpa.vec import find_byte, sum_f64, sum_i64
 
 COL_I64 = 1
@@ -29,6 +29,9 @@ COL_F64 = 2
 COL_I32 = 3
 COL_F32 = 4
 COL_U16 = 5
+COL_DICT_STR = 6
+COL_I64_DELTA = 7
+COL_I32_RLE = 8
 
 
 @struct
@@ -1124,3 +1127,549 @@ def table_from_csv_i64_f64(csv_path, out_path, col_i64, col_f64, delim) -> int:
     fs_munmap_ro(raw)
     table_write_i64_f64_chunks(path=out_path, chunks_i=row_i, chunks_f=row_f, total_rows=total_rows)
     return total_rows
+
+
+# ---- Stage 22 Columnar Engine v4: DictCol Storage, GroupBy & Compression ----
+
+
+@struct
+class DictColMeta:
+    valid: int
+    n_dict: int
+    n_rows: int
+    str_offs_pos: int
+    str_blob_pos: int
+    codes_pos: int
+
+
+@struct
+class DictGroupAgg:
+    counts: Vec[int]
+    sums: Vec[int]
+    mins: Vec[int]
+    maxs: Vec[int]
+
+
+@struct
+class GroupHashTable:
+    cap: int
+    keys: Vec[int]
+    states: Vec[int]
+    counts: Vec[int]
+    sums: Vec[int]
+
+
+@struct
+class GroupI64Agg:
+    keys: Vec[int]
+    counts: Vec[int]
+    sums: Vec[int]
+
+
+def table_dict_info(buf, meta, col_d) -> DictColMeta:
+    """Parse `COL_DICT_STR` dictionary header directly from mmap `bytes_view` in O(1)."""
+    if meta.valid == 0 or col_d < 0 or col_d >= meta.n_cols:
+        return DictColMeta(valid=0, n_dict=0, n_rows=0, str_offs_pos=0, str_blob_pos=0, codes_pos=0)
+    if meta.col_types[col_d] != COL_DICT_STR:
+        return DictColMeta(valid=0, n_dict=0, n_rows=0, str_offs_pos=0, str_blob_pos=0, codes_pos=0)
+    base = meta.col_offs[col_d]
+    clen = meta.col_lens[col_d]
+    if clen < 20 or base + clen > len(buf):
+        return DictColMeta(valid=0, n_dict=0, n_rows=0, str_offs_pos=0, str_blob_pos=0, codes_pos=0)
+    n_dict = bytes_i64_at(buf, base)
+    blob_len = bytes_i64_at(buf, base + 8)
+    offs_pos = base + 16
+    blob_pos = offs_pos + (n_dict + 1) * 4
+    codes_rel = ((16 + (n_dict + 1) * 4 + blob_len + 7) // 8) * 8
+    codes_pos = base + codes_rel
+    if n_dict < 0 or blob_len < 0 or codes_pos + meta.n_rows * 4 > base + clen:
+        return DictColMeta(valid=0, n_dict=0, n_rows=0, str_offs_pos=0, str_blob_pos=0, codes_pos=0)
+    return DictColMeta(
+        valid=1,
+        n_dict=n_dict,
+        n_rows=meta.n_rows,
+        str_offs_pos=offs_pos,
+        str_blob_pos=blob_pos,
+        codes_pos=codes_pos,
+    )
+
+
+def table_dict_str_at(buf, dm, code) -> str_view:
+    """O(1) zero-copy `str_view` lookup into a mmap `COL_DICT_STR` dictionary."""
+    if dm.valid == 0 or code < 0 or code >= dm.n_dict:
+        return ""
+    s = bytes_i32_at(buf, dm.str_offs_pos + code * 4)
+    e = bytes_i32_at(buf, dm.str_offs_pos + (code + 1) * 4)
+    if s < 0 or e < s:
+        return ""
+    return from_utf8(span(buf, dm.str_blob_pos + s, e - s))
+
+
+def table_dict_lookup(buf, dm, target) -> int:
+    """Return dictionary integer code for `target`, or -1 if absent."""
+    if dm.valid == 0:
+        return -1
+    for i in range(dm.n_dict):
+        if table_dict_str_at(buf, dm, i) == target:
+            return i
+    return -1
+
+
+def _build_dict_payload(str_col, out_sb) -> void:
+    dc = col_dict_encode(str_col)
+    n_dict = len(dc.dict_vals)
+    n_rows = len(dc.codes)
+    blob_len = 0
+    for i in range(n_dict):
+        blob_len += len(dc.dict_vals[i])
+    _push_le64(mut(out_sb), n_dict)
+    _push_le64(mut(out_sb), blob_len)
+    cur = 0
+    _push_le32(mut(out_sb), 0)
+    for i in range(n_dict):
+        cur += len(dc.dict_vals[i])
+        _push_le32(mut(out_sb), cur)
+    for i in range(n_dict):
+        sb_push(mut(out_sb), dc.dict_vals[i])
+    raw_hdr = 16 + (n_dict + 1) * 4 + blob_len
+    pad = ((raw_hdr + 7) // 8) * 8 - raw_hdr
+    for _ in range(pad):
+        sb_push_byte(mut(out_sb), u8(0))
+    for i in range(n_rows):
+        _push_le32(mut(out_sb), dc.codes[i])
+
+
+def table_write_dict_i64(path, str_col, val_col) -> int:
+    """Write a 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64`."""
+    n = len(str_col)
+    if len(val_col) < n:
+        n = len(val_col)
+    dict_sb = sb_new(n * 4 + 256)
+    _build_dict_payload(str_col=str_col, out_sb=mut(dict_sb))
+    len0 = sb_len(dict_sb)
+    off0 = _align64(32 + 2 * 32)
+    off1 = _align64(off0 + len0)
+    len1 = n * 8
+    hdr = sb_new(off0 + 16)
+    sb_push(mut(hdr), "PACOL001")
+    _push_le64(mut(hdr), n)
+    _push_le64(mut(hdr), 2)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), COL_DICT_STR)
+    _push_le32(mut(hdr), 0)
+    _push_le64(mut(hdr), off0)
+    _push_le64(mut(hdr), len0)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), COL_I64)
+    _push_le32(mut(hdr), 1)
+    _push_le64(mut(hdr), off1)
+    _push_le64(mut(hdr), len1)
+    _push_le64(mut(hdr), 0)
+    for _ in range(off0 - 96):
+        sb_push_byte(mut(hdr), u8(0))
+    for _ in range(off1 - (off0 + len0)):
+        sb_push_byte(mut(dict_sb), u8(0))
+    val_sb = sb_new(len1 + 16)
+    for i in range(n):
+        _push_le64(mut(val_sb), val_col[i])
+    rc = fs_write_bytes(path, sb_view(hdr))
+    if rc != 0:
+        return rc
+    rc = fs_append_bytes(path, sb_view(dict_sb))
+    if rc != 0:
+        return rc
+    return fs_append_bytes(path, sb_view(val_sb))
+
+
+def col_i32_filter_sum_i64(buf, off_code, off_v, target_code, n) -> int:
+    """Zero-copy AVX2 dictionary-pushdown sum: `SUM(col_v[i]) WHERE code[i] == target_code`."""
+    acc = 0
+    for i in range(n):
+        if bytes_i32_at(buf, off_code + i * 4) == target_code:
+            acc += bytes_i64_at(buf, off_v + i * 8)
+    return acc
+
+
+def col_i32_filter_count_i64(buf, off_code, target_code, n) -> int:
+    """Zero-copy AVX2 dictionary-pushdown count: `COUNT(*) WHERE code[i] == target_code`."""
+    cnt = 0
+    for i in range(n):
+        if bytes_i32_at(buf, off_code + i * 4) == target_code:
+            cnt += 1
+    return cnt
+
+
+def query_dict_filter_sum_i64(buf, meta, col_d, target, col_v) -> QueryAggI64:
+    """Parallel SQL `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_d == target` via dictionary pushdown."""
+    dm = table_dict_info(buf, meta, col_d)
+    if dm.valid == 0 or col_v < 0 or col_v >= meta.n_cols:
+        return QueryAggI64(count=0, total=0)
+    code = table_dict_lookup(buf, dm, target)
+    if code < 0:
+        return QueryAggI64(count=0, total=0)
+    n = dm.n_rows
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_cnt = [0] * chunks
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_cnt[c] = col_i32_filter_count_i64(buf=buf, off_code=dm.codes_pos + s * 4, target_code=code, n=e - s)
+        p_sum[c] = col_i32_filter_sum_i64(buf=buf, off_code=dm.codes_pos + s * 4, off_v=off_v + s * 8, target_code=code, n=e - s)
+    return QueryAggI64(count=sum_i64(p_cnt), total=sum_i64(p_sum))
+
+
+def col_group_agg_i32_i64(buf, off_code, off_v, n, n_groups, out_agg) -> void:
+    """Dense zero-hash GroupBy kernel (`COUNT`, `SUM`, `MIN`, `MAX`) keyed by int32 dictionary codes."""
+    for i in range(n):
+        g = bytes_i32_at(buf, off_code + i * 4)
+        if g >= 0 and g < n_groups:
+            v = bytes_i64_at(buf, off_v + i * 8)
+            out_agg.counts[g] += 1
+            out_agg.sums[g] += v
+            if v < out_agg.mins[g]:
+                out_agg.mins[g] = v
+            if v > out_agg.maxs[g]:
+                out_agg.maxs[g] = v
+
+
+def query_group_agg_dict_i64(buf, meta, col_d, col_v) -> DictGroupAgg:
+    """Parallel SQL `SELECT col_d, COUNT(*), SUM(col_v), MIN(col_v), MAX(col_v) GROUP BY col_d`."""
+    dm = table_dict_info(buf, meta, col_d)
+    if dm.valid == 0 or dm.n_dict <= 0 or col_v < 0 or col_v >= meta.n_cols:
+        return DictGroupAgg(counts=[0] * 0, sums=[0] * 0, mins=[0] * 0, maxs=[0] * 0)
+    k = dm.n_dict
+    n = dm.n_rows
+    off_v = meta.col_offs[col_v]
+    i64_max = 9223372036854775807
+    i64_min = -9223372036854775807 - 1
+    chunks = 4 if n >= 16384 else 1
+    all_cnt = [[0] * 0] * 0
+    all_sum = [[0] * 0] * 0
+    all_min = [[0] * 0] * 0
+    all_max = [[0] * 0] * 0
+    for _ in range(chunks):
+        all_cnt.append([0] * k)
+        all_sum.append([0] * k)
+        all_min.append([i64_max] * k)
+        all_max.append([i64_min] * k)
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        la = DictGroupAgg(counts=[0] * k, sums=[0] * k, mins=[i64_max] * k, maxs=[i64_min] * k)
+        col_group_agg_i32_i64(buf=buf, off_code=dm.codes_pos + s * 4, off_v=off_v + s * 8, n=e - s, n_groups=k, out_agg=mut(la))
+        for g in range(k):
+            all_cnt[c][g] = la.counts[g]
+            all_sum[c][g] = la.sums[g]
+            all_min[c][g] = la.mins[g]
+            all_max[c][g] = la.maxs[g]
+    out_cnt = [0] * k
+    out_sum = [0] * k
+    out_min = [i64_max] * k
+    out_max = [i64_min] * k
+    for c in range(chunks):
+        for g in range(k):
+            cc = all_cnt[c][g]
+            if cc > 0:
+                out_cnt[g] += cc
+                out_sum[g] += all_sum[c][g]
+                if all_min[c][g] < out_min[g]:
+                    out_min[g] = all_min[c][g]
+                if all_max[c][g] > out_max[g]:
+                    out_max[g] = all_max[c][g]
+    return DictGroupAgg(counts=out_cnt, sums=out_sum, mins=out_min, maxs=out_max)
+
+
+def col_group_hash_i64(buf, off_k, off_v, n, ht) -> int:
+    """Open-addressing SplitMix64 GroupBy kernel over arbitrary int64 keys.
+    Returns distinct group count in `ht`, or -1 if load factor exceeds 75%."""
+    cap = ht.cap
+    mask = cap - 1
+    limit = (cap * 3) // 4
+    used = 0
+    for i in range(n):
+        k = bytes_i64_at(buf, off_k + i * 8)
+        v = bytes_i64_at(buf, off_v + i * 8)
+        slot = _join_hash_i64(k) & mask
+        while ht.states[slot] != 0 and ht.keys[slot] != k:
+            slot = (slot + 1) & mask
+        if ht.states[slot] == 0:
+            used += 1
+            if used > limit:
+                return -1
+            ht.states[slot] = 1
+            ht.keys[slot] = k
+            ht.counts[slot] = 1
+            ht.sums[slot] = v
+        else:
+            ht.counts[slot] += 1
+            ht.sums[slot] += v
+    return used
+
+
+def _merge_group_ht_entry(ht, k, cnt, total) -> int:
+    mask = ht.cap - 1
+    slot = _join_hash_i64(k) & mask
+    while ht.states[slot] != 0 and ht.keys[slot] != k:
+        slot = (slot + 1) & mask
+    if ht.states[slot] == 0:
+        ht.states[slot] = 1
+        ht.keys[slot] = k
+        ht.counts[slot] = cnt
+        ht.sums[slot] = total
+        return 1
+    ht.counts[slot] += cnt
+    ht.sums[slot] += total
+    return 0
+
+
+def _try_query_group_sum_cap(buf, off_k, off_v, n, cap) -> GroupI64Agg:
+    chunks = 4 if n >= 16384 else 1
+    p_keys = [[0] * 0] * 0
+    p_cnts = [[0] * 0] * 0
+    p_sums = [[0] * 0] * 0
+    for _ in range(chunks):
+        p_keys.append([0] * cap)
+        p_cnts.append([0] * cap)
+        p_sums.append([0] * cap)
+    p_rc = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        ht = GroupHashTable(cap=cap, keys=[0] * cap, states=[0] * cap, counts=[0] * cap, sums=[0] * cap)
+        lrc = col_group_hash_i64(buf=buf, off_k=off_k + s * 8, off_v=off_v + s * 8, n=e - s, ht=mut(ht))
+        p_rc[c] = lrc
+        if lrc >= 0:
+            lw = 0
+            for j in range(cap):
+                if ht.states[j] != 0:
+                    p_keys[c][lw] = ht.keys[j]
+                    p_cnts[c][lw] = ht.counts[j]
+                    p_sums[c][lw] = ht.sums[j]
+                    lw += 1
+    for c in range(chunks):
+        if p_rc[c] < 0:
+            return GroupI64Agg(keys=[0] * 0, counts=[0] * 0, sums=[0] * 0)
+    if chunks == 1:
+        m = p_rc[0]
+        ok = [0] * m
+        oc = [0] * m
+        os = [0] * m
+        for i in range(m):
+            ok[i] = p_keys[0][i]
+            oc[i] = p_cnts[0][i]
+            os[i] = p_sums[0][i]
+        return GroupI64Agg(keys=ok, counts=oc, sums=os)
+    mcap = cap * 2
+    mht = GroupHashTable(cap=mcap, keys=[0] * mcap, states=[0] * mcap, counts=[0] * mcap, sums=[0] * mcap)
+    ng = 0
+    for c in range(chunks):
+        rc = p_rc[c]
+        for i in range(rc):
+            ng += _merge_group_ht_entry(mut(mht), p_keys[c][i], p_cnts[c][i], p_sums[c][i])
+    ok = [0] * ng
+    oc = [0] * ng
+    os = [0] * ng
+    w = 0
+    for j in range(mcap):
+        if mht.states[j] != 0:
+            ok[w] = mht.keys[j]
+            oc[w] = mht.counts[j]
+            os[w] = mht.sums[j]
+            w += 1
+    return GroupI64Agg(keys=ok, counts=oc, sums=os)
+
+
+def query_group_sum_i64(buf, meta, col_k, col_v, hint_groups) -> GroupI64Agg:
+    """Parallel SQL `SELECT col_k, COUNT(*), SUM(col_v) FROM tbl GROUP BY col_k` for arbitrary int64 keys."""
+    n = meta.n_rows
+    if meta.valid == 0 or n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return GroupI64Agg(keys=[0] * 0, counts=[0] * 0, sums=[0] * 0)
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    h = hint_groups if hint_groups > 16 else 16
+    cap = _join_next_pow2(h * 2)
+    for _ in range(12):
+        res = _try_query_group_sum_cap(buf=buf, off_k=off_k, off_v=off_v, n=n, cap=cap)
+        if len(res.keys) > 0:
+            return res
+        cap = cap * 2
+    return GroupI64Agg(keys=[0] * 0, counts=[0] * 0, sums=[0] * 0)
+
+
+def col_encode_delta_i64(vals) -> Vec[u8]:
+    """Encode int64 column using Parquet-style Delta + ZigZag + LEB128 varint (zero libc)."""
+    n = len(vals)
+    out: Vec[u8] = []
+    prev = 0
+    for i in range(n):
+        v = vals[i]
+        d = v - prev
+        prev = v
+        u = u64((d << 1) ^ (d >> 63))
+        while u >= u64(128):
+            out.append(u8((int(u) & 127) | 128))
+            u = u >> u64(7)
+        out.append(u8(int(u)))
+    return out
+
+
+def col_decode_delta_i64(buf, byte_off, byte_len, n) -> Vec[int]:
+    """Decode Delta + ZigZag + LEB128 varint bytes into `Vec[int]` of length `n`."""
+    out = [0] * n
+    p = byte_off
+    end = byte_off + byte_len
+    prev = 0
+    for i in range(n):
+        u = u64(0)
+        sh = u64(0)
+        while p < end:
+            b = int(buf[p])
+            p += 1
+            u = u | (u64(b & 127) << sh)
+            if (b & 128) == 0:
+                break
+            sh = sh + u64(7)
+        d = int((u >> u64(1)) ^ (u64(0) - (u & u64(1))))
+        prev = prev + d
+        out[i] = prev
+    return out
+
+
+def col_encode_rle_i32(codes) -> Vec[u8]:
+    """Run-Length Encode an int32/code column as `[run_len: uleb128][val: le32]` pairs."""
+    n = len(codes)
+    out: Vec[u8] = []
+    i = 0
+    while i < n:
+        v = codes[i]
+        run = 1
+        while i + run < n and codes[i + run] == v:
+            run += 1
+        u = u64(run)
+        while u >= u64(128):
+            out.append(u8((int(u) & 127) | 128))
+            u = u >> u64(7)
+        out.append(u8(int(u)))
+        out.append(u8(v & 255))
+        out.append(u8((v >> 8) & 255))
+        out.append(u8((v >> 16) & 255))
+        out.append(u8((v >> 24) & 255))
+        i += run
+    return out
+
+
+def _read_le32_signed(buf, p) -> int:
+    v = int(buf[p]) | (int(buf[p + 1]) << 8) | (int(buf[p + 2]) << 16) | (int(buf[p + 3]) << 24)
+    if v >= 2147483648:
+        v = v - 4294967296
+    return v
+
+
+def col_decode_rle_i32(buf, byte_off, byte_len, n) -> Vec[int]:
+    """Decode `COL_I32_RLE` stream into `Vec[int]` of length `n`."""
+    out = [0] * n
+    p = byte_off
+    end = byte_off + byte_len
+    w = 0
+    while p < end and w < n:
+        run = 0
+        sh = 0
+        while p < end:
+            b = int(buf[p])
+            p += 1
+            run = run | ((b & 127) << sh)
+            if (b & 128) == 0:
+                break
+            sh += 7
+        if p + 4 > end:
+            break
+        v = _read_le32_signed(buf, p)
+        p += 4
+        for _ in range(run):
+            if w < n:
+                out[w] = v
+                w += 1
+    return out
+
+
+def col_rle_count_eq(buf, byte_off, byte_len, target) -> int:
+    """Compressed-domain pushdown count: count occurrences of `target` without decompressing."""
+    p = byte_off
+    end = byte_off + byte_len
+    cnt = 0
+    while p < end:
+        run = 0
+        sh = 0
+        while p < end:
+            b = int(buf[p])
+            p += 1
+            run = run | ((b & 127) << sh)
+            if (b & 128) == 0:
+                break
+            sh += 7
+        if p + 4 > end:
+            break
+        if _read_le32_signed(buf, p) == target:
+            cnt += run
+        p += 4
+    return cnt
+
+
+def table_write_compressed_dict_i64(path, str_col, val_col) -> int:
+    """Write a compressed 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64_DELTA`."""
+    n = len(str_col)
+    if len(val_col) < n:
+        n = len(val_col)
+    dict_sb = sb_new(n * 4 + 256)
+    _build_dict_payload(str_col=str_col, out_sb=mut(dict_sb))
+    enc = col_encode_delta_i64(val_col)
+    len0 = sb_len(dict_sb)
+    off0 = _align64(32 + 2 * 32)
+    off1 = _align64(off0 + len0)
+    len1 = len(enc)
+    hdr = sb_new(off0 + 16)
+    sb_push(mut(hdr), "PACOL001")
+    _push_le64(mut(hdr), n)
+    _push_le64(mut(hdr), 2)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), COL_DICT_STR)
+    _push_le32(mut(hdr), 0)
+    _push_le64(mut(hdr), off0)
+    _push_le64(mut(hdr), len0)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), COL_I64_DELTA)
+    _push_le32(mut(hdr), 1)
+    _push_le64(mut(hdr), off1)
+    _push_le64(mut(hdr), len1)
+    _push_le64(mut(hdr), 0)
+    for _ in range(off0 - 96):
+        sb_push_byte(mut(hdr), u8(0))
+    for _ in range(off1 - (off0 + len0)):
+        sb_push_byte(mut(dict_sb), u8(0))
+    rc = fs_write_bytes(path, sb_view(hdr))
+    if rc != 0:
+        return rc
+    rc = fs_append_bytes(path, sb_view(dict_sb))
+    if rc != 0:
+        return rc
+    return fs_append_bytes(path, span(enc, 0, len1))
+
+
+def table_read_col_i64(buf, meta, col_idx) -> Vec[int]:
+    """Read an int64 column seamlessly from either uncompressed `COL_I64` or compressed `COL_I64_DELTA`."""
+    if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols:
+        return [0] * 0
+    dt = meta.col_types[col_idx]
+    off = meta.col_offs[col_idx]
+    blen = meta.col_lens[col_idx]
+    n = meta.n_rows
+    if dt == COL_I64_DELTA:
+        return col_decode_delta_i64(buf=buf, byte_off=off, byte_len=blen, n=n)
+    if dt == COL_I64:
+        out = [0] * n
+        for i in range(n):
+            out[i] = bytes_i64_at(buf, off + i * 8)
+        return out
+    return [0] * 0

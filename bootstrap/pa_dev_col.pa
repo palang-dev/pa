@@ -13,6 +13,7 @@ GPRs (RBX, R12..R15), and emit `vzeroupper` before returning.
 """
 
 from pa_dev_col2 import emit_stage21_col_rt
+from pa_dev_col3 import emit_stage22_col_rt
 from pa_tables import sym_set
 from pa_x64_asm import (
     CC_AE,
@@ -1235,6 +1236,7 @@ def emit_stage17_col_rt(b) -> void:
     _emit_col_write_chunks_2(mut(b), 1)
     _emit_col_write_chunks_2(mut(b), 2)
     emit_stage21_col_rt(mut(b))
+    emit_stage22_col_rt(mut(b))
 
 
 def _emit_col_min_or_max_wrap(b) -> void:

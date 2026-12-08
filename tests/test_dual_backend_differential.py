@@ -2533,3 +2533,133 @@ def test_stage21_columnar_v3_avx2_mt_and_i32_packed_raii_parity(
     assert int(parts[4]) > 4500 and int(parts[5]) == int(parts[6])
     assert int(parts[9]) == 120 * (-8 + (-16 + 2))
 
+
+def test_stage22_columnar_v4_dict_groupby_and_compression_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 22 Columnar Engine v4 (COL_DICT_STR storage, AVX2 dictionary-pushdown filter,
+    4-core parallel Dict GroupBy COUNT/SUM/MIN/MAX, 4-core arbitrary-key Hash GroupBy with auto-resize,
+    Delta+ZigZag+LEB128 & RLE compression) across Fast, LLVM, and Python compilers."""
+    from pa_lang.build import compile_pa
+
+    dict_path = tmp_path / "s22_dict.pacol"
+    grp_path = tmp_path / "s22_grp.pacol"
+    cmp_path = tmp_path / "s22_cmp.pacol"
+
+    src = (
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.table import (\n"
+        "    col_decode_delta_i64,\n"
+        "    col_decode_rle_i32,\n"
+        "    col_encode_delta_i64,\n"
+        "    col_encode_rle_i32,\n"
+        "    col_rle_count_eq,\n"
+        "    query_dict_filter_sum_i64,\n"
+        "    query_group_agg_dict_i64,\n"
+        "    query_group_sum_i64,\n"
+        "    table_dict_info,\n"
+        "    table_dict_lookup,\n"
+        "    table_dict_str_at,\n"
+        "    table_read_col_i64,\n"
+        "    table_read_meta,\n"
+        "    table_write_compressed_dict_i64,\n"
+        "    table_write_dict_i64,\n"
+        "    table_write_i64_2,\n"
+        ")\n"
+        "\n"
+        "def main() -> int:\n"
+        "    # 1. 17003 rows (>16384 triggers 4-core parallel + non-multiple-of-16 AVX2 tail)\n"
+        "    n = 17003\n"
+        "    names = [\"north\", \"south\", \"east\", \"west\", \"central\", \"pacific\", \"atlantic\"]\n"
+        "    strs = [\"\"] * n\n"
+        "    vals = [0] * n\n"
+        "    for i in range(n):\n"
+        "        strs[i] = names[(i * 5) % 7]\n"
+        "        vals[i] = ((i * 19) % 2001) - 1000\n"
+        f"    table_write_dict_i64(\"{dict_path}\", strs, vals)\n"
+        f"    bd = fs_mmap_ro(\"{dict_path}\")\n"
+        "    md = table_read_meta(bd)\n"
+        "    dm = table_dict_info(bd, md, 0)\n"
+        "    f_hit = query_dict_filter_sum_i64(bd, md, 0, \"west\", 1)\n"
+        "    f_miss = query_dict_filter_sum_i64(bd, md, 0, \"missing\", 1)\n"
+        "    ga = query_group_agg_dict_i64(bd, md, 0, 1)\n"
+        "    w_code = table_dict_lookup(bd, dm, \"west\")\n"
+        "    w_name = table_dict_str_at(bd, dm, w_code)\n"
+        "    ga_sum_all = 0\n"
+        "    for g in range(len(ga.sums)):\n"
+        "        ga_sum_all += ga.sums[g]\n"
+        "\n"
+        "    # 2. Arbitrary int64 Hash GroupBy (17003 rows x 137 keys, small hint=4 forces auto-resize!)\n"
+        "    ks = [0] * n\n"
+        "    for i in range(n):\n"
+        "        ks[i] = ((i * 23) % 137) * 1000000007 - 60000000000\n"
+        f"    table_write_i64_2(\"{grp_path}\", ks, vals)\n"
+        f"    bg = fs_mmap_ro(\"{grp_path}\")\n"
+        "    mg = table_read_meta(bg)\n"
+        "    hg = query_group_sum_i64(bg, mg, 0, 1, 4)\n"
+        "    fs_munmap_ro(bg)\n"
+        "    hg_cnt = 0\n"
+        "    hg_sum = 0\n"
+        "    for i in range(len(hg.keys)):\n"
+        "        hg_cnt += hg.counts[i]\n"
+        "        hg_sum += hg.sums[i]\n"
+        "\n"
+        "    # 3. Compressed .pacol (COL_DICT_STR + COL_I64_DELTA) + edge int64 delta round-trip\n"
+        "    ts = [0] * n\n"
+        "    cur = 1700000000000\n"
+        "    for i in range(n):\n"
+        "        cur = cur + ((i * 7) & 31) - 4\n"
+        "        ts[i] = cur\n"
+        f"    table_write_compressed_dict_i64(\"{cmp_path}\", strs, ts)\n"
+        f"    bc = fs_mmap_ro(\"{cmp_path}\")\n"
+        "    mc = table_read_meta(bc)\n"
+        "    dec = table_read_col_i64(bc, mc, 1)\n"
+        "    fs_munmap_ro(bc)\n"
+        "    delta_ok = 1\n"
+        "    for i in range(n):\n"
+        "        if dec[i] != ts[i]:\n"
+        "            delta_ok = 0\n"
+        "    edge = [0, -1, 1, -2147483648, 2147483647, -4000000000000, 4000000000000]\n"
+        "    e_enc = col_encode_delta_i64(edge)\n"
+        "    e_dec = col_decode_delta_i64(e_enc, 0, len(e_enc), len(edge))\n"
+        "    edge_ok = 1\n"
+        "    for i in range(len(edge)):\n"
+        "        if e_dec[i] != edge[i]:\n"
+        "            edge_ok = 0\n"
+        "\n"
+        "    # 4. RLE with >128 multi-byte run length & negative values + compressed-domain count\n"
+        "    rcodes = [0] * 305\n"
+        "    for i in range(200):\n"
+        "        rcodes[i] = -7\n"
+        "    for i in range(200, 300):\n"
+        "        rcodes[i] = 42\n"
+        "    for i in range(300, 305):\n"
+        "        rcodes[i] = -7\n"
+        "    r_enc = col_encode_rle_i32(rcodes)\n"
+        "    r_cnt = col_rle_count_eq(r_enc, 0, len(r_enc), -7)\n"
+        "    r_dec = col_decode_rle_i32(r_enc, 0, len(r_enc), 305)\n"
+        "    r_ok = 1\n"
+        "    for i in range(305):\n"
+        "        if r_dec[i] != rcodes[i]:\n"
+        "            r_ok = 0\n"
+        "\n"
+        "    print(f\"{w_name} {f_hit.count} {f_hit.total} {f_miss.count} {ga.counts[w_code]} {ga.sums[w_code]} {ga.mins[w_code]} {ga.maxs[w_code]} {ga_sum_all} {len(hg.keys)} {hg_cnt} {hg_sum} {delta_ok} {edge_ok} {r_cnt} {r_ok} {len(r_enc)}\")\n"
+        "    fs_munmap_ro(bd)\n"
+        "    return 0\n"
+    )
+
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage22_v4", src)
+    py_bin = tmp_path / "bin_s22_v4_py"
+    compile_pa(str(tmp_path / "stage22_v4.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == out_fast, f"Fast vs Python mismatch:\nFast: {out_fast}\nPy: {r_py.stdout}"
+    parts = out_fast.strip().split()
+    assert parts[0] == "west"
+    assert int(parts[1]) == int(parts[4]) and int(parts[2]) == int(parts[5])
+    assert int(parts[3]) == 0
+    assert int(parts[8]) == int(parts[11])
+    assert int(parts[9]) == 137 and int(parts[10]) == 17003
+    assert int(parts[12]) == 1 and int(parts[13]) == 1
+    assert int(parts[14]) == 205 and int(parts[15]) == 1 and int(parts[16]) < 25
+    assert cmp_path.stat().st_size < dict_path.stat().st_size
+

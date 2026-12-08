@@ -612,7 +612,28 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col_s22(ic, base, ps, pn, rt) -> str_view:
+    if pn == 1 and base == "col_encode_delta_i64" and rt == TY_VEC_BASE + TY_U8:
+        return "__rt_col_encode_delta_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if not _is_byte_seq_ty(int(ic.params[ps].ty)):
+        return ""
+    if pn == 4 and base == "col_i32_filter_count_i64" and rt == TY_I64:
+        return "__rt_col_i32_filter_count_i64"
+    if pn == 5 and base == "col_i32_filter_sum_i64" and rt == TY_I64:
+        return "__rt_col_i32_filter_sum_i64"
+    if pn == 6 and base == "col_group_agg_i32_i64" and rt == TY_VOID:
+        return "__rt_col_group_agg_i32_i64"
+    if pn == 5 and base == "col_group_hash_i64" and rt == TY_I64:
+        return "__rt_col_group_hash_i64"
+    if pn == 4 and base == "col_decode_delta_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_decode_delta_i64"
+    return ""
+
+
 def _simd_rt_name_col_s21(ic, base, ps, pn, rt) -> str_view:
+    r22 = _simd_rt_name_col_s22(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r22) > 0:
+        return r22
     if pn == 4 and base == "table_write_i64_f64_chunks" and rt == TY_I64 and is_str_ty(int(ic.params[ps].ty)):
         return "__rt_col_write_i64_f64_chunks"
     if not _is_byte_seq_ty(int(ic.params[ps].ty)):
