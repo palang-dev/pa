@@ -71,6 +71,8 @@ DG_E001 = 1
 DG_E003 = 3
 DG_E005 = 5
 DG_E031 = 31
+DG_E040 = 40
+DG_E041 = 41
 DG_E050 = 50
 DG_W051 = 51
 DG_E051 = 151
@@ -81,6 +83,7 @@ DG_E061 = 161
 DG_W062 = 62
 DG_E062 = 162
 DG_E071 = 71
+DG_E072 = 72
 DG_E073 = 73
 DG_E081 = 81
 DG_E089 = 89
@@ -148,6 +151,10 @@ def diag_code_str(code_id) -> str_view:
         return "PA_E005"
     if code_id == DG_E031:
         return "PA_E031"
+    if code_id == DG_E040:
+        return "PA_E040"
+    if code_id == DG_E041:
+        return "PA_E041"
     if code_id == DG_E050:
         return "PA_E050"
     if code_id == DG_W051:
@@ -172,6 +179,8 @@ def diag_code_str_hi(code_id) -> str_view:
         return "PA_E062"
     if code_id == DG_E071:
         return "PA_E071"
+    if code_id == DG_E072:
+        return "PA_E072"
     if code_id == DG_E073:
         return "PA_E073"
     if code_id == DG_E081:

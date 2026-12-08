@@ -80,6 +80,20 @@ def sourcemap_line(loaded, merged_line) -> int:
     return merged_line
 
 
+def entry_mstart(loaded) -> int:
+    n = len(loaded.map_mstart)
+    if n == 0:
+        return 1
+    return int(loaded.map_mstart[n - 1])
+
+
+def entry_mend(loaded) -> int:
+    n = len(loaded.map_mend)
+    if n == 0:
+        return 0
+    return int(loaded.map_mend[n - 1])
+
+
 def _tok_text(src, ctx, ti) -> str_view:
     t = ctx.toks[ti]
     s = int(t.start)

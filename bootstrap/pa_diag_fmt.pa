@@ -11,12 +11,15 @@ from libpa.json import (
     jw_str_field,
     jw_view,
 )
+from pa_loader import sourcemap_file, sourcemap_line
 from pa_validate import (
     DG_E000,
     DG_E001,
     DG_E003,
     DG_E005,
     DG_E031,
+    DG_E040,
+    DG_E041,
     DG_E042,
     DG_E050,
     DG_E051,
@@ -24,6 +27,7 @@ from pa_validate import (
     DG_E061,
     DG_E062,
     DG_E071,
+    DG_E072,
     DG_E073,
     DG_E081,
     DG_E087,
@@ -64,7 +68,7 @@ def diag_category(cid) -> str_view:
 def _diag_category_hi(cid) -> str_view:
     if cid == DG_E071:
         return "layout"
-    if cid == DG_E073 or cid == DG_E087:
+    if cid == DG_E040 or cid == DG_E041 or cid == DG_E072 or cid == DG_E073 or cid == DG_E087:
         return "memory-safety"
     if cid == DG_E088:
         return "definite-assignment"
@@ -76,11 +80,13 @@ def diag_rule_doc(cid) -> str_view:
         return "skills/rules/PA_E001_host_isolation.md"
     if cid == DG_E031:
         return "skills/rules/PA_E030_struct_surgery.md"
+    if cid == DG_E040 or cid == DG_E041:
+        return "skills/rules/PA_E040_E041_span_lifetime.md"
     if cid == DG_E042:
         return "skills/rules/PA_E042_parallel_race.md"
     if cid == DG_E050 or cid == DG_E089:
         return "skills/rules/PA_E050_E089_borrow_mut.md"
-    if cid == DG_E071 or cid == DG_E073 or cid == DG_E087 or cid == DG_E088:
+    if cid == DG_E071 or cid == DG_E072 or cid == DG_E073 or cid == DG_E087 or cid == DG_E088:
         return "skills/rules/PA_E071_E073_memory_layout.md"
     if cid == DG_W051 or cid == DG_E051 or cid == DG_W060 or cid == DG_E060 or cid == DG_W061 or cid == DG_E061 or cid == DG_W062 or cid == DG_E062:
         return "skills/rules/PA_E060_complexity_split.md"
@@ -91,13 +97,17 @@ def diag_summary(cid) -> str_view:
     if cid == DG_E000:
         return "invalid Python syntax"
     if cid == DG_E001:
-        return "third-party import not allowed in .pa; move to a typed .paw module or use built-in math/libpa"
+        return "undefined identifier or forbidden import in .pa"
     if cid == DG_E003:
         return "construct outside the clean Pa subset"
     if cid == DG_E005:
         return "redundant type annotation inside function body or non-export parameter"
     if cid == DG_E031:
         return "unsupported dynamic container (dict/set/tuple); use @struct, Vec, or libpa.map"
+    if cid == DG_E040:
+        return "returning a span or borrowed view over a local owner leaves a dangling pointer"
+    if cid == DG_E041:
+        return "span or borrowed view is read after its owner was mutated or reallocated"
     if cid == DG_E042:
         return "shared mutable state or invalid control flow inside @parallel loop"
     if cid == DG_E050:
@@ -116,6 +126,8 @@ def _diag_summary_hi(cid) -> str_view:
         return "nesting depth exceeds limit; flatten with early returns"
     if cid == DG_E071:
         return "implicit heap copy or invalid container resize; use span(...) or dynamic Vec"
+    if cid == DG_E072:
+        return "temporary owned String/handle/struct is never freed here; bind to a local or run `pac check --fix`"
     if cid == DG_E073:
         return "negative index is out of range; write a[len(a) - 1]"
     if cid == DG_E081:
@@ -131,13 +143,17 @@ def diag_strategy(cid) -> str_view:
     if cid == DG_E000:
         return "Fix the Python syntax error; Pa files must be valid Python."
     if cid == DG_E001:
-        return "Move third-party usage into a typed <tool>.paw module or use built-in math globals / libpa.*."
+        return "Define or import the symbol, or move third-party usage into a typed <tool>.paw module."
     if cid == DG_E003:
         return "Rewrite with if/for/while, plain functions, and @struct only."
     if cid == DG_E005:
         return "Remove annotations on local variables and non-export parameters."
     if cid == DG_E031:
         return "Replace dict/set/tuple with @struct, homogeneous Vec, or libpa.map."
+    if cid == DG_E040:
+        return "Return an owned String / Bytes / Vec<T> or pass caller-owned buffers into the function."
+    if cid == DG_E041:
+        return "Finish reading the span/view before mutating its owner, or recreate the view afterwards."
     if cid == DG_E042:
         return "Keep @parallel loop iterations independent and write only to out[i]."
     if cid == DG_E050:
@@ -151,11 +167,13 @@ def _diag_strategy_hi(cid) -> str_view:
     if cid == DG_W060 or cid == DG_E060:
         return "Split the function into smaller helpers (soft > 50, hard > 90 logical lines)."
     if cid == DG_W061 or cid == DG_E061:
-        return "Reduce branches with guard clauses or helpers (soft > 10, hard > 18)."
+        return "Reduce nested branches/loops with guard clauses or helpers (soft > 10, hard > 18; flat if/elif exempt)."
     if cid == DG_W062 or cid == DG_E062:
         return "Flatten nesting with early returns (soft > 3, hard > 5 levels)."
     if cid == DG_E071:
         return "Use span(arr, start, len) or an explicit dynamic Vec loop."
+    if cid == DG_E072:
+        return "Bind the owned temporary to a local first (tmp = expr; use(tmp)) or run `pac check --fix`."
     if cid == DG_E073:
         return "Write a[len(a) - 1] instead of negative indexing a[-1]."
     if cid == DG_E081:
@@ -190,10 +208,16 @@ def _diag_priority_hi(cid) -> int:
         return 55
     if cid == DG_E089:
         return 56
+    if cid == DG_E040:
+        return 60
+    if cid == DG_E041:
+        return 61
     if cid == DG_E042:
         return 62
     if cid == DG_E071:
         return 65
+    if cid == DG_E072:
+        return 66
     if cid == DG_E073:
         return 67
     if cid == DG_E087:
@@ -245,16 +269,21 @@ def select_diag_indices(vctx, max_tickets) -> Vec[int]:
     return out
 
 
-def _emit_compact_json(vctx, idxs) -> void:
+def _emit_compact_json(in_path, loaded, vctx, idxs) -> void:
     jw = jw_new(512)
     jw_begin_arr(mut(jw))
     for i in idxs:
         d = vctx.diags[i]
         cid = int(d.code_id)
+        mln = int(d.line)
+        df = sourcemap_file(loaded, mln, in_path)
+        dl = sourcemap_line(loaded, mln)
         jw_begin_obj(mut(jw))
         jw_str_field(mut(jw), "code", diag_code_str(cid))
         jw_str_field(mut(jw), "severity", diag_sev_str(int(d.is_error)))
-        jw_int_field(mut(jw), "line", int(d.line))
+        if df != in_path:
+            jw_str_field(mut(jw), "file", df)
+        jw_int_field(mut(jw), "line", dl)
         jw_str_field(mut(jw), "summary", diag_summary(cid))
         jw_str_field(mut(jw), "causal_chain", diag_strategy(cid))
         rd = diag_rule_doc(cid)
@@ -265,20 +294,23 @@ def _emit_compact_json(vctx, idxs) -> void:
     print(jw_view(jw))
 
 
-def _emit_ai_json(in_path, vctx, idxs) -> void:
+def _emit_ai_json(in_path, loaded, vctx, idxs) -> void:
     jw = jw_new(512)
     jw_begin_arr(mut(jw))
     for i in idxs:
         d = vctx.diags[i]
         cid = int(d.code_id)
+        mln = int(d.line)
+        df = sourcemap_file(loaded, mln, in_path)
+        dl = sourcemap_line(loaded, mln)
         jw_begin_obj(mut(jw))
         jw_str_field(mut(jw), "code", diag_code_str(cid))
         jw_str_field(mut(jw), "category", diag_category(cid))
         jw_str_field(mut(jw), "severity", diag_sev_str(int(d.is_error)))
         jw_key(mut(jw), "location")
         jw_begin_obj(mut(jw))
-        jw_str_field(mut(jw), "file", in_path)
-        jw_int_field(mut(jw), "line", int(d.line))
+        jw_str_field(mut(jw), "file", df)
+        jw_int_field(mut(jw), "line", dl)
         jw_int_field(mut(jw), "col", int(d.col))
         jw_end_obj(mut(jw))
         jw_str_field(mut(jw), "summary", diag_summary(cid))
@@ -294,7 +326,7 @@ def _emit_ai_json(in_path, vctx, idxs) -> void:
     print(jw_view(jw))
 
 
-def emit_check_output(in_path, vctx, fixed_cnt, ai_diag, compact, max_tickets) -> int:
+def emit_check_output(in_path, loaded, vctx, fixed_cnt, ai_diag, compact, max_tickets) -> int:
     err_cnt = 0
     warn_cnt = 0
     for d in vctx.diags:
@@ -307,10 +339,10 @@ def emit_check_output(in_path, vctx, fixed_cnt, ai_diag, compact, max_tickets) -
         lim = 1 if compact == 1 else 0
     idxs = select_diag_indices(vctx=vctx, max_tickets=lim)
     if compact == 1:
-        _emit_compact_json(vctx=vctx, idxs=idxs)
+        _emit_compact_json(in_path=in_path, loaded=loaded, vctx=vctx, idxs=idxs)
         return 1 if err_cnt > 0 else 0
     if ai_diag == 1:
-        _emit_ai_json(in_path=in_path, vctx=vctx, idxs=idxs)
+        _emit_ai_json(in_path=in_path, loaded=loaded, vctx=vctx, idxs=idxs)
         return 1 if err_cnt > 0 else 0
     jw = jw_new(512)
     jw_begin_obj(mut(jw))
@@ -323,11 +355,15 @@ def emit_check_output(in_path, vctx, fixed_cnt, ai_diag, compact, max_tickets) -
     for i in idxs:
         d = vctx.diags[i]
         cid = int(d.code_id)
+        mln = int(d.line)
+        df = sourcemap_file(loaded, mln, in_path)
+        dl = sourcemap_line(loaded, mln)
         jw_begin_obj(mut(jw))
+        jw_str_field(mut(jw), "file", df)
         jw_str_field(mut(jw), "code", diag_code_str(cid))
         jw_str_field(mut(jw), "category", diag_category(cid))
         jw_str_field(mut(jw), "severity", diag_sev_str(int(d.is_error)))
-        jw_int_field(mut(jw), "line", int(d.line))
+        jw_int_field(mut(jw), "line", dl)
         jw_int_field(mut(jw), "col", int(d.col))
         jw_str_field(mut(jw), "summary", diag_summary(cid))
         jw_str_field(mut(jw), "strategy", diag_strategy(cid))

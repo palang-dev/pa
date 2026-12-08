@@ -1,0 +1,1040 @@
+"""Stage 8 Bootstrap pure-Pa static memory-safety & lifetime checker (PA_E040, PA_E041, PA_E072).
+
+Runs on the typed Flat AST (`InferCtx`) to achieve full memory-safety parity with
+`pa_lang/infer.py`:
+  - PA_E040: span / str_view / bytes_view / borrowed HandleT / view @struct escaping a local owner
+  - PA_E041: disjoint struct-field `(root, field1, ...)` span/view invalidation after owner mutation
+  - PA_E072: unbound owned RAII temporaries (`String`, `Bytes`, `HandleT`, owned `@struct`)
+"""
+
+from libpa.map import map_int_int, map_str_int
+from libpa.string import sb_len, sb_new, sb_push, sb_view
+from pa_ast import (
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BINOP,
+    ND_BOOLOP,
+    ND_CALL,
+    ND_COMPARE,
+    ND_EXPR_STMT,
+    ND_FOR,
+    ND_IF,
+    ND_IFEXP,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_MODULE,
+    ND_NAME,
+    ND_RETURN,
+    ND_SLICE,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+    ND_UNARY,
+    ND_WHILE,
+    TK_PLUS,
+)
+from pa_infer import (
+    TY_ARENA,
+    TY_BYTES,
+    TY_BYTES_VIEW,
+    TY_MAP_STR_STR,
+    TY_SB,
+    TY_STR,
+    TY_STRING,
+    TY_STRUCT_BASE,
+    TY_UNK,
+    is_handle_ty,
+    is_map_ty,
+    is_owned_ty,
+    is_span_ty,
+    is_struct_ty,
+    is_vec_ty,
+    lookup_field_idx,
+    lookup_var_ty,
+    struct_has_owned,
+)
+from pa_tables import sym_get, sym_has
+from pa_validate import (
+    DG_E040,
+    DG_E041,
+    DG_E072,
+    emit_node_diag,
+    push_expr_children,
+    push_stmt_children,
+)
+
+
+@struct
+class PlacePool:
+    buf: StrBuf
+    p_start: Vec[int32]
+    p_len: Vec[int32]
+
+
+@struct
+class BorrowMeta:
+    fn_borrows_param: Vec[int32]
+    fn_preserves_views: Vec[int32]
+
+
+def _ts(src, ctx, tok_idx) -> str_view:
+    if tok_idx < 0 or tok_idx >= len(ctx.toks):
+        return ""
+    t = ctx.toks[tok_idx]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def _unwrap_mut(src, ctx, nid) -> int:
+    if nid < 0 or nid >= len(ctx.nodes):
+        return nid
+    nd = ctx.nodes[nid]
+    if int(nd.tag) == ND_CALL and int(nd.extra_len) >= 1:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == "mut":
+            return int(ctx.extra[int(nd.extra_start)])
+    return nid
+
+
+def _prim_borrows_arg0(nm) -> bool:
+    if nm == "__pa_as_bytes" or nm == "__pa_from_utf8" or nm == "__pa_sb_view" or nm == "__pa_str_trim":
+        return True
+    if nm == "__pa_arena_alloc_bytes" or nm == "__pa_arena_copy_bytes" or nm == "__pa_arena_copy_str":
+        return True
+    if nm == "__pa_json_parse" or nm == "__pa_json_error" or nm == "__pa_json_key_at" or nm == "__pa_json_str":
+        return True
+    if nm == "__pa_dir_list_name" or nm == "__pa_tcp_error" or nm == "__pa_http_body" or nm == "__pa_http_text":
+        return True
+    if nm == "__pa_http_header" or nm == "__pa_http_error":
+        return True
+    return (
+        nm == "__pa_proc_stdout"
+        or nm == "__pa_proc_stderr"
+        or nm == "__pa_proc_stdout_bytes"
+        or nm == "__pa_proc_stderr_bytes"
+        or nm == "__pa_proc_error"
+    )
+
+
+def _prim_preserves_views(nm) -> bool:
+    return nm == "__pa_arena_alloc_bytes" or nm == "__pa_arena_copy_bytes" or nm == "__pa_arena_copy_str"
+
+
+def _prim_is_mutating(nm) -> bool:
+    if _prim_preserves_views(nm):
+        return True
+    if nm == "__pa_sb_push" or nm == "__pa_sb_push_byte" or nm == "__pa_sb_push_i64" or nm == "__pa_sb_push_f64":
+        return True
+    if nm == "__pa_sb_push_bool" or nm == "__pa_sb_clear" or nm == "__pa_bytes_append_view" or nm == "__pa_arena_reset":
+        return True
+    if nm == "__pa_proc_cmd_arg" or nm == "__pa_proc_cmd_cwd" or nm == "__pa_proc_cmd_env" or nm == "__pa_proc_cmd_stdin":
+        return True
+    return nm == "__pa_proc_cmd_timeout_ms" or nm == "__pa_proc_cmd_max_output" or nm == "__pa_file_write" or nm == "__pa_file_close"
+
+
+def _is_view_ty(ty) -> bool:
+    return is_span_ty(ty) or ty == TY_STR or ty == TY_BYTES_VIEW
+
+
+def _struct_has_view(ic, st_id) -> bool:
+    if st_id < 0 or st_id >= len(ic.structs):
+        return False
+    sd = ic.structs[st_id]
+    fs = int(sd.field_start)
+    for i in range(int(sd.field_len)):
+        ft = int(ic.fields[fs + i].ty)
+        if _is_view_ty(ft):
+            return True
+        if is_struct_ty(ft) and _struct_has_view(ic, ft - TY_STRUCT_BASE):
+            return True
+    return False
+
+
+def _is_reallocatable_ty(ic, ty) -> bool:
+    if is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES or ty == TY_SB or is_map_ty(ty) or ty == TY_ARENA:
+        return True
+    if is_struct_ty(ty):
+        return struct_has_owned(ic, ty - TY_STRUCT_BASE)
+    return False
+
+
+def _is_local_owner_ty(ic, ty) -> bool:
+    if is_vec_ty(ty) or ty == TY_STRING or ty == TY_BYTES or is_handle_ty(ty):
+        return True
+    if is_struct_ty(ty):
+        return struct_has_owned(ic, ty - TY_STRUCT_BASE)
+    return False
+
+
+def _is_mut_method(nm) -> bool:
+    return nm == "append" or nm == "extend" or nm == "pop" or nm == "clear" or nm == "reserve" or nm == "set" or nm == "delete"
+
+
+def _is_map_view_method(nm) -> bool:
+    return nm == "get" or nm == "key_at" or nm == "val_at"
+
+
+# ---- PlacePool helpers (dot-separated field paths without String temps) ---
+
+def _pool_new() -> PlacePool:
+    return PlacePool(buf=sb_new(256), p_start=[int32(0)] * 0, p_len=[int32(0)] * 0)
+
+
+def _pool_intern_str(pool, s) -> int:
+    st = sb_len(pool.buf)
+    sb_push(mut(pool.buf), s)
+    pid = len(pool.p_start)
+    pool.p_start.append(int32(st))
+    pool.p_len.append(int32(len(s)))
+    return pid
+
+
+def _pool_view(pool, pid) -> str_view:
+    s = int(pool.p_start[pid])
+    return sb_view(pool.buf)[s:s + int(pool.p_len[pid])]
+
+
+def _place_overlaps(pool, pid1, pid2) -> bool:
+    v = sb_view(pool.buf)
+    s1 = int(pool.p_start[pid1])
+    l1 = int(pool.p_len[pid1])
+    s2 = int(pool.p_start[pid2])
+    l2 = int(pool.p_len[pid2])
+    p1 = v[s1:s1 + l1]
+    p2 = v[s2:s2 + l2]
+    if p1 == p2:
+        return True
+    if l1 > l2 and p1[0:l2] == p2 and int(p1[l2]) == 46:
+        return True
+    if l2 > l1 and p2[0:l1] == p1 and int(p2[l1]) == 46:
+        return True
+    return False
+
+
+def _push_place_segments(src, ctx, nid, out_buf) -> bool:
+    cur = _unwrap_mut(src, ctx, nid)
+    if cur < 0 or cur >= len(ctx.nodes):
+        return False
+    nd = ctx.nodes[cur]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        sb_push(mut(out_buf), _ts(src, ctx, int(nd.tok_idx)))
+        return True
+    if tg == ND_ATTR:
+        if not _push_place_segments(src=src, ctx=ctx, nid=int(nd.a), out_buf=mut(out_buf)):
+            return False
+        sb_push(mut(out_buf), ".")
+        sb_push(mut(out_buf), _ts(src, ctx, int(nd.tok_idx)))
+        return True
+    if tg == ND_SUBSCRIPT:
+        return _push_place_segments(src=src, ctx=ctx, nid=int(nd.a), out_buf=mut(out_buf))
+    return False
+
+
+def _build_place_id(src, ctx, nid, pool) -> int:
+    st = sb_len(pool.buf)
+    ok = _push_place_segments(src=src, ctx=ctx, nid=nid, out_buf=mut(pool.buf))
+    if not ok:
+        return -1
+    ln = sb_len(pool.buf) - st
+    if ln <= 0:
+        return -1
+    pid = len(pool.p_start)
+    pool.p_start.append(int32(st))
+    pool.p_len.append(int32(ln))
+    return pid
+
+
+def _resolve_place_id(pool, pid, active) -> int:
+    if pid < 0:
+        return -1
+    v = sb_view(pool.buf)
+    s = int(pool.p_start[pid])
+    ln = int(pool.p_len[pid])
+    dot = -1
+    for i in range(ln):
+        if int(v[s + i]) == 46:
+            dot = i
+            break
+    root_end = dot if dot >= 0 else ln
+    root_nm = v[s:s + root_end]
+    if not active.has(root_nm):
+        return pid
+    base_pid = active[root_nm]
+    if dot < 0:
+        return base_pid
+    bs = int(pool.p_start[base_pid])
+    bl = int(pool.p_len[base_pid])
+    suf_s = s + dot
+    suf_l = ln - dot
+    nst = sb_len(pool.buf)
+    sb_push(mut(pool.buf), sb_view(pool.buf)[bs:bs + bl])
+    sb_push(mut(pool.buf), sb_view(pool.buf)[suf_s:suf_s + suf_l])
+    npid = len(pool.p_start)
+    pool.p_start.append(int32(nst))
+    pool.p_len.append(int32(bl + suf_l))
+    return npid
+
+
+def _place_root_name(pool, pid) -> str_view:
+    v = _pool_view(pool, pid)
+    for i in range(len(v)):
+        if int(v[i]) == 46:
+            return v[0:i]
+    return v
+
+
+def _place_ty(src, ic, fn_idx, pool, pid) -> int:
+    v = _pool_view(pool, pid)
+    n = len(v)
+    pos = 0
+    end = 0
+    while end < n and int(v[end]) != 46:
+        end = end + 1
+    ty = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=v[0:end])
+    pos = end + 1
+    while pos < n:
+        if not is_struct_ty(ty):
+            return TY_UNK
+        end = pos
+        while end < n and int(v[end]) != 46:
+            end = end + 1
+        st_id = ty - TY_STRUCT_BASE
+        fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=v[pos:end])
+        if fidx < 0:
+            return TY_UNK
+        ty = int(ic.fields[int(ic.structs[st_id].field_start) + fidx].ty)
+        pos = end + 1
+    return ty
+
+
+def _call_arg_at(src, ctx, ic, call_nid, fn_idx, param_idx) -> int:
+    nd = ctx.nodes[call_nid]
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if param_idx < nargs and int(ctx.nodes[int(ctx.extra[ex + param_idx])].tag) != ND_KW_ARG:
+        return int(ctx.extra[ex + param_idx])
+    if fn_idx < 0:
+        return -1
+    sig = ic.funcs[fn_idx]
+    if param_idx < 0 or param_idx >= int(sig.param_len):
+        return -1
+    pslot = ic.params[int(sig.param_start) + param_idx]
+    pname = src[int(pslot.name_start):int(pslot.name_start) + int(pslot.name_len)]
+    for i in range(nargs):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        if int(and_.tag) == ND_KW_ARG and _ts(src, ctx, int(and_.tok_idx)) == pname:
+            return int(and_.a)
+    return -1
+
+
+# ---- Interprocedural borrows_param & preserves_views summary --------------
+
+def _param_idx_of_name(src, ic, fi, nm) -> int:
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    for j in range(int(sig.param_len)):
+        sl = ic.params[ps + j]
+        if int(sl.name_len) == len(nm) and src[int(sl.name_start):int(sl.name_start) + int(sl.name_len)] == nm:
+            return j
+    return -1
+
+
+def _compute_fn_preserves_views(src, ctx, ic, fi, meta) -> int:
+    sig = ic.funcs[fi]
+    fnd = ctx.nodes[int(sig.node_id)]
+    pc = int(fnd.a)
+    ex = int(fnd.extra_start)
+    stack = [0] * 0
+    for i in range(pc, int(fnd.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    has_pv = 0
+    has_other = 0
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            if int(cal.tag) == ND_NAME:
+                fnm = _ts(src, ctx, int(cal.tok_idx))
+                if _prim_preserves_views(fnm):
+                    has_pv = 1
+                elif _prim_is_mutating(fnm):
+                    has_other = 1
+                elif sym_has(ic.fn_map, fnm):
+                    cfi = sym_get(ic.fn_map, fnm)
+                    if cfi != fi and int(meta.fn_preserves_views[cfi]) == 1:
+                        has_pv = 1
+            elif int(cal.tag) == ND_ATTR and _is_mut_method(_ts(src, ctx, int(cal.tok_idx))):
+                has_other = 1
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return 1 if (has_pv == 1 and has_other == 0) else 0
+
+
+def _compute_fn_borrows_param(src, ctx, ic, fi, meta) -> int:
+    sig = ic.funcs[fi]
+    ret_ty = int(sig.ret_ty)
+    if not (_is_view_ty(ret_ty) or is_handle_ty(ret_ty)):
+        return -1
+    fnd = ctx.nodes[int(sig.node_id)]
+    pc = int(fnd.a)
+    ex = int(fnd.extra_start)
+    pool = _pool_new()
+    active = map_str_int()
+    stack = [0] * 0
+    for i in range(pc, int(fnd.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    found_pi = -2
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+            pid = _span_source_id(src=src, ctx=ctx, ic=ic, nid=int(nd.b), meta=meta, pool=mut(pool), active=active)
+            if pid >= 0:
+                active.set(_ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx)), pid)
+        elif tg == ND_RETURN and int(nd.a) >= 0:
+            rpid = _span_source_id(src=src, ctx=ctx, ic=ic, nid=int(nd.a), meta=meta, pool=mut(pool), active=active)
+            if rpid >= 0:
+                pi = _param_idx_of_name(src=src, ic=ic, fi=fi, nm=_place_root_name(pool, rpid))
+                if pi >= 0:
+                    if found_pi == -2:
+                        found_pi = pi
+                    elif found_pi != pi:
+                        return -1
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+    return found_pi if found_pi >= 0 else -1
+
+
+def _build_borrow_meta(src, ctx, ic) -> BorrowMeta:
+    nf = len(ic.funcs)
+    bp = [int32(-1)] * 0
+    pv = [int32(0)] * 0
+    for _ in range(nf):
+        bp.append(int32(-1))
+        pv.append(int32(0))
+    meta = BorrowMeta(fn_borrows_param=bp, fn_preserves_views=pv)
+    for _ in range(4):
+        changed = 0
+        for fi in range(nf):
+            nb = _compute_fn_borrows_param(src=src, ctx=ctx, ic=ic, fi=fi, meta=meta)
+            if nb != int(meta.fn_borrows_param[fi]):
+                meta.fn_borrows_param[fi] = int32(nb)
+                changed = 1
+            npv = _compute_fn_preserves_views(src=src, ctx=ctx, ic=ic, fi=fi, meta=meta)
+            if npv != int(meta.fn_preserves_views[fi]):
+                meta.fn_preserves_views[fi] = int32(npv)
+                changed = 1
+        if changed == 0:
+            break
+    return meta
+
+
+# ---- Shared borrow-source resolver (returns PlacePool ID or -1) ----------
+
+def _span_source_call(src, ctx, ic, call_nid, meta, pool, active) -> int:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_NAME:
+        fnm = _ts(src, ctx, int(cal.tok_idx))
+        if fnm == "span" and int(nd.extra_len) >= 1:
+            a0 = int(ctx.extra[int(nd.extra_start)])
+            sub = _span_source_id(src=src, ctx=ctx, ic=ic, nid=a0, meta=meta, pool=mut(pool), active=active)
+            if sub >= 0:
+                return sub
+            return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=a0, pool=mut(pool)), active=active)
+        if _prim_borrows_arg0(fnm) and int(nd.extra_len) >= 1:
+            a0 = int(ctx.extra[int(nd.extra_start)])
+            return _span_source_arg(src=src, ctx=ctx, ic=ic, arg_nid=a0, meta=meta, pool=mut(pool), active=active)
+        if sym_has(ic.fn_map, fnm):
+            cfi = sym_get(ic.fn_map, fnm)
+            bi = int(meta.fn_borrows_param[cfi])
+            if bi >= 0:
+                aid = _call_arg_at(src=src, ctx=ctx, ic=ic, call_nid=call_nid, fn_idx=cfi, param_idx=bi)
+                if aid >= 0:
+                    return _span_source_arg(src=src, ctx=ctx, ic=ic, arg_nid=aid, meta=meta, pool=mut(pool), active=active)
+        return -1
+    if int(cal.tag) == ND_ATTR and _is_map_view_method(_ts(src, ctx, int(cal.tok_idx))):
+        if is_map_ty(int(ic.expr_ty[int(cal.a)])) and _is_view_ty(int(ic.expr_ty[call_nid])):
+            return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=int(cal.a), pool=mut(pool)), active=active)
+    return -1
+
+
+def _span_source_arg(src, ctx, ic, arg_nid, meta, pool, active) -> int:
+    u = _unwrap_mut(src, ctx, arg_nid)
+    if u >= 0 and int(ctx.nodes[u].tag) == ND_NAME:
+        nm = _ts(src, ctx, int(ctx.nodes[u].tok_idx))
+        if active.has(nm):
+            return active[nm]
+        return _pool_intern_str(pool=mut(pool), s=nm)
+    return _span_source_id(src=src, ctx=ctx, ic=ic, nid=u, meta=meta, pool=mut(pool), active=active)
+
+
+def _span_source_id(src, ctx, ic, nid, meta, pool, active) -> int:
+    cur = _unwrap_mut(src, ctx, nid)
+    if cur < 0 or cur >= len(ctx.nodes):
+        return -1
+    nd = ctx.nodes[cur]
+    tg = int(nd.tag)
+    if tg == ND_ATTR:
+        return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=cur, pool=mut(pool)), active=active)
+    if tg == ND_CALL:
+        return _span_source_call(src=src, ctx=ctx, ic=ic, call_nid=cur, meta=meta, pool=mut(pool), active=active)
+    if tg == ND_SUBSCRIPT:
+        sub_b = int(nd.b)
+        if sub_b >= 0 and int(ctx.nodes[sub_b].tag) == ND_SLICE:
+            return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=int(nd.a), pool=mut(pool)), active=active)
+        if int(ic.expr_ty[int(nd.a)]) == TY_MAP_STR_STR:
+            return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=int(nd.a), pool=mut(pool)), active=active)
+        return -1
+    if tg == ND_NAME:
+        nm = _ts(src, ctx, int(nd.tok_idx))
+        if active.has(nm):
+            return active[nm]
+    return -1
+
+
+# ---- Check 1: PA_E040 (view / span / borrowed handle / view-struct escape)
+
+def _struct_ctor_escapes_local(src, ctx, ic, call_nid, meta, pool, active, local_owners) -> bool:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) != ND_NAME:
+        return False
+    snm = _ts(src, ctx, int(cal.tok_idx))
+    if not sym_has(ic.struct_map, snm):
+        return False
+    st_id = sym_get(ic.struct_map, snm)
+    sd = ic.structs[st_id]
+    fs = int(sd.field_start)
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and_ = ctx.nodes[aid]
+        fidx = i
+        vid = aid
+        if int(and_.tag) == ND_KW_ARG:
+            fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(and_.tok_idx)))
+            vid = int(and_.a)
+        if fidx < 0 or fidx >= int(sd.field_len):
+            continue
+        ft = int(ic.fields[fs + fidx].ty)
+        if _is_view_ty(ft):
+            pid = _span_source_arg(src=src, ctx=ctx, ic=ic, arg_nid=vid, meta=meta, pool=mut(pool), active=active)
+            if pid >= 0 and local_owners.has(_place_root_name(pool, pid)):
+                return True
+        elif is_struct_ty(ft) and _struct_has_view(ic, ft - TY_STRUCT_BASE):
+            if _view_struct_expr_escapes(src=src, ctx=ctx, ic=ic, nid=vid, meta=meta, pool=mut(pool), active=active, local_owners=local_owners):
+                return True
+    return False
+
+
+def _view_struct_expr_escapes(src, ctx, ic, nid, meta, pool, active, local_owners) -> bool:
+    cur = _unwrap_mut(src, ctx, nid)
+    if cur < 0 or cur >= len(ctx.nodes):
+        return False
+    nd = ctx.nodes[cur]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        nm = _ts(src, ctx, int(nd.tok_idx))
+        if active.has(nm):
+            return local_owners.has(_place_root_name(pool, active[nm]))
+        return False
+    if tg == ND_CALL:
+        return _struct_ctor_escapes_local(src=src, ctx=ctx, ic=ic, call_nid=cur, meta=meta, pool=mut(pool), active=active, local_owners=local_owners)
+    return False
+
+
+def _record_local_owners(src, ic, fi, local_owners) -> void:
+    cur = int(ic.fn_local_head[fi])
+    while cur >= 0:
+        sl = ic.locals[cur]
+        if int(sl.is_param) == 0 and _is_local_owner_ty(ic, int(sl.ty)):
+            nm = src[int(sl.name_start):int(sl.name_start) + int(sl.name_len)]
+            local_owners.set(nm, 1)
+        cur = int(ic.local_next[cur])
+
+
+def _check_e040_return(src, ctx, ic, vctx, ret_stmt_nid, meta, pool, active, local_owners) -> void:
+    rnd = ctx.nodes[ret_stmt_nid]
+    vid = int(rnd.a)
+    if vid < 0:
+        return
+    rt = int(ic.expr_ty[vid])
+    if is_struct_ty(rt) and _struct_has_view(ic, rt - TY_STRUCT_BASE):
+        if _view_struct_expr_escapes(src=src, ctx=ctx, ic=ic, nid=vid, meta=meta, pool=mut(pool), active=active, local_owners=local_owners):
+            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=ret_stmt_nid, code_id=DG_E040, is_err=1, val_a=0)
+        return
+    if not (_is_view_ty(rt) or is_handle_ty(rt)):
+        return
+    pid = _span_source_id(src=src, ctx=ctx, ic=ic, nid=vid, meta=meta, pool=mut(pool), active=active)
+    if pid < 0:
+        return
+    broot = _place_root_name(pool, pid)
+    if not local_owners.has(broot):
+        return
+    is_self_move = is_handle_ty(rt) and int(ctx.nodes[vid].tag) == ND_NAME and _ts(src, ctx, int(ctx.nodes[vid].tok_idx)) == broot
+    if not is_self_move:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=ret_stmt_nid, code_id=DG_E040, is_err=1, val_a=0)
+
+
+def _check_fn_e040(src, ctx, ic, vctx, fi, meta) -> void:
+    sig = ic.funcs[fi]
+    ret_ty = int(sig.ret_ty)
+    is_view_st = is_struct_ty(ret_ty) and _struct_has_view(ic, ret_ty - TY_STRUCT_BASE)
+    if not (_is_view_ty(ret_ty) or is_handle_ty(ret_ty) or is_view_st):
+        return
+    local_owners = map_str_int()
+    _record_local_owners(src=src, ic=ic, fi=fi, local_owners=mut(local_owners))
+    if len(local_owners) == 0:
+        return
+    fnd = ctx.nodes[int(sig.node_id)]
+    pc = int(fnd.a)
+    ex = int(fnd.extra_start)
+    pool = _pool_new()
+    active = map_str_int()
+    _walk_e040_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), ex_start=ex + pc, ex_len=int(fnd.extra_len) - pc, meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+
+
+def _walk_e040_block(src, ctx, ic, vctx, ex_start, ex_len, meta, pool, active, local_owners) -> void:
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+            tname = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+            rty = int(ic.expr_ty[int(nd.b)])
+            if is_struct_ty(rty) and _struct_has_view(ic, rty - TY_STRUCT_BASE):
+                if _view_struct_expr_escapes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), meta=meta, pool=mut(pool), active=active, local_owners=local_owners):
+                    for oi in range(len(local_owners)):
+                        active.set(tname, _pool_intern_str(pool=mut(pool), s=local_owners.key_at(oi)))
+                        break
+            else:
+                pid = _span_source_id(src=src, ctx=ctx, ic=ic, nid=int(nd.b), meta=meta, pool=mut(pool), active=active)
+                if pid >= 0:
+                    active.set(tname, pid)
+        elif tg == ND_RETURN:
+            _check_e040_return(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), ret_stmt_nid=sid, meta=meta, pool=mut(pool), active=active, local_owners=local_owners)
+        elif tg == ND_IF:
+            _walk_e040_if(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), if_nid=sid, meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+        elif tg == ND_FOR or tg == ND_WHILE:
+            _walk_e040_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+
+
+def _walk_e040_if(src, ctx, ic, vctx, if_nid, meta, pool, active, local_owners) -> void:
+    nd = ctx.nodes[if_nid]
+    _walk_e040_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _walk_e040_if(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), if_nid=int(nd.b), meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+        else:
+            _walk_e040_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), meta=meta, pool=mut(pool), active=mut(active), local_owners=local_owners)
+
+
+# ---- Check 2: PA_E041 (disjoint struct-field span/view invalidation) -----
+
+def _clone_map(m) -> Map[str_view, int]:
+    out = map_str_int()
+    for i in range(len(m)):
+        out.set(m.key_at(i), m.val_at(i))
+    return out
+
+
+def _merge_into_map(dst, other) -> void:
+    for i in range(len(other)):
+        dst.set(other.key_at(i), other.val_at(i))
+
+
+def _call_preserves_views(src, ctx, ic, call_nid, meta) -> bool:
+    nd = ctx.nodes[call_nid]
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) != ND_NAME:
+        return False
+    fnm = _ts(src, ctx, int(cal.tok_idx))
+    if _prim_preserves_views(fnm):
+        return True
+    if sym_has(ic.fn_map, fnm):
+        return int(meta.fn_preserves_views[sym_get(ic.fn_map, fnm)]) == 1
+    return False
+
+
+def _e041_check_reads(src, ctx, vctx, expr_nid, invalid, reported) -> void:
+    if expr_nid < 0 or len(invalid) == 0:
+        return
+    stack = [0] * 0
+    stack.append(expr_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_NAME:
+            nm = _ts(src, ctx, int(nd.tok_idx))
+            if invalid.has(nm):
+                key = int(nd.line) * 100000 + int(nd.col)
+                if not reported.has(key):
+                    reported.set(key, 1)
+                    emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E041, is_err=1, val_a=0)
+        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _e041_invalidate(src, ic, fn_idx, pool, owner_pid, active, invalid) -> void:
+    if owner_pid < 0:
+        return
+    if not _is_reallocatable_ty(ic, _place_ty(src=src, ic=ic, fn_idx=fn_idx, pool=pool, pid=owner_pid)):
+        return
+    for i in range(len(active)):
+        sv = active.key_at(i)
+        ov_pid = active.val_at(i)
+        if _place_overlaps(pool, ov_pid, owner_pid):
+            invalid.set(sv, 1)
+
+
+def _e041_check_call_muts(src, ctx, ic, fn_idx, expr_nid, meta, pool, active, invalid) -> void:
+    if expr_nid < 0 or len(active) == 0:
+        return
+    skip_mut = map_int_int()
+    stack = [0] * 0
+    stack.append(expr_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_CALL and _call_preserves_views(src=src, ctx=ctx, ic=ic, call_nid=nid, meta=meta):
+            ex = int(nd.extra_start)
+            for i in range(int(nd.extra_len)):
+                aid = int(ctx.extra[ex + i])
+                vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+                if int(ctx.nodes[vid].tag) == ND_CALL and int(ctx.nodes[int(ctx.nodes[vid].a)].tag) == ND_NAME:
+                    if _ts(src, ctx, int(ctx.nodes[int(ctx.nodes[vid].a)].tok_idx)) == "mut":
+                        skip_mut.set(vid, 1)
+        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+    stack.append(expr_nid)
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            if int(cal.tag) == ND_ATTR and _is_mut_method(_ts(src, ctx, int(cal.tok_idx))):
+                p = _build_place_id(src=src, ctx=ctx, nid=int(cal.a), pool=mut(pool))
+                _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=p, active=active, invalid=mut(invalid))
+            elif int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == "mut" and not skip_mut.has(nid) and int(nd.extra_len) >= 1:
+                p = _build_place_id(src=src, ctx=ctx, nid=int(ctx.extra[int(nd.extra_start)]), pool=mut(pool))
+                _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=p, active=active, invalid=mut(invalid))
+        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _e041_handle_assign_tgt(src, ctx, ic, vctx, fn_idx, tnid, rnid, meta, pool, active, invalid, reported) -> void:
+    tnd = ctx.nodes[tnid]
+    ttg = int(tnd.tag)
+    if ttg == ND_NAME:
+        tname = _ts(src, ctx, int(tnd.tok_idx))
+        rpid = _span_source_id(src=src, ctx=ctx, ic=ic, nid=rnid, meta=meta, pool=mut(pool), active=active)
+        if rpid >= 0 and _is_reallocatable_ty(ic, _place_ty(src=src, ic=ic, fn_idx=fn_idx, pool=pool, pid=rpid)):
+            active.set(tname, rpid)
+            invalid.delete(tname)
+        else:
+            active.delete(tname)
+            invalid.delete(tname)
+            opid = _pool_intern_str(pool=mut(pool), s=tname)
+            _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=opid, active=active, invalid=mut(invalid))
+        return
+    _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=tnid, invalid=invalid, reported=mut(reported))
+    if ttg == ND_ATTR:
+        tp = _build_place_id(src=src, ctx=ctx, nid=tnid, pool=mut(pool))
+        _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=tp, active=active, invalid=mut(invalid))
+    elif ttg == ND_SUBSCRIPT:
+        vp = _build_place_id(src=src, ctx=ctx, nid=int(tnd.a), pool=mut(pool))
+        if vp >= 0 and is_map_ty(_place_ty(src=src, ic=ic, fn_idx=fn_idx, pool=pool, pid=vp)):
+            _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=vp, active=active, invalid=mut(invalid))
+
+
+def _e041_handle_assign(src, ctx, ic, vctx, fn_idx, nd, meta, pool, active, invalid, reported) -> void:
+    _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.b), invalid=invalid, reported=mut(reported))
+    _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=int(nd.b), meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+    lnd = ctx.nodes[int(nd.a)]
+    rnd = ctx.nodes[int(nd.b)]
+    if int(lnd.tag) == ND_TUPLE and int(rnd.tag) == ND_TUPLE and int(lnd.extra_len) == int(rnd.extra_len):
+        for k in range(int(lnd.extra_len)):
+            tid = int(ctx.extra[int(lnd.extra_start) + k])
+            rid = int(ctx.extra[int(rnd.extra_start) + k])
+            _e041_handle_assign_tgt(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, tnid=tid, rnid=rid, meta=meta, pool=mut(pool), active=mut(active), invalid=mut(invalid), reported=mut(reported))
+        return
+    _e041_handle_assign_tgt(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, tnid=int(nd.a), rnid=int(nd.b), meta=meta, pool=mut(pool), active=mut(active), invalid=mut(invalid), reported=mut(reported))
+
+
+def _e041_flow_if(src, ctx, ic, vctx, fn_idx, if_nid, meta, pool, active, invalid, reported) -> void:
+    nd = ctx.nodes[if_nid]
+    _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.a), invalid=invalid, reported=mut(reported))
+    _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=int(nd.a), meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+    a1 = _clone_map(active)
+    i1 = _clone_map(invalid)
+    _e041_flow_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), meta=meta, pool=mut(pool), active=mut(a1), invalid=mut(i1), reported=mut(reported))
+    a2 = _clone_map(active)
+    i2 = _clone_map(invalid)
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            _e041_flow_if(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, if_nid=int(nd.b), meta=meta, pool=mut(pool), active=mut(a2), invalid=mut(i2), reported=mut(reported))
+        else:
+            _e041_flow_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), meta=meta, pool=mut(pool), active=mut(a2), invalid=mut(i2), reported=mut(reported))
+    active.clear()
+    _merge_into_map(mut(active), a1)
+    _merge_into_map(mut(active), a2)
+    invalid.clear()
+    _merge_into_map(mut(invalid), i1)
+    _merge_into_map(mut(invalid), i2)
+
+
+def _e041_flow_block(src, ctx, ic, vctx, fn_idx, ex_start, ex_len, meta, pool, active, invalid, reported) -> void:
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN:
+            _e041_handle_assign(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, nd=nd, meta=meta, pool=mut(pool), active=mut(active), invalid=mut(invalid), reported=mut(reported))
+        elif tg == ND_AUG_ASSIGN:
+            _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.b), invalid=invalid, reported=mut(reported))
+            _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=int(nd.b), meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                opid = _pool_intern_str(pool=mut(pool), s=_ts(src, ctx, int(tnd.tok_idx)))
+                _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=opid, active=active, invalid=mut(invalid))
+            else:
+                _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.a), invalid=invalid, reported=mut(reported))
+                if int(tnd.tag) == ND_ATTR:
+                    tp = _build_place_id(src=src, ctx=ctx, nid=int(nd.a), pool=mut(pool))
+                    _e041_invalidate(src=src, ic=ic, fn_idx=fn_idx, pool=pool, owner_pid=tp, active=active, invalid=mut(invalid))
+        elif tg == ND_EXPR_STMT:
+            _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.a), invalid=invalid, reported=mut(reported))
+            _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=int(nd.a), meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+        elif tg == ND_RETURN:
+            _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=int(nd.a), invalid=invalid, reported=mut(reported))
+            _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=int(nd.a), meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+            return
+        elif tg == ND_IF:
+            _e041_flow_if(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, if_nid=sid, meta=meta, pool=mut(pool), active=mut(active), invalid=mut(invalid), reported=mut(reported))
+        elif tg == ND_FOR or tg == ND_WHILE:
+            hdr = int(nd.b) if tg == ND_FOR else int(nd.a)
+            _e041_check_reads(src=src, ctx=ctx, vctx=mut(vctx), expr_nid=hdr, invalid=invalid, reported=mut(reported))
+            _e041_check_call_muts(src=src, ctx=ctx, ic=ic, fn_idx=fn_idx, expr_nid=hdr, meta=meta, pool=mut(pool), active=active, invalid=mut(invalid))
+            a1 = _clone_map(active)
+            i1 = _clone_map(invalid)
+            _e041_flow_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), meta=meta, pool=mut(pool), active=mut(a1), invalid=mut(i1), reported=mut(reported))
+            _merge_into_map(mut(active), a1)
+            _merge_into_map(mut(invalid), i1)
+            a2 = _clone_map(active)
+            i2 = _clone_map(invalid)
+            _e041_flow_block(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fn_idx=fn_idx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), meta=meta, pool=mut(pool), active=mut(a2), invalid=mut(i2), reported=mut(reported))
+            _merge_into_map(mut(active), a2)
+            _merge_into_map(mut(invalid), i2)
+
+
+def _fn_has_view_local(ic, fi) -> bool:
+    cur = int(ic.fn_local_head[fi])
+    while cur >= 0:
+        ty = int(ic.locals[cur].ty)
+        if _is_view_ty(ty) or (is_struct_ty(ty) and _struct_has_view(ic, ty - TY_STRUCT_BASE)):
+            return True
+        cur = int(ic.local_next[cur])
+    return False
+
+
+def _check_fn_e041(src, ctx, ic, vctx, fi, meta) -> void:
+    if not _fn_has_view_local(ic, fi):
+        return
+    sig = ic.funcs[fi]
+    fnd = ctx.nodes[int(sig.node_id)]
+    pc = int(fnd.a)
+    ex = int(fnd.extra_start)
+    pool = _pool_new()
+    active = map_str_int()
+    invalid = map_str_int()
+    reported = map_int_int()
+    _e041_flow_block(
+        src=src,
+        ctx=ctx,
+        ic=ic,
+        vctx=mut(vctx),
+        fn_idx=fi,
+        ex_start=ex + pc,
+        ex_len=int(fnd.extra_len) - pc,
+        meta=meta,
+        pool=mut(pool),
+        active=mut(active),
+        invalid=mut(invalid),
+        reported=mut(reported),
+    )
+
+
+# ---- Check 3: PA_E072 (unbound owned RAII temporaries) -------------------
+
+def _collect_node_kids(ctx, nid, kids) -> void:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+        if int(nd.a) >= 0:
+            kids.append(int(nd.a))
+        if int(nd.b) >= 0:
+            kids.append(int(nd.b))
+        return
+    if tg == ND_RETURN or tg == ND_EXPR_STMT:
+        if int(nd.a) >= 0:
+            kids.append(int(nd.a))
+        return
+    if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_MODULE:
+        if int(nd.a) >= 0:
+            kids.append(int(nd.a))
+        if int(nd.b) >= 0 and tg != ND_WHILE:
+            kids.append(int(nd.b))
+        lex = int(nd.extra_start)
+        for j in range(int(nd.extra_len)):
+            kids.append(int(ctx.extra[lex + j]))
+        return
+    push_expr_children(ctx=ctx, nid=nid, stack=mut(kids))
+
+
+def _record_parents_in_fn(ctx, fn_nid, parent) -> void:
+    fn = ctx.nodes[fn_nid]
+    pc = int(fn.a)
+    ex = int(fn.extra_start)
+    stack = [0] * 0
+    for i in range(pc, int(fn.extra_len)):
+        cid = int(ctx.extra[ex + i])
+        parent[cid] = int32(fn_nid)
+        stack.append(cid)
+    kids = [0] * 0
+    while len(stack) > 0:
+        nid = stack.pop()
+        kids.clear()
+        _collect_node_kids(ctx=ctx, nid=nid, kids=mut(kids))
+        for k in kids:
+            if k >= 0 and k < len(parent):
+                parent[k] = int32(nid)
+                stack.append(k)
+
+
+def _is_parallel_assign_targets(ctx, tnid, nvals) -> bool:
+    tnd = ctx.nodes[tnid]
+    if int(tnd.tag) != ND_TUPLE or int(tnd.extra_len) != nvals:
+        return False
+    ex = int(tnd.extra_start)
+    for i in range(nvals):
+        etg = int(ctx.nodes[int(ctx.extra[ex + i])].tag)
+        if etg != ND_NAME and etg != ND_ATTR:
+            return False
+    return True
+
+
+def _struct_ctor_arg_fidx(src, ctx, ic, st_id, call_nid, nid, kw_nid) -> int:
+    if kw_nid >= 0:
+        return lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(ctx.nodes[kw_nid].tok_idx)))
+    pnd = ctx.nodes[call_nid]
+    ex = int(pnd.extra_start)
+    for j in range(int(pnd.extra_len)):
+        if int(ctx.extra[ex + j]) == nid:
+            return j
+    return -1
+
+
+def _is_bound_in_struct_ctor(src, ctx, ic, call_nid, nid, kw_nid, parent) -> bool:
+    pnd = ctx.nodes[call_nid]
+    if int(pnd.tag) != ND_CALL or int(ctx.nodes[int(pnd.a)].tag) != ND_NAME:
+        return False
+    snm = _ts(src, ctx, int(ctx.nodes[int(pnd.a)].tok_idx))
+    if not sym_has(ic.struct_map, snm):
+        return False
+    st_id = sym_get(ic.struct_map, snm)
+    sd = ic.structs[st_id]
+    fidx = _struct_ctor_arg_fidx(src=src, ctx=ctx, ic=ic, st_id=st_id, call_nid=call_nid, nid=nid, kw_nid=kw_nid)
+    if fidx < 0 or fidx >= int(sd.field_len):
+        return False
+    ft = int(ic.fields[int(sd.field_start) + fidx].ty)
+    if is_owned_ty(ic, ft):
+        return _is_bound_owned_node(src=src, ctx=ctx, ic=ic, nid=call_nid, parent=parent)
+    return False
+
+
+def _is_bound_owned_node(src, ctx, ic, nid, parent) -> bool:
+    par = int(parent[nid])
+    if par < 0:
+        return False
+    pnd = ctx.nodes[par]
+    ptg = int(pnd.tag)
+    if ptg == ND_RETURN:
+        return True
+    if ptg == ND_ASSIGN and int(pnd.b) == nid:
+        ttg = int(ctx.nodes[int(pnd.a)].tag)
+        return ttg == ND_NAME or ttg == ND_ATTR
+    if ptg == ND_TUPLE:
+        gpar = int(parent[par])
+        if gpar >= 0 and int(ctx.nodes[gpar].tag) == ND_ASSIGN and int(ctx.nodes[gpar].b) == par:
+            return _is_parallel_assign_targets(ctx=ctx, tnid=int(ctx.nodes[gpar].a), nvals=int(pnd.extra_len))
+    kw_nid = -1
+    if ptg == ND_KW_ARG and int(pnd.a) == nid:
+        kw_nid = par
+        par = int(parent[par])
+        if par < 0:
+            return False
+    return _is_bound_in_struct_ctor(src=src, ctx=ctx, ic=ic, call_nid=par, nid=nid, kw_nid=kw_nid, parent=parent)
+
+
+def _is_e072_candidate(src, ctx, ic, nid, parent) -> bool:
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_BINOP:
+        if int(nd.tok_idx) < 0 or int(ctx.toks[int(nd.tok_idx)].kind) != TK_PLUS:
+            return False
+    elif tg == ND_CALL:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == "mut":
+            return False
+    else:
+        return False
+    nt = int(ic.expr_ty[nid])
+    if not (nt == TY_STRING or nt == TY_BYTES or is_handle_ty(nt) or (is_struct_ty(nt) and struct_has_owned(ic, nt - TY_STRUCT_BASE))):
+        return False
+    par = int(parent[nid])
+    if tg == ND_BINOP and par >= 0 and int(ctx.nodes[par].tag) == ND_BINOP:
+        pnd = ctx.nodes[par]
+        if int(pnd.tok_idx) >= 0 and int(ctx.toks[int(pnd.tok_idx)].kind) == TK_PLUS and int(ic.expr_ty[par]) == TY_STRING:
+            return False
+    return not _is_bound_owned_node(src=src, ctx=ctx, ic=ic, nid=nid, parent=parent)
+
+
+def collect_e072_nodes(src, ctx, ic, out_nodes) -> void:
+    """Append all AST node IDs that violate PA_E072 across every function in `ic`."""
+    nn = len(ctx.nodes)
+    parent = [int32(-1)] * 0
+    for _ in range(nn):
+        parent.append(int32(-1))
+    for fi in range(len(ic.funcs)):
+        fn_nid = int(ic.funcs[fi].node_id)
+        _record_parents_in_fn(ctx=ctx, fn_nid=fn_nid, parent=mut(parent))
+    for nid in range(nn):
+        if int(parent[nid]) >= 0 and _is_e072_candidate(src=src, ctx=ctx, ic=ic, nid=nid, parent=parent):
+            out_nodes.append(int32(nid))
+
+
+def collect_entry_e072_keys(src, ctx, ic, entry_mstart, entry_mend, out_keys) -> void:
+    """Populate `out_keys` with `(orig_line * 100000 + col * 100 + tag)` for entry-file PA_E072 nodes."""
+    nodes = [int32(0)] * 0
+    collect_e072_nodes(src=src, ctx=ctx, ic=ic, out_nodes=mut(nodes))
+    for raw_nid in nodes:
+        nd = ctx.nodes[int(raw_nid)]
+        ln = int(nd.line)
+        if ln >= entry_mstart and ln <= entry_mend:
+            orig_ln = ln - entry_mstart + 1
+            key = orig_ln * 100000 + int(nd.col) * 100 + int(nd.tag)
+            out_keys.set(key, 1)
+
+
+def check_borrow_safety(src, ctx, ic, vctx) -> void:
+    """Run PA_E040, PA_E041 (disjoint struct-field), and PA_E072 checks over `ic`."""
+    meta = _build_borrow_meta(src=src, ctx=ctx, ic=ic)
+    for fi in range(len(ic.funcs)):
+        _check_fn_e040(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fi=fi, meta=meta)
+        _check_fn_e041(src=src, ctx=ctx, ic=ic, vctx=mut(vctx), fi=fi, meta=meta)
+    e072_nodes = [int32(0)] * 0
+    collect_e072_nodes(src=src, ctx=ctx, ic=ic, out_nodes=mut(e072_nodes))
+    for nid in e072_nodes:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=int(nid), code_id=DG_E072, is_err=1, val_a=0)

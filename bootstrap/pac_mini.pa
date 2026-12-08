@@ -25,6 +25,7 @@ from libpa.json import (
     jw_str_field,
     jw_view,
 )
+from libpa.map import map_int_int
 from libpa.path import path_basename
 from libpa.process import (
     proc_arg,
@@ -41,14 +42,15 @@ from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
 from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
-from pa_autofix import autofix_source
+from pa_autofix import autofix_source, autofix_temp_raii
+from pa_borrow import check_borrow_safety, collect_entry_e072_keys
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
 from pa_dev_codegen import try_build_dev_fast_elf64
 from pa_diag_fmt import emit_check_output
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
-from pa_loader import load_program, sourcemap_file, sourcemap_line
+from pa_loader import entry_mend, entry_mstart, load_program, sourcemap_file, sourcemap_line
 from pa_parse import parse_source
 from pa_paths import find_asset, find_clang_bin, find_interop_inc, find_ir2obj_bin, resolve_exe_dir
 from pa_tinyc import compile_tinyc_to_elf64
@@ -405,25 +407,71 @@ def link_with_ir2obj(opts, ir2obj_bin, cc_bin, ll_path, wrap_c, rt_path, stdlib_
     return 0
 
 
-def run_check_cmd(opts, in_path) -> int:
+def _filter_dep_warnings(in_path, loaded, strict, vctx) -> void:
+    if strict or len(vctx.diags) == 0:
+        return
+    kept = [vctx.diags[0]] * 0
+    for d in vctx.diags:
+        if int(d.is_error) == 1 or sourcemap_file(loaded, int(d.line), in_path) == in_path:
+            kept.append(d)
+    vctx.diags.clear()
+    for d in kept:
+        vctx.diags.append(d)
+
+
+def _apply_all_autofixes(in_path, inc_dir, stdlib_dir, strict) -> int:
+    fixed_cnt = 0
+    src0 = fs_read_text(in_path)
+    pctx0 = parse_source(src0)
+    vctx0 = validate_ast(src=src0, path=in_path, ctx=pctx0, strict=strict)
+    fx0 = autofix_source(src=src0, ctx=pctx0, vctx=vctx0)
+    if fx0.applied > 0:
+        fixed_cnt = fixed_cnt + fx0.applied
+        fs_write_text(in_path, fx0.source)
+    for _ in range(3):
+        loaded_f = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
+        mpctx = parse_source(loaded_f.merged_src)
+        if len(mpctx.errors) > 0:
+            break
+        mic = infer_module(loaded_f.merged_src, mpctx)
+        ekeys = map_int_int()
+        collect_entry_e072_keys(
+            src=loaded_f.merged_src,
+            ctx=mpctx,
+            ic=mic,
+            entry_mstart=entry_mstart(loaded_f),
+            entry_mend=entry_mend(loaded_f),
+            out_keys=mut(ekeys),
+        )
+        if len(ekeys) == 0:
+            break
+        cur_src = fs_read_text(in_path)
+        cur_pctx = parse_source(cur_src)
+        fxt = autofix_temp_raii(src=cur_src, ctx=cur_pctx, e072_keys=ekeys)
+        if fxt.applied == 0:
+            break
+        fixed_cnt = fixed_cnt + fxt.applied
+        fs_write_text(in_path, fxt.source)
+    return fixed_cnt
+
+
+def run_check_cmd(opts, in_path, inc_dir, stdlib_dir) -> int:
     strict = int(opts.strict_mode) == 1
     do_fix = int(opts.fix_mode)
     ai_d = int(opts.ai_diag)
     comp = int(opts.compact_out)
     mt = int(opts.max_tickets)
-    src = fs_read_text(in_path)
-    pctx = parse_source(src)
-    vctx = validate_ast(src=src, path=in_path, ctx=pctx, strict=strict)
     fixed_cnt = 0
     if do_fix == 1:
-        fx = autofix_source(src=src, ctx=pctx, vctx=vctx)
-        if fx.applied > 0:
-            fixed_cnt = fx.applied
-            fs_write_text(in_path, fx.source)
-            pctx2 = parse_source(fx.source)
-            vctx2 = validate_ast(src=fx.source, path=in_path, ctx=pctx2, strict=strict)
-            return emit_check_output(in_path=in_path, vctx=vctx2, fixed_cnt=fixed_cnt, ai_diag=ai_d, compact=comp, max_tickets=mt)
-    return emit_check_output(in_path=in_path, vctx=vctx, fixed_cnt=fixed_cnt, ai_diag=ai_d, compact=comp, max_tickets=mt)
+        fixed_cnt = _apply_all_autofixes(in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, strict=strict)
+    loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
+    pctx = parse_source(loaded.merged_src)
+    vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=strict)
+    if len(pctx.errors) == 0:
+        ic = infer_module(loaded.merged_src, pctx)
+        check_borrow_safety(src=loaded.merged_src, ctx=pctx, ic=ic, vctx=mut(vctx))
+    _filter_dep_warnings(in_path=in_path, loaded=loaded, strict=strict, vctx=mut(vctx))
+    return emit_check_output(in_path=in_path, loaded=loaded, vctx=vctx, fixed_cnt=fixed_cnt, ai_diag=ai_d, compact=comp, max_tickets=mt)
 
 
 def run_bench(in_path, inc_dir, stdlib_dir, iters) -> int:
@@ -624,6 +672,9 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)
+    check_borrow_safety(src=loaded.merged_src, ctx=pctx, ic=ic, vctx=mut(vctx))
+    if emit_diag_errors(in_path, loaded, vctx) > 0:
+        return 1
     fast_rc = _try_fast_compile(opts=opts, loaded=loaded, pctx=pctx, ic=ic, out_path=out_path)
     if fast_rc >= 0:
         return fast_rc
@@ -726,7 +777,7 @@ def _dispatch_cmd(opts, argc, inc_dir, stdlib_dir) -> int:
         csrc = fs_read_text(in_path)
         return compile_tinyc_to_elf64(src=csrc, out_path=_opt_str(int(opts.out_idx), "a.out"))
     if ck == CMD_CHECK:
-        return run_check_cmd(opts=opts, in_path=in_path)
+        return run_check_cmd(opts=opts, in_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     if ck == CMD_SIG:
         return run_sig_cmd(target=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, as_json=int(opts.json_out))
     if ck == CMD_RUN:
