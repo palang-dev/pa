@@ -20,7 +20,7 @@ Implements core `pac check` rules directly on Flat AST pools:
 from libpa.io import fs_exists
 from libpa.map import map_int_int, map_str_int
 from libpa.path import path_dirname, path_join
-from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign, check_iter_mutation, check_parallel_races
+from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign_with, check_iter_mutation_with, check_parallel_races
 from pa_tables import sym_clear, sym_has, sym_new, sym_set
 from pa_ast import (
     KW_AS,
@@ -444,21 +444,17 @@ def direct_mut_mask(src, ctx, fn_nid) -> int:
     return mask
 
 
-def propagate_mut_call(src, ctx, vctx, fn_nid, call_nid, mask) -> int:
+def _record_mut_call_edges(src, ctx, vctx, fi, fn_nid, call_nid, e_caller, e_callee, e_cp, e_rp) -> void:
     nd = ctx.nodes[call_nid]
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) != ND_NAME:
-        return mask
+        return
     cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
-    if not vctx.fn_index.has(cname):
-        return mask
-    cidx = vctx.fn_index[cname]
-    cmask = vctx.funcs[cidx].mut_mask
-    if cmask == 0:
-        return mask
+    cidx = vctx.fn_index.get(cname, -1)
+    if cidx < 0:
+        return
     cfn_nid = int(vctx.funcs[cidx].node_id)
     ex = int(nd.extra_start)
-    out = mask
     pos_i = 0
     for i in range(int(nd.extra_len)):
         aid = int(ctx.extra[ex + i])
@@ -470,83 +466,85 @@ def propagate_mut_call(src, ctx, vctx, fn_nid, call_nid, mask) -> int:
             val_id = int(and_.a)
         else:
             pos_i = pos_i + 1
-        if p_idx >= 0 and p_idx < 62 and ((cmask >> p_idx) & 1) == 1 and is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+        if p_idx >= 0 and p_idx < 62 and is_mut_call_node(src=src, ctx=ctx, nid=val_id):
             inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
             rt = root_name_tok(ctx, inner)
             if rt >= 0:
                 caller_pi = param_index_of(src=src, ctx=ctx, fn_nid=fn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=rt))
                 if caller_pi >= 0 and caller_pi < 62:
-                    out = out | (1 << caller_pi)
-    return out
+                    e_caller.append(int32(fi))
+                    e_callee.append(int32(cidx))
+                    e_cp.append(int32(p_idx))
+                    e_rp.append(int32(caller_pi))
 
 
-def _call_has_mut_arg(src, ctx, call_nid) -> bool:
-    nd = ctx.nodes[call_nid]
-    ex = int(nd.extra_start)
-    for i in range(int(nd.extra_len)):
-        aid = int(ctx.extra[ex + i])
-        and_ = ctx.nodes[aid]
-        vid = int(and_.a) if int(and_.tag) == ND_KW_ARG else aid
-        if is_mut_call_node(src=src, ctx=ctx, nid=vid):
-            return True
-    return False
-
-
-def _scan_fn_direct_mut_and_calls(src, ctx, fn_nid, mc_fn, mc_call, fi) -> int:
+def _scan_fn_direct_mut_and_edges(src, ctx, vctx, fn_nid, fi, work_stack, e_caller, e_callee, e_cp, e_rp) -> int:
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
     total = int(fn.extra_len)
-    stack = [0] * 0
+    work_stack.clear()
     for i in range(pcount, total):
-        stack.append(int(ctx.extra[ex + i]))
+        work_stack.append(int(ctx.extra[ex + i]))
     mask = 0
-    while len(stack) > 0:
-        nid = stack.pop()
+    while len(work_stack) > 0:
+        nid = work_stack.pop()
         nd = ctx.nodes[nid]
         tg = int(nd.tag)
         if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
             mask = mark_target_mut(src=src, ctx=ctx, fn_nid=fn_nid, tgt_nid=int(nd.a), mask=mask)
         elif tg == ND_CALL:
             mask = direct_call_mut_mask(src=src, ctx=ctx, fn_nid=fn_nid, call_nid=nid, mask=mask)
-            if pcount > 0 and int(ctx.nodes[int(nd.a)].tag) == ND_NAME and _call_has_mut_arg(src=src, ctx=ctx, call_nid=nid):
-                mc_fn.append(int32(fi))
-                mc_call.append(int32(nid))
-        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+            if pcount > 0:
+                _record_mut_call_edges(
+                    src=src,
+                    ctx=ctx,
+                    vctx=vctx,
+                    fi=fi,
+                    fn_nid=fn_nid,
+                    call_nid=nid,
+                    e_caller=mut(e_caller),
+                    e_callee=mut(e_callee),
+                    e_cp=mut(e_cp),
+                    e_rp=mut(e_rp),
+                )
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(work_stack))
     return mask
 
 
 def compute_all_mut_masks(src, ctx, vctx) -> void:
     nf = len(vctx.funcs)
-    mc_fn = [int32(0)] * 0
-    mc_call = [int32(0)] * 0
+    e_caller = [int32(0)] * 0
+    e_callee = [int32(0)] * 0
+    e_cp = [int32(0)] * 0
+    e_rp = [int32(0)] * 0
+    work_stack = [0] * 0
     for fi in range(nf):
-        vctx.funcs[fi].mut_mask = _scan_fn_direct_mut_and_calls(
+        vctx.funcs[fi].mut_mask = _scan_fn_direct_mut_and_edges(
             src=src,
             ctx=ctx,
+            vctx=vctx,
             fn_nid=int(vctx.funcs[fi].node_id),
-            mc_fn=mut(mc_fn),
-            mc_call=mut(mc_call),
             fi=fi,
+            work_stack=mut(work_stack),
+            e_caller=mut(e_caller),
+            e_callee=mut(e_callee),
+            e_cp=mut(e_cp),
+            e_rp=mut(e_rp),
         )
-    nc = len(mc_call)
+    ne = len(e_caller)
     changed = True
     while changed:
         changed = False
-        for k in range(nc):
-            fi = int(mc_fn[k])
-            old_m = vctx.funcs[fi].mut_mask
-            new_m = propagate_mut_call(
-                src=src,
-                ctx=ctx,
-                vctx=vctx,
-                fn_nid=int(vctx.funcs[fi].node_id),
-                call_nid=int(mc_call[k]),
-                mask=old_m,
-            )
-            if new_m != old_m:
-                vctx.funcs[fi].mut_mask = new_m
-                changed = True
+        for k in range(ne):
+            cmask = vctx.funcs[int(e_callee[k])].mut_mask
+            if ((cmask >> int(e_cp[k])) & 1) != 0:
+                fi = int(e_caller[k])
+                bit = 1 << int(e_rp[k])
+                old_m = vctx.funcs[fi].mut_mask
+                if (old_m & bit) == 0:
+                    vctx.funcs[fi].mut_mask = old_m | bit
+                    changed = True
 
 
 # ---- Readability metrics on Flat AST -------------------------------------
@@ -563,15 +561,24 @@ def is_stmt_tag(tg) -> bool:
 def count_boolops_in_expr(ctx, expr_nid) -> int:
     if expr_nid < 0:
         return 0
-    stack = [0] * 0
-    stack.append(expr_nid)
-    cnt = 0
-    while len(stack) > 0:
-        nid = stack.pop()
-        if int(ctx.nodes[nid].tag) == ND_BOOLOP:
-            cnt = cnt + 1
-        push_expr_children(ctx=ctx, nid=nid, stack=mut(stack))
-    return cnt
+    nd = ctx.nodes[expr_nid]
+    tg = int(nd.tag)
+    if tg == ND_BOOLOP:
+        return 1 + count_boolops_in_expr(ctx, int(nd.a)) + count_boolops_in_expr(ctx, int(nd.b))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_SUBSCRIPT:
+        return count_boolops_in_expr(ctx, int(nd.a)) + count_boolops_in_expr(ctx, int(nd.b))
+    if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG:
+        return count_boolops_in_expr(ctx, int(nd.a))
+    if tg == ND_IFEXP:
+        c = count_boolops_in_expr(ctx, int(nd.a)) + count_boolops_in_expr(ctx, int(nd.b))
+        return c + (count_boolops_in_expr(ctx, int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) >= 1 else 0)
+    if tg == ND_CALL or tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
+        c = count_boolops_in_expr(ctx, int(nd.a)) if tg == ND_CALL else 0
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            c = c + count_boolops_in_expr(ctx, int(ctx.extra[ex + i]))
+        return c
+    return 0
 
 
 def is_guard_if_node(ctx, nid, allow_loop_ctrl) -> bool:
@@ -700,34 +707,36 @@ def calc_nesting_single_if(ctx, if_nid, depth) -> NestRes:
 
 # ---- Per-call, per-node, per-import, per-function checks -----------------
 
+def _call_arg_root_tok(src, ctx, aid) -> int:
+    val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+    if is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+        inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
+        return int(ctx.nodes[inner].tok_idx) if int(ctx.nodes[inner].tag) == ND_NAME else -1
+    return int(ctx.nodes[val_id].tok_idx) if int(ctx.nodes[val_id].tag) == ND_NAME else -1
+
+
 def check_call_alias(src, ctx, vctx, call_nid) -> void:
     nd = ctx.nodes[call_nid]
     ex = int(nd.extra_start)
     nargs = int(nd.extra_len)
     if nargs < 2:
         return
-    mut_toks = [0] * 0
-    all_toks = [0] * 0
     for i in range(nargs):
         aid = int(ctx.extra[ex + i])
         val_id = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
-        if is_mut_call_node(src=src, ctx=ctx, nid=val_id):
-            inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
-            if int(ctx.nodes[inner].tag) == ND_NAME:
-                rt = int(ctx.nodes[inner].tok_idx)
-                mut_toks.append(rt)
-                all_toks.append(rt)
-        elif int(ctx.nodes[val_id].tag) == ND_NAME:
-            all_toks.append(int(ctx.nodes[val_id].tok_idx))
-    for mt in mut_toks:
-        mname = tok_text(src=src, ctx=ctx, tok_idx=mt)
-        hits = 0
-        for at in all_toks:
-            if tok_text(src=src, ctx=ctx, tok_idx=at) == mname:
-                hits = hits + 1
-        if hits > 1:
-            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E089, is_err=1, val_a=0)
-            return
+        if not is_mut_call_node(src=src, ctx=ctx, nid=val_id):
+            continue
+        inner = int(ctx.extra[int(ctx.nodes[val_id].extra_start)])
+        if int(ctx.nodes[inner].tag) != ND_NAME:
+            continue
+        mname = tok_text(src=src, ctx=ctx, tok_idx=int(ctx.nodes[inner].tok_idx))
+        for j in range(nargs):
+            if j == i:
+                continue
+            rt = _call_arg_root_tok(src=src, ctx=ctx, aid=int(ctx.extra[ex + j]))
+            if rt >= 0 and tok_text(src=src, ctx=ctx, tok_idx=rt) == mname:
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E089, is_err=1, val_a=0)
+                return
 
 
 def check_local_call_rules(src, ctx, vctx, call_nid, cname) -> void:
@@ -869,15 +878,15 @@ def check_func_sig(src, ctx, vctx, fn_nid, is_exp) -> void:
     check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(fn.b))
 
 
-def check_func_body_nodes(src, ctx, vctx, fn_nid) -> void:
+def check_func_body_nodes(src, ctx, vctx, fn_nid, work_stack) -> void:
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
-    stack = [0] * 0
+    work_stack.clear()
     for i in range(pcount, int(fn.extra_len)):
-        stack.append(int(ctx.extra[ex + i]))
-    while len(stack) > 0:
-        nid = stack.pop()
+        work_stack.append(int(ctx.extra[ex + i]))
+    while len(work_stack) > 0:
+        nid = work_stack.pop()
         tg = int(ctx.nodes[nid].tag)
         if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF or tg == ND_BANNED:
             emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E003, is_err=1, val_a=0)
@@ -890,10 +899,10 @@ def check_func_body_nodes(src, ctx, vctx, fn_nid) -> void:
             check_call_node(src=src, ctx=ctx, vctx=mut(vctx), call_nid=nid)
         elif tg == ND_SUBSCRIPT:
             check_subscript_neg_idx(ctx=ctx, vctx=mut(vctx), sub_nid=nid)
-        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(work_stack))
 
 
-def check_one_func(src, ctx, vctx, fm) -> void:
+def check_one_func(src, ctx, vctx, fm, work_stack, da_locals, da_reported, scodes, slines) -> void:
     fn_nid = int(fm.node_id)
     fn = ctx.nodes[fn_nid]
     check_func_sig(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid, is_exp=(int(fm.dec_flags) & DEC_EXPORT) != 0)
@@ -914,11 +923,20 @@ def check_one_func(src, ctx, vctx, fm) -> void:
         emit_diag(vctx=mut(vctx), code_id=DG_E062, is_err=1, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
     elif nr.depth > WARN_NESTING:
         emit_diag(vctx=mut(vctx), code_id=DG_W062, is_err=0, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
-    check_func_body_nodes(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid)
-    scodes = [0] * 0
-    slines = [0] * 0
-    check_iter_mutation(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(scodes), out_lines=mut(slines))
-    check_definite_assign(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(scodes), out_lines=mut(slines))
+    check_func_body_nodes(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid, work_stack=mut(work_stack))
+    scodes.clear()
+    slines.clear()
+    check_iter_mutation_with(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(scodes), out_lines=mut(slines), work_stack=mut(work_stack))
+    check_definite_assign_with(
+        src=src,
+        ctx=ctx,
+        fn_nid=fn_nid,
+        out_codes=mut(scodes),
+        out_lines=mut(slines),
+        local_map=mut(da_locals),
+        reported=mut(da_reported),
+        work_stack=mut(work_stack),
+    )
     check_parallel_races(src=src, ctx=ctx, fn_nid=fn_nid, is_par_fn=(int(fm.dec_flags) & DEC_PARALLEL) != 0, out_codes=mut(scodes), out_lines=mut(slines))
     for si in range(len(scodes)):
         emit_diag(vctx=mut(vctx), code_id=scodes[si], is_err=1, line=slines[si], col=1, val_a=0, n_start=int(fm.name_start), n_len=int(fm.name_len))
@@ -1139,7 +1157,7 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
     compute_all_mut_masks(src=src, ctx=ctx, vctx=mut(vctx))
 
     file_dir = path_dirname(path)
-    globals_map = sym_new(1024)
+    globals_map = sym_new(4096)
     has_star = False
     if len(ctx.nodes) > 0:
         mod_nd = ctx.nodes[len(ctx.nodes) - 1]
@@ -1158,12 +1176,26 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
                 elif tg == ND_DICT_SET:
                     emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sid, code_id=DG_E031, is_err=1, val_a=0)
 
-    locals_map = sym_new(64)
+    locals_map = sym_new(128)
+    da_locals = sym_new(128)
+    da_reported = map_int_int()
     seen = sym_new(16)
     work_stack = [0] * 0
+    scodes = [0] * 0
+    slines = [0] * 0
     for fi in range(len(vctx.funcs)):
         fm = vctx.funcs[fi]
-        check_one_func(src=src, ctx=ctx, vctx=mut(vctx), fm=fm)
+        check_one_func(
+            src=src,
+            ctx=ctx,
+            vctx=mut(vctx),
+            fm=fm,
+            work_stack=mut(work_stack),
+            da_locals=mut(da_locals),
+            da_reported=mut(da_reported),
+            scodes=mut(scodes),
+            slines=mut(slines),
+        )
         if not has_star:
             check_func_undef_names(
                 src=src,

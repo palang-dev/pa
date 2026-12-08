@@ -230,7 +230,23 @@ def _emit_vec_new_list(src, ctx, ic, dcg, nd) -> void:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=eid)
         x64_mov_rr(mut(dcg.buf), RSI, RAX)
         x64_load_mem64(mut(dcg.buf), RDI, 4, 0)
-        x64_call_name(mut(dcg.buf), "__rt_sb_push_byte" if is_u8 else "__rt_vec_push")
+        if is_u8:
+            x64_call_name(mut(dcg.buf), "__rt_sb_push_byte")
+        else:
+            lbl_slow = x64_new_lbl(mut(dcg.buf))
+            lbl_done = x64_new_lbl(mut(dcg.buf))
+            x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
+            x64_load_mem64(mut(dcg.buf), RDX, RDI, 16)
+            x64_cmp_rr(mut(dcg.buf), RCX, RDX)
+            x64_jcc(mut(dcg.buf), CC_GE, lbl_slow)
+            x64_load_mem64(mut(dcg.buf), RDX, RDI, 0)
+            x64_store_indexed64(mut(dcg.buf), RDX, RCX, RSI)
+            x64_add_ri(mut(dcg.buf), RCX, 1)
+            x64_store_mem64(mut(dcg.buf), RDI, 8, RCX)
+            x64_jmp(mut(dcg.buf), lbl_done)
+            x64_bind_lbl(mut(dcg.buf), lbl_slow)
+            x64_call_name(mut(dcg.buf), "__rt_vec_push")
+            x64_bind_lbl(mut(dcg.buf), lbl_done)
     x64_pop(mut(dcg.buf), RAX)
 
 
@@ -338,8 +354,31 @@ def _emit_vec_elem_load(src, ctx, ic, dcg, sub_nd) -> void:
             base = RCX
         x64_load_indexed64(mut(dcg.buf), RAX, base, RAX)
         return
-    _emit_vec_elem_addr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
-    x64_load_mem64(mut(dcg.buf), RAX, RAX, 0)
+    _emit_vec_elem_checked_hdr_idx(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
+    x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
+    x64_load_indexed64(mut(dcg.buf), RAX, RCX, RAX)
+
+
+def _emit_vec_elem_checked_hdr_idx(src, ctx, ic, dcg, sub_nd) -> void:
+    """Evaluate `vec` -> RDI and `idx` -> RAX with single-branch unsigned bounds check."""
+    if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.b)):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
+        x64_mov_rr(mut(dcg.buf), RDI, RAX)
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b), dst_reg=RAX)
+    elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.a)):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
+        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a), dst_reg=RDI)
+    else:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
+        x64_push(mut(dcg.buf), RAX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
+        x64_pop(mut(dcg.buf), RDI)
+    lbl_ok = x64_new_lbl(mut(dcg.buf))
+    x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
+    x64_cmp_rr(mut(dcg.buf), RAX, RCX)
+    x64_jcc(mut(dcg.buf), CC_B, lbl_ok)
+    x64_call_name(mut(dcg.buf), "__rt_fault_oob")
+    x64_bind_lbl(mut(dcg.buf), lbl_ok)
 
 
 def _emit_vec_elem_store_rax(src, ctx, ic, dcg, sub_nd) -> void:
@@ -366,25 +405,7 @@ def _emit_vec_elem_store_rax(src, ctx, ic, dcg, sub_nd) -> void:
 
 def _emit_vec_elem_addr(src, ctx, ic, dcg, sub_nd) -> void:
     """Compute address of `vec[idx]` into RAX with dev-mode bounds check."""
-    if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.b)):
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
-        x64_mov_rr(mut(dcg.buf), RDI, RAX)
-        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b), dst_reg=RAX)
-    elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.a)):
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
-        _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a), dst_reg=RDI)
-    else:
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
-        x64_push(mut(dcg.buf), RAX)
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
-        x64_pop(mut(dcg.buf), RDI)
-    # RDI = hdr, RAX = idx (unsigned idx < len proves 0 <= idx < len in 1 branch)
-    lbl_ok = x64_new_lbl(mut(dcg.buf))
-    x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
-    x64_cmp_rr(mut(dcg.buf), RAX, RCX)
-    x64_jcc(mut(dcg.buf), CC_B, lbl_ok)
-    x64_call_name(mut(dcg.buf), "__rt_fault_oob")
-    x64_bind_lbl(mut(dcg.buf), lbl_ok)
+    _emit_vec_elem_checked_hdr_idx(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sub_nd=sub_nd)
     x64_load_mem64(mut(dcg.buf), RCX, RDI, 0)
     x64_shl_imm(mut(dcg.buf), RAX, 3)
     x64_add_rr(mut(dcg.buf), RAX, RCX)
@@ -470,7 +491,23 @@ def _emit_dev_method_call(src, ctx, ic, dcg, nd) -> void:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=val_nid)
             x64_mov_rr(mut(dcg.buf), RSI, RAX)
             x64_pop(mut(dcg.buf), RDI)
-        x64_call_name(mut(dcg.buf), "__rt_sb_push_byte" if is_u8 else "__rt_vec_push")
+        if is_u8:
+            x64_call_name(mut(dcg.buf), "__rt_sb_push_byte")
+        else:
+            lbl_slow = x64_new_lbl(mut(dcg.buf))
+            lbl_done = x64_new_lbl(mut(dcg.buf))
+            x64_load_mem64(mut(dcg.buf), RCX, RDI, 8)
+            x64_load_mem64(mut(dcg.buf), RDX, RDI, 16)
+            x64_cmp_rr(mut(dcg.buf), RCX, RDX)
+            x64_jcc(mut(dcg.buf), CC_GE, lbl_slow)
+            x64_load_mem64(mut(dcg.buf), RDX, RDI, 0)
+            x64_store_indexed64(mut(dcg.buf), RDX, RCX, RSI)
+            x64_add_ri(mut(dcg.buf), RCX, 1)
+            x64_store_mem64(mut(dcg.buf), RDI, 8, RCX)
+            x64_jmp(mut(dcg.buf), lbl_done)
+            x64_bind_lbl(mut(dcg.buf), lbl_slow)
+            x64_call_name(mut(dcg.buf), "__rt_vec_push")
+            x64_bind_lbl(mut(dcg.buf), lbl_done)
     elif meth == "pop":
         lbl_ok = x64_new_lbl(mut(dcg.buf))
         x64_load_mem64(mut(dcg.buf), RCX, RAX, 8)
@@ -779,7 +816,7 @@ def _emit_dev_prim_rt_call(src, ctx, ic, dcg, cnm, ex, nargs) -> int:
         rt = "__rt_bytes_i32_at"
     elif cnm == "__pa_bytes_f32_at":
         rt = "__rt_bytes_f32_at"
-    elif cnm == "__pa_bytes_f64_at":
+    elif cnm == "__pa_bytes_f64_at" or cnm == "__pa_bytes_i64_at":
         rt = "__rt_bytes_f64_at"
     elif cnm == "__pa_bytes_find":
         rt = "__rt_str_find"
@@ -1093,7 +1130,7 @@ def _load_direct_arg(src, ctx, ic, dcg, nid, dst_reg) -> void:
 
 
 def _try_emit_inline_call(src, ctx, ic, dcg, ordered, fi) -> int:
-    if dcg.inl_depth >= 1 or dcg.opt.is_leaf == 1 or int(dcg.inline_ok[fi]) == 0:
+    if dcg.inl_depth >= 3 or dcg.opt.is_leaf == 1 or int(dcg.inline_ok[fi]) == 0:
         return 0
     sig = ic.funcs[fi]
     pc = int(sig.param_len)
@@ -1192,6 +1229,8 @@ def _resolve_fast_rt_hook(ic, cnm, fi, nargs) -> str_view:
     p0_ty = int(ic.params[int(sig.param_start)].ty)
     if base == "_sym_hash" and nargs == 1 and is_str_ty(p0_ty):
         return "__rt_sym_hash"
+    if base == "_sym_find_slot" and nargs == 3 and is_struct_ty(p0_ty) and is_str_ty(int(ic.params[int(sig.param_start) + 1].ty)):
+        return "__rt_sym_find_slot"
     if base == "json_i64" and nargs == 2 and p0_ty == TY_JSON_DOC:
         return "__rt_json_i64"
     if base == "parse_i64_slice" and nargs == 3 and _is_byte_seq_ty(p0_ty):

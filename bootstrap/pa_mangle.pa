@@ -1,7 +1,7 @@
 """Stage 5 Bootstrap pure-Pa token-stream module mangler for symbol & namespace isolation."""
 
-from libpa.map import map_str_int
 from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
+from pa_tables import SymTab, sym_clear, sym_has, sym_new, sym_set
 from pa_ast import (
     KW_CLASS,
     KW_DEF,
@@ -44,8 +44,8 @@ def make_mangled_name(mid, sym) -> String:
     return sb_to_str(sb)
 
 
-def _collect_own_defs(src, pctx, mid) -> Map[str_view, int]:
-    defs = map_str_int()
+def _collect_own_defs(src, pctx, mid) -> SymTab:
+    defs = sym_new(128)
     if mid < 0 or len(pctx.nodes) == 0:
         return defs
     mod = pctx.nodes[len(pctx.nodes) - 1]
@@ -56,18 +56,18 @@ def _collect_own_defs(src, pctx, mid) -> Map[str_view, int]:
         nd = pctx.nodes[int(pctx.extra[ex + i])]
         tg = int(nd.tag)
         if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
-            defs.set(_tt(src, pctx, int(nd.tok_idx)), 1)
+            sym_set(mut(defs), _tt(src, pctx, int(nd.tok_idx)), 1)
         elif tg == ND_ASSIGN:
             tnd = pctx.nodes[int(nd.a)]
             if int(tnd.tag) == ND_NAME:
-                defs.set(_tt(src, pctx, int(tnd.tok_idx)), 1)
+                sym_set(mut(defs), _tt(src, pctx, int(tnd.tok_idx)), 1)
     return defs
 
 
 def _add_target_to_shadow(src, pctx, tnid, shadow) -> void:
     tnd = pctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
-        shadow.set(_tt(src, pctx, int(tnd.tok_idx)), 1)
+        sym_set(mut(shadow), _tt(src, pctx, int(tnd.tok_idx)), 1)
     elif int(tnd.tag) == ND_TUPLE:
         ex = int(tnd.extra_start)
         for k in range(int(tnd.extra_len)):
@@ -98,22 +98,24 @@ def _collect_block_shadows(src, pctx, ex_start, ex_len, shadow) -> void:
             _collect_block_shadows(src=src, pctx=pctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), shadow=mut(shadow))
 
 
-def _populate_fn_shadow(src, pctx, name_ti, shadow) -> void:
-    shadow.clear()
+def _populate_fn_shadow(src, pctx, name_ti, mod_cur, shadow) -> int:
+    sym_clear(mut(shadow))
     if len(pctx.nodes) == 0:
-        return
+        return mod_cur
     mod = pctx.nodes[len(pctx.nodes) - 1]
     ex = int(mod.extra_start)
-    for i in range(int(mod.extra_len)):
+    nmod = int(mod.extra_len)
+    for i in range(mod_cur, nmod):
         nd = pctx.nodes[int(pctx.extra[ex + i])]
         if int(nd.tag) == ND_FUNC_DEF and int(nd.tok_idx) == name_ti:
             fex = int(nd.extra_start)
             pc = int(nd.a)
             for j in range(pc):
                 pnd = pctx.nodes[int(pctx.extra[fex + j])]
-                shadow.set(_tt(src, pctx, int(pnd.tok_idx)), 1)
+                sym_set(mut(shadow), _tt(src, pctx, int(pnd.tok_idx)), 1)
             _collect_block_shadows(src=src, pctx=pctx, ex_start=fex + pc, ex_len=int(nd.extra_len) - pc, shadow=mut(shadow))
-            return
+            return i + 1
+    return mod_cur
 
 
 def _skip_import_stmt_toks(pctx, i) -> int:
@@ -160,14 +162,14 @@ def _emit_ident_rewrite(src, pctx, i, mid, pdepth, own_defs, sym_aliases, shadow
     if next_k == TK_COLON and (prev_k == TK_NL or prev_k == TK_INDENT or prev_k == TK_LPAREN or prev_k == TK_COMMA):
         return pos
     is_def_hdr = prev_k == KW_DEF or prev_k == KW_CLASS
-    if (not is_def_hdr) and shadow.has(nm):
+    if (not is_def_hdr) and sym_has(shadow, nm):
         return pos
 
     if sym_aliases.has(nm) and not is_def_hdr:
         _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
         sb_push(mut(out), sym_aliases.get(nm, nm))
         return int(t.start) + int(t.length)
-    if mid >= 0 and own_defs.has(nm):
+    if mid >= 0 and sym_has(own_defs, nm):
         _flush_to(src=src, pos=pos, target=int(t.start), out=mut(out))
         sb_push(mut(out), "__pm")
         sb_push_int(mut(out), mid)
@@ -185,7 +187,7 @@ def _try_emit_qual_ref(src, pctx, i, mod_aliases, reexports, shadow, pos, out) -
     if int(pctx.toks[i + 1].kind) != TK_DOT or int(pctx.toks[i + 2].kind) != TK_IDENT:
         return -1
     nm = _tt(src, pctx, i)
-    if (not mod_aliases.has(nm)) or shadow.has(nm):
+    if (not mod_aliases.has(nm)) or sym_has(shadow, nm):
         return -1
     t = pctx.toks[i]
     attr_t = pctx.toks[i + 2]
@@ -222,10 +224,12 @@ def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, reexports, o
         return
 
     own_defs = _collect_own_defs(src, pctx, mid)
-    shadow = map_str_int()
+    shadow = sym_new(64)
+    has_mod_aliases = len(mod_aliases) > 0
     nt = len(pctx.toks)
     pos = 0
     pdepth = 0
+    mod_cur = 0
     i = 0
     while i < nt:
         t = pctx.toks[i]
@@ -245,24 +249,25 @@ def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, reexports, o
         elif k == TK_RPAREN and pdepth > 0:
             pdepth = pdepth - 1
         elif k == KW_DEF and i + 1 < nt and int(pctx.toks[i + 1].kind) == TK_IDENT:
-            _populate_fn_shadow(src=src, pctx=pctx, name_ti=i + 1, shadow=mut(shadow))
+            mod_cur = _populate_fn_shadow(src=src, pctx=pctx, name_ti=i + 1, mod_cur=mod_cur, shadow=mut(shadow))
         elif k == KW_CLASS and int(t.col) == 0:
-            shadow.clear()
+            sym_clear(mut(shadow))
         elif k == TK_IDENT:
-            qpos = _try_emit_qual_ref(
-                src=src,
-                pctx=pctx,
-                i=i,
-                mod_aliases=mod_aliases,
-                reexports=reexports,
-                shadow=shadow,
-                pos=pos,
-                out=mut(out),
-            )
-            if qpos >= 0:
-                pos = qpos
-                i = i + 3
-                continue
+            if has_mod_aliases:
+                qpos = _try_emit_qual_ref(
+                    src=src,
+                    pctx=pctx,
+                    i=i,
+                    mod_aliases=mod_aliases,
+                    reexports=reexports,
+                    shadow=shadow,
+                    pos=pos,
+                    out=mut(out),
+                )
+                if qpos >= 0:
+                    pos = qpos
+                    i = i + 3
+                    continue
             pos = _emit_ident_rewrite(
                 src=src,
                 pctx=pctx,

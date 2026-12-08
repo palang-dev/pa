@@ -29,6 +29,8 @@ from pa_x64_asm import (
     RT_ARGC,
     RT_HEAP_CUR,
     RT_HEAP_END,
+    RT_HEAP_LOCK,
+    RT_MT_ACTIVE,
     x64_add_ri,
     x64_add_rodata,
     x64_add_rodata_raw,
@@ -56,6 +58,7 @@ from pa_x64_asm import (
     x64_patch_ro_u64,
     x64_patch_u32,
     x64_patch_u64,
+    x64_pause,
     x64_pop,
     x64_prologue,
     x64_push,
@@ -64,12 +67,14 @@ from pa_x64_asm import (
     x64_sse_binop,
     x64_store_indexed64,
     x64_store_mem8,
+    x64_store_mem32_zero_r8,
     x64_store_mem64,
     x64_sub_ri,
     x64_sub_rr,
     x64_syscall,
     x64_test_rr,
     x64_u8,
+    x64_xchg_r8_disp_eax,
 )
 
 ELF_BASE_VADDR = 0x400000
@@ -299,30 +304,33 @@ def _emit_rt_print_f64(b) -> void:
     x64_epilogue(mut(b))
 
 
-def _emit_rt_alloc_and_faults(b) -> void:
-    # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): zero-frame leaf bump allocator via SYS_mmap(9)
-    sym_set(mut(b.fn_offs), "__rt_alloc", len(b.code))
-    sym_set(mut(b.fn_offs), "malloc", len(b.code))
-    x64_add_ri(mut(b), RDI, 7)
-    x64_mov_ri(mut(b), RCX, -8)
-    x64_u8(mut(b), 0x48)
-    x64_u8(mut(b), 0x21)
-    x64_u8(mut(b), 0xCF)
-    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+def _emit_rt_alloc_mt_and_grow(b, lbl_mt, lbl_grow) -> void:
+    # Thread-safe spinlock bump path (only entered once parallel(n) pool is active)
+    x64_bind_lbl(mut(b), lbl_mt)
+    lbl_spin = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_spin)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_xchg_r8_disp_eax(mut(b), RT_HEAP_LOCK)
+    lbl_got = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_got)
+    x64_pause(mut(b))
+    x64_jmp(mut(b), lbl_spin)
+    x64_bind_lbl(mut(b), lbl_got)
     x64_load_mem64(mut(b), RAX, R8, 0)
     x64_load_mem64(mut(b), R9, R8, 8)
     x64_mov_rr(mut(b), R10, RAX)
     x64_add_rr(mut(b), R10, RDI)
-    lbl_grow = x64_new_lbl(mut(b))
     x64_test_rr(mut(b), RAX, RAX)
     x64_jcc(mut(b), CC_E, lbl_grow)
     x64_cmp_rr(mut(b), R10, R9)
     x64_jcc(mut(b), CC_AE, lbl_grow)
     x64_store_mem64(mut(b), R8, 0, R10)
+    x64_store_mem32_zero_r8(mut(b), RT_HEAP_LOCK)
     x64_u8(mut(b), 0xC3)
 
     x64_bind_lbl(mut(b), lbl_grow)
-    x64_prologue(mut(b), 16)
+    x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     # chunk = max(16777216, nbytes + 4096) — demand-paged by Linux, 4x fewer SYS_mmap syscalls
     x64_mov_rr(mut(b), RSI, RDI)
@@ -341,6 +349,14 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_mov_ri(mut(b), R9, 0)
     x64_mov_ri(mut(b), RAX, 9)
     x64_syscall(mut(b))
+    # Hint THP (MADV_HUGEPAGE=14 via SYS_madvise=28) to collapse 4096 4KB faults into 8 2MB pages
+    x64_store_mem64(mut(b), RBP, -24, RAX)
+    x64_mov_rr(mut(b), RDI, RAX)
+    x64_load_mem64(mut(b), RSI, RBP, -16)
+    x64_mov_ri(mut(b), RDX, 14)
+    x64_mov_ri(mut(b), RAX, 28)
+    x64_syscall(mut(b))
+    x64_load_mem64(mut(b), RAX, RBP, -24)
     x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
     x64_load_mem64(mut(b), RDI, RBP, -8)
     x64_load_mem64(mut(b), RSI, RBP, -16)
@@ -350,7 +366,36 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_add_rr(mut(b), R9, RSI)
     x64_store_mem64(mut(b), R8, 0, R10)
     x64_store_mem64(mut(b), R8, 8, R9)
+    x64_store_mem32_zero_r8(mut(b), RT_HEAP_LOCK)
     x64_epilogue(mut(b))
+
+
+def _emit_rt_alloc_and_faults(b) -> void:
+    # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): zero-frame leaf bump allocator via SYS_mmap(9)
+    sym_set(mut(b.fn_offs), "__rt_alloc", len(b.code))
+    sym_set(mut(b.fn_offs), "malloc", len(b.code))
+    x64_add_ri(mut(b), RDI, 7)
+    x64_mov_ri(mut(b), RCX, -8)
+    x64_u8(mut(b), 0x48)
+    x64_u8(mut(b), 0x21)
+    x64_u8(mut(b), 0xCF)
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    lbl_mt = x64_new_lbl(mut(b))
+    x64_load_mem64(mut(b), RAX, R8, RT_MT_ACTIVE)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_mt)
+    x64_load_mem64(mut(b), RAX, R8, 0)
+    x64_load_mem64(mut(b), R9, R8, 8)
+    x64_mov_rr(mut(b), R10, RAX)
+    x64_add_rr(mut(b), R10, RDI)
+    lbl_grow = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_grow)
+    x64_cmp_rr(mut(b), R10, R9)
+    x64_jcc(mut(b), CC_AE, lbl_grow)
+    x64_store_mem64(mut(b), R8, 0, R10)
+    x64_u8(mut(b), 0xC3)
+    _emit_rt_alloc_mt_and_grow(mut(b), lbl_mt, lbl_grow)
 
     # free(ptr=rdi): no-op for dev bump allocator
     sym_set(mut(b.fn_offs), "free", len(b.code))

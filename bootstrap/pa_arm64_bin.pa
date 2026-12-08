@@ -15,6 +15,7 @@ from pa_arm64_asm import (
     A64_FP,
     A64_GE,
     A64_GT,
+    A64_HI,
     A64_LE,
     A64_LT,
     A64_NE,
@@ -56,13 +57,20 @@ from pa_arm64_asm import (
     a64_epilogue,
     a64_f64_binop,
     a64_f64_to_i64_x0,
+    a64_fcvt_d_s,
+    a64_fmov_x_d,
     a64_ldr,
+    a64_ldr_idx,
     a64_ldr_idx8,
+    a64_ldr_s_idx,
     a64_ldrb,
     a64_ldrb_idx,
+    a64_ldrh_idx,
+    a64_ldrsw_idx,
     a64_mov_ri,
     a64_mov_rr,
     a64_msub,
+    a64_mul,
     a64_neg,
     a64_new_lbl,
     a64_patch_adrp_pair,
@@ -664,6 +672,137 @@ def _emit_a64_rt_mmap_ro(b) -> void:
     a64_ret(mut(b))
 
 
+def _emit_a64_rt_bytes_at_readers(b) -> void:
+    # Zero-frame leaf zero-copy LE numeric readers: (buf=x0, off=x1) -> x0
+    # __rt_bytes_u16_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_u16_at", len(b.code))
+    lbl_o16 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_LT, lbl_o16)
+    a64_add_ri(mut(b), A64_X9, A64_X1, 2)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    a64_cmp_rr(mut(b), A64_X9, A64_X10)
+    a64_b_cond(mut(b), A64_GT, lbl_o16)
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldrh_idx(mut(b), A64_X0, A64_X9, A64_X1)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_o16)
+    a64_bl_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_i32_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_i32_at", len(b.code))
+    lbl_o32 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_LT, lbl_o32)
+    a64_add_ri(mut(b), A64_X9, A64_X1, 4)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    a64_cmp_rr(mut(b), A64_X9, A64_X10)
+    a64_b_cond(mut(b), A64_GT, lbl_o32)
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldrsw_idx(mut(b), A64_X0, A64_X9, A64_X1)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_o32)
+    a64_bl_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_f32_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_f32_at", len(b.code))
+    lbl_of32 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_LT, lbl_of32)
+    a64_add_ri(mut(b), A64_X9, A64_X1, 4)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    a64_cmp_rr(mut(b), A64_X9, A64_X10)
+    a64_b_cond(mut(b), A64_GT, lbl_of32)
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr_s_idx(mut(b), 0, A64_X9, A64_X1)
+    a64_fcvt_d_s(mut(b), 0, 0)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_of32)
+    a64_bl_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_f64_at (also handles __pa_bytes_i64_at: raw 64-bit LE load into X0)
+    sym_set(mut(b.fn_offs), "__rt_bytes_f64_at", len(b.code))
+    lbl_of64 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_LT, lbl_of64)
+    a64_add_ri(mut(b), A64_X9, A64_X1, 8)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    a64_cmp_rr(mut(b), A64_X9, A64_X10)
+    a64_b_cond(mut(b), A64_GT, lbl_of64)
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr_idx(mut(b), A64_X0, A64_X9, A64_X1)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_of64)
+    a64_bl_name(mut(b), "__rt_fault_oob")
+
+
+def _emit_a64_rt_parse_i64_slice(b) -> void:
+    # Zero-frame leaf __rt_parse_i64_slice(buf=x0, start=x1, end=x2) -> x0
+    sym_set(mut(b.fn_offs), "__rt_parse_i64_slice", len(b.code))
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    lbl_s0 = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_GE, lbl_s0)
+    a64_mov_ri(mut(b), A64_X1, 0)
+    a64_bind_lbl(mut(b), lbl_s0)
+    lbl_e0 = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X2, A64_X10)
+    a64_b_cond(mut(b), A64_LE, lbl_e0)
+    a64_mov_rr(mut(b), A64_X2, A64_X10)
+    a64_bind_lbl(mut(b), lbl_e0)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    lbl_ret = a64_new_lbl(mut(b))
+    lbl_ws = a64_new_lbl(mut(b))
+    lbl_sgn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_ws)
+    a64_cmp_rr(mut(b), A64_X1, A64_X2)
+    a64_b_cond(mut(b), A64_GE, lbl_ret)
+    a64_ldrb_idx(mut(b), A64_X11, A64_X9, A64_X1)
+    lbl_wsp = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X11, 32)
+    a64_b_cond(mut(b), A64_EQ, lbl_wsp)
+    a64_cmp_ri(mut(b), A64_X11, 9)
+    a64_b_cond(mut(b), A64_NE, lbl_sgn)
+    a64_bind_lbl(mut(b), lbl_wsp)
+    a64_add_ri(mut(b), A64_X1, A64_X1, 1)
+    a64_b(mut(b), lbl_ws)
+    a64_bind_lbl(mut(b), lbl_sgn)
+    a64_mov_ri(mut(b), A64_X12, 0)
+    lbl_chkp = a64_new_lbl(mut(b))
+    lbl_dig = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X11, 45)
+    a64_b_cond(mut(b), A64_NE, lbl_chkp)
+    a64_mov_ri(mut(b), A64_X12, 1)
+    a64_add_ri(mut(b), A64_X1, A64_X1, 1)
+    a64_b(mut(b), lbl_dig)
+    a64_bind_lbl(mut(b), lbl_chkp)
+    a64_cmp_ri(mut(b), A64_X11, 43)
+    a64_b_cond(mut(b), A64_NE, lbl_dig)
+    a64_add_ri(mut(b), A64_X1, A64_X1, 1)
+    a64_bind_lbl(mut(b), lbl_dig)
+    a64_mov_ri(mut(b), A64_X13, 10)
+    lbl_dl = a64_new_lbl(mut(b))
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_dl)
+    a64_cmp_rr(mut(b), A64_X1, A64_X2)
+    a64_b_cond(mut(b), A64_GE, lbl_dn)
+    a64_ldrb_idx(mut(b), A64_X11, A64_X9, A64_X1)
+    a64_sub_ri(mut(b), A64_X11, A64_X11, 48)
+    a64_cmp_ri(mut(b), A64_X11, 9)
+    a64_b_cond(mut(b), A64_HI, lbl_dn)
+    a64_mul(mut(b), A64_X0, A64_X0, A64_X13)
+    a64_add_rr(mut(b), A64_X0, A64_X0, A64_X11)
+    a64_add_ri(mut(b), A64_X1, A64_X1, 1)
+    a64_b(mut(b), lbl_dl)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_cbz(mut(b), A64_X12, lbl_ret)
+    a64_neg(mut(b), A64_X0, A64_X0)
+    a64_bind_lbl(mut(b), lbl_ret)
+    a64_ret(mut(b))
+
+
 def a64_emit_runtime_and_start(b) -> void:
     """Emit AArch64 `_start` entry point and zero-libc micro-runtime."""
     b.entry_off = len(b.code)
@@ -689,6 +828,8 @@ def a64_emit_runtime_and_start(b) -> void:
     _emit_a64_rt_str_ops(mut(b))
     _emit_a64_rt_fmt_str(mut(b))
     _emit_a64_rt_mmap_ro(mut(b))
+    _emit_a64_rt_bytes_at_readers(mut(b))
+    _emit_a64_rt_parse_i64_slice(mut(b))
 
 
 def _a64_patch_all(b, code_vaddr, rodata_vaddr, data_vaddr) -> int:

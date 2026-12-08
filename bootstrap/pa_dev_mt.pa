@@ -35,6 +35,7 @@ from pa_x64_asm import (
     RDX,
     RSI,
     RSP,
+    RT_MT_ACTIVE,
     RT_MT_POOL,
     x64_add_ri,
     x64_add_rr,
@@ -339,6 +340,9 @@ def _emit_parallel_for_rt(b) -> void:
     x64_load_mem64(mut(b), R12, RBX, 8)
     x64_cmp_ri(mut(b), R12, 1)
     x64_jcc(mut(b), CC_LE, lbl_ser)
+    x64_mov_data_addr(mut(b), R8, RT_MT_ACTIVE)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_store_mem64(mut(b), R8, 0, RAX)
     # Publish job descriptor + increment job_gen + FUTEX_WAKE
     x64_load_mem64(mut(b), RAX, RBP, -56)
     x64_load_mem64(mut(b), RDI, RBP, -48)

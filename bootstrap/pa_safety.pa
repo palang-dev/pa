@@ -1,6 +1,7 @@
 """Stage 1 Bootstrap safety checks: PA_E087 (iter-mutation), PA_E088 (definite assign), PA_E042 (@parallel races)."""
 
 from libpa.map import map_int_int, map_str_int
+from pa_tables import sym_clear, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     ND_ASSIGN,
     ND_ATTR,
@@ -196,28 +197,33 @@ def _check_one_for_iter_mut(src, ctx, loop_nid, out_codes, out_lines) -> void:
         _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
 
 
-def check_iter_mutation(src, ctx, fn_nid, out_codes, out_lines) -> void:
+def check_iter_mutation_with(src, ctx, fn_nid, out_codes, out_lines, work_stack) -> void:
     fn = ctx.nodes[fn_nid]
-    stack = [0] * 0
+    work_stack.clear()
     ex = int(fn.extra_start)
     for i in range(int(fn.a), int(fn.extra_len)):
-        stack.append(int(ctx.extra[ex + i]))
-    while len(stack) > 0:
-        nid = stack.pop()
+        work_stack.append(int(ctx.extra[ex + i]))
+    while len(work_stack) > 0:
+        nid = work_stack.pop()
         if int(ctx.nodes[nid].tag) == ND_FOR:
             _check_one_for_iter_mut(src=src, ctx=ctx, loop_nid=nid, out_codes=mut(out_codes), out_lines=mut(out_lines))
-        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(work_stack))
+
+
+def check_iter_mutation(src, ctx, fn_nid, out_codes, out_lines) -> void:
+    work_stack = [0] * 0
+    check_iter_mutation_with(src=src, ctx=ctx, fn_nid=fn_nid, out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
 
 
 # ---- PA_E088: definite assignment bitmask dataflow -----------------------
 
 def _add_local_name(name, local_map) -> void:
-    if not local_map.has(name) and len(local_map) < 62:
-        idx = len(local_map)
-        local_map.set(name, idx)
+    if not sym_has(local_map, name) and local_map.count < 62:
+        idx = local_map.count
+        sym_set(mut(local_map), name, idx)
 
 
-def _collect_fn_locals(src, ctx, fn_nid, local_map) -> int:
+def _collect_fn_locals(src, ctx, fn_nid, local_map, work_stack) -> int:
     """Register all params + assigned local vars into local_map; return initial param bitmask."""
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
@@ -227,14 +233,15 @@ def _collect_fn_locals(src, ctx, fn_nid, local_map) -> int:
         pnd = ctx.nodes[int(ctx.extra[ex + i])]
         nm = _tok_s(src, ctx, int(pnd.tok_idx))
         _add_local_name(name=nm, local_map=mut(local_map))
-        if local_map.has(nm):
-            param_mask = param_mask | (1 << local_map[nm])
+        bi = sym_get_or(local_map, nm, -1)
+        if bi >= 0:
+            param_mask = param_mask | (1 << bi)
 
-    stack = [0] * 0
+    work_stack.clear()
     for i in range(pcount, int(fn.extra_len)):
-        stack.append(int(ctx.extra[ex + i]))
-    while len(stack) > 0:
-        nid = stack.pop()
+        work_stack.append(int(ctx.extra[ex + i]))
+    while len(work_stack) > 0:
+        nid = work_stack.pop()
         nd = ctx.nodes[nid]
         tg = int(nd.tag)
         if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN or tg == ND_FOR:
@@ -247,11 +254,11 @@ def _collect_fn_locals(src, ctx, fn_nid, local_map) -> int:
                     el = ctx.nodes[int(ctx.extra[tex + j])]
                     if int(el.tag) == ND_NAME:
                         _add_local_name(name=_tok_s(src, ctx, int(el.tok_idx)), local_map=mut(local_map))
-        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(stack))
+        _push_stmt_kids(ctx=ctx, nid=nid, stack=mut(work_stack))
     return param_mask
 
 
-def _check_expr_reads(src, ctx, expr_nid, local_map, mask, reported, out_codes, out_lines) -> void:
+def _check_expr_reads(src, ctx, expr_nid, local_map, mask, reported, out_codes, out_lines, work_stack) -> void:
     if expr_nid < 0:
         return
     nd0 = ctx.nodes[expr_nid]
@@ -259,33 +266,33 @@ def _check_expr_reads(src, ctx, expr_nid, local_map, mask, reported, out_codes, 
     if tg0 == ND_INT or tg0 == ND_STR or tg0 == ND_BOOL or tg0 == ND_FLOAT or tg0 == ND_BYTES:
         return
     if tg0 == ND_NAME:
-        bi0 = local_map.get(_tok_s(src, ctx, int(nd0.tok_idx)), -1)
+        bi0 = sym_get_or(local_map, _tok_s(src, ctx, int(nd0.tok_idx)), -1)
         if bi0 >= 0 and ((mask >> bi0) & 1) == 0:
             key0 = bi0 * 1000000 + int(nd0.line)
             if not reported.has(key0):
                 reported.set(key0, 1)
                 _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd0.line))
         return
-    stack = [0] * 0
-    stack.append(expr_nid)
-    while len(stack) > 0:
-        nid = stack.pop()
+    work_stack.clear()
+    work_stack.append(expr_nid)
+    while len(work_stack) > 0:
+        nid = work_stack.pop()
         nd = ctx.nodes[nid]
         if int(nd.tag) == ND_NAME:
-            bi = local_map.get(_tok_s(src, ctx, int(nd.tok_idx)), -1)
+            bi = sym_get_or(local_map, _tok_s(src, ctx, int(nd.tok_idx)), -1)
             if bi >= 0 and ((mask >> bi) & 1) == 0:
                 key = bi * 1000000 + int(nd.line)
                 if not reported.has(key):
                     reported.set(key, 1)
                     _record_safety_diag(out_codes=mut(out_codes), out_lines=mut(out_lines), code_id=DG_E088, line=int(nd.line))
-        _push_expr_kids(ctx=ctx, nid=nid, stack=mut(stack))
+        _push_expr_kids(ctx=ctx, nid=nid, stack=mut(work_stack))
 
 
-def _assign_lhs_def(src, ctx, tgt_nid, local_map, mask, reported, out_codes, out_lines) -> int:
+def _assign_lhs_def(src, ctx, tgt_nid, local_map, mask, reported, out_codes, out_lines, work_stack) -> int:
     nd = ctx.nodes[tgt_nid]
     tg = int(nd.tag)
     if tg == ND_NAME:
-        bi = local_map.get(_tok_s(src, ctx, int(nd.tok_idx)), -1)
+        bi = sym_get_or(local_map, _tok_s(src, ctx, int(nd.tok_idx)), -1)
         if bi >= 0:
             return mask | (1 << bi)
         return mask
@@ -293,67 +300,68 @@ def _assign_lhs_def(src, ctx, tgt_nid, local_map, mask, reported, out_codes, out
         m = mask
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
-            m = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(ctx.extra[ex + i]), local_map=local_map, mask=m, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            m = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(ctx.extra[ex + i]), local_map=local_map, mask=m, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         return m
-    _check_expr_reads(src=src, ctx=ctx, expr_nid=tgt_nid, local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    _check_expr_reads(src=src, ctx=ctx, expr_nid=tgt_nid, local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
     return mask
 
 
-def _flow_if(src, ctx, if_nid, local_map, mask, reported, out_codes, out_lines) -> FlowRes:
+def _flow_if(src, ctx, if_nid, local_map, mask, reported, out_codes, out_lines, work_stack) -> FlowRes:
     nd = ctx.nodes[if_nid]
-    _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-    r1 = _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+    _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+    r1 = _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
     r2 = FlowRes(mask=mask, terminated=0)
     if int(nd.b) >= 0:
         eb = ctx.nodes[int(nd.b)]
         if int(eb.tag) == ND_IF:
-            r2 = _flow_if(src=src, ctx=ctx, if_nid=int(nd.b), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            r2 = _flow_if(src=src, ctx=ctx, if_nid=int(nd.b), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         else:
-            r2 = _flow_stmts(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            r2 = _flow_stmts(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), local_map=local_map, mask=mask, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
     if r1.terminated == 1 and r2.terminated == 1:
         return FlowRes(mask=mask, terminated=1)
     out_m = r2.mask if r1.terminated == 1 else (r1.mask if r2.terminated == 1 else (r1.mask & r2.mask))
     return FlowRes(mask=out_m, terminated=0)
 
 
-def _flow_stmts(src, ctx, ex_start, ex_len, local_map, mask, reported, out_codes, out_lines) -> FlowRes:
+def _flow_stmts(src, ctx, ex_start, ex_len, local_map, mask, reported, out_codes, out_lines, work_stack) -> FlowRes:
     cur = mask
     for i in range(ex_len):
         sid = int(ctx.extra[ex_start + i])
         nd = ctx.nodes[sid]
         tg = int(nd.tag)
         if tg == ND_ASSIGN:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-            cur = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+            cur = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         elif tg == ND_AUG_ASSIGN:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         elif tg == ND_EXPR_STMT:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         elif tg == ND_RETURN:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
             return FlowRes(mask=cur, terminated=1)
         elif tg == ND_BREAK or tg == ND_CONTINUE:
             return FlowRes(mask=cur, terminated=1)
         elif tg == ND_IF:
-            fr = _flow_if(src=src, ctx=ctx, if_nid=sid, local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            fr = _flow_if(src=src, ctx=ctx, if_nid=sid, local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
             if fr.terminated == 1:
                 return fr
             cur = fr.mask
         elif tg == ND_WHILE:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
         elif tg == ND_FOR:
-            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-            bm = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
-            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=bm, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines))
+            _check_expr_reads(src=src, ctx=ctx, expr_nid=int(nd.b), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+            bm = _assign_lhs_def(src=src, ctx=ctx, tgt_nid=int(nd.a), local_map=local_map, mask=cur, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
+            _flow_stmts(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), local_map=local_map, mask=bm, reported=mut(reported), out_codes=mut(out_codes), out_lines=mut(out_lines), work_stack=mut(work_stack))
     return FlowRes(mask=cur, terminated=0)
 
 
-def check_definite_assign(src, ctx, fn_nid, out_codes, out_lines) -> void:
-    local_map = map_str_int()
-    reported = map_int_int()
-    param_mask = _collect_fn_locals(src=src, ctx=ctx, fn_nid=fn_nid, local_map=mut(local_map))
+def check_definite_assign_with(src, ctx, fn_nid, out_codes, out_lines, local_map, reported, work_stack) -> void:
+    sym_clear(mut(local_map))
+    if len(reported) > 0:
+        reported.clear()
+    param_mask = _collect_fn_locals(src=src, ctx=ctx, fn_nid=fn_nid, local_map=mut(local_map), work_stack=mut(work_stack))
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     _flow_stmts(
@@ -366,6 +374,23 @@ def check_definite_assign(src, ctx, fn_nid, out_codes, out_lines) -> void:
         reported=mut(reported),
         out_codes=mut(out_codes),
         out_lines=mut(out_lines),
+        work_stack=mut(work_stack),
+    )
+
+
+def check_definite_assign(src, ctx, fn_nid, out_codes, out_lines) -> void:
+    local_map = sym_new(128)
+    reported = map_int_int()
+    work_stack = [0] * 0
+    check_definite_assign_with(
+        src=src,
+        ctx=ctx,
+        fn_nid=fn_nid,
+        out_codes=mut(out_codes),
+        out_lines=mut(out_lines),
+        local_map=mut(local_map),
+        reported=mut(reported),
+        work_stack=mut(work_stack),
     )
 
 

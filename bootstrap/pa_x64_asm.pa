@@ -49,6 +49,8 @@ RT_IO_ERR_PTR = 48
 RT_IO_ERR_LEN = 56
 RT_RAND_STATE = 64
 RT_SIMD_CAPS = 72
+RT_HEAP_LOCK = 80
+RT_MT_ACTIVE = 88
 RT_GLOBALS_BASE = 128
 RT_MT_POOL = 49152
 
@@ -1100,6 +1102,23 @@ def x64_pop_callee_regs(b, mask, cnt) -> void:
 
 def x64_arg_reg(idx) -> int:
     return lut_x64_arg_reg(idx)
+
+
+def x64_xchg_r8_disp_eax(b, disp) -> void:
+    """Emit atomic `xchg dword ptr [r8 + disp], eax` (implicit LOCK)."""
+    x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0x87)
+    x64_u8(mut(b), 0x40)
+    x64_u8(mut(b), disp & 0xFF)
+
+
+def x64_store_mem32_zero_r8(b, disp) -> void:
+    """Emit `mov dword ptr [r8 + disp], 0` (TSO release store)."""
+    x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0xC7)
+    x64_u8(mut(b), 0x40)
+    x64_u8(mut(b), disp & 0xFF)
+    x64_u32(mut(b), 0)
 
 
 def x64_patch_labels(b) -> void:

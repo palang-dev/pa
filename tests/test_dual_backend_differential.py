@@ -1282,6 +1282,330 @@ def test_stage16_arm64_mmap_fstring_and_persistent_pool_codegen(
     assert cputype == 0x0100000C, f"Expected CPU_TYPE_ARM64, got {hex(cputype)}"
 
 
+def test_stage17_columnar_table_and_csv_batch_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Differential parity for Stage 17 libpa.table (PaCol zero-copy AVX2 filter/sum/GroupBy),
+    libpa.csv (csv_next_row_cols & csv_next_batch_i64_2), bytes_i64_at, and thread-safe parallel allocs."""
+    import struct
+
+    col_path = tmp_path / "stage17_demo.pacol"
+    f64_path = tmp_path / "stage17_f64.bin"
+    f64_vals = [float(i) * 0.5 - 10.25 for i in range(1031)]
+    f64_path.write_bytes(struct.pack(f"<{len(f64_vals)}d", *f64_vals))
+
+    csv_path = tmp_path / "stage17_batch.csv"
+    rows = [f"{i},{(i * 7 + 3) & 7},{((i * 131 + 17) % 10000) - (10000 if i % 11 == 0 else 0)},payload_{i}\n" for i in range(512)]
+    csv_path.write_text("".join(rows), encoding="utf-8")
+
+    src = f"""\
+from libpa.bytes import bytes_i64_at
+from libpa.csv import csv_batch2_new, csv_next_batch_i64_2, csv_next_row_cols
+from libpa.io import fs_mmap_ro, fs_munmap_ro
+from libpa.string import parse_i64_slice
+from libpa.table import (
+    col_filter_count_i64,
+    col_filter_sum_i64,
+    col_groupby_sum_i64,
+    col_sum_f64,
+    col_sum_i64,
+    table_read_meta,
+    table_write_i64_2,
+)
+from libpa.vec import find_byte, sum_i64
+
+def main() -> int:
+    # 1. Write & zero-copy mmap read a 64B-aligned PaCol table (2051 rows — exercises AVX2 + scalar tail)
+    n = 2051
+    c0 = [0] * n
+    c1 = [0] * n
+    for i in range(n):
+        c0[i] = (i * 7 + 3) & 7
+        c1[i] = (i * 131 + 17) % 10000
+    table_write_i64_2("{col_path}", c0, c1)
+
+    buf = fs_mmap_ro("{col_path}")
+    meta = table_read_meta(buf)
+    print(meta.valid, meta.n_rows, meta.n_cols)
+    off0 = meta.col_offs[0]
+    off1 = meta.col_offs[1]
+    print(bytes_i64_at(buf, off0), bytes_i64_at(buf, off1 + (n - 1) * 8))
+    print(col_sum_i64(buf, off1, n))
+    print(col_filter_sum_i64(buf=buf, off_a=off0, off_b=off1, eq_a=3, gt_b=5000, n=n))
+    print(col_filter_count_i64(buf=buf, off_a=off0, off_b=off1, eq_a=3, gt_b=5000, n=n))
+
+    # Parallel GroupBy + thread-safe worker allocations inside parallel(32)
+    chunks = 32
+    g3_s = [0] * chunks
+    g3_c = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        ls = [0] * 8
+        lc = [0] * 8
+        col_groupby_sum_i64(buf=buf, off_k=off0 + s * 8, off_v=off1 + s * 8, n=e - s, sums=mut(ls), counts=mut(lc))
+        g3_s[c] = ls[3]
+        g3_c[c] = lc[3]
+    print(sum_i64(g3_s), sum_i64(g3_c))
+    fs_munmap_ro(buf)
+
+    # 2. Zero-copy AVX2 col_sum_f64 over binary f64 file
+    fb = fs_mmap_ro("{f64_path}")
+    print(int(col_sum_f64(fb, 0, 1031) * 100.0))
+    fs_munmap_ro(fb)
+
+    # 3. Streaming csv_next_row_cols & CsvBatch2 (csv_next_batch_i64_2) with negative ints + parallel(32)
+    raw = fs_mmap_ro("{csv_path}")
+    rn = len(raw)
+    cols = [0] * 3
+    le0 = csv_next_row_cols(raw, 0, rn, ord(","), mut(cols))
+    print(le0, cols[0], cols[1], cols[2], parse_i64_slice(raw, cols[1] + 1, cols[2]))
+
+    starts = [0] * chunks
+    ends = [0] * chunks
+    prev = 0
+    for c in range(chunks):
+        tgt = rn if c == chunks - 1 else (rn * (c + 1)) // chunks
+        if tgt < prev:
+            tgt = prev
+        if tgt < rn:
+            nl = find_byte(raw, ord("\\n"), tgt)
+            tgt = nl + 1 if nl >= 0 else rn
+        starts[c] = prev
+        ends[c] = tgt
+        prev = tgt
+    p_rows = [0] * chunks
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        batch = csv_batch2_new(start=starts[c], end=ends[c], delim=ord(","), col_a=1, col_b=2, batch_size=32)
+        rc = 0
+        sc = 0
+        while batch.pos < batch.end:
+            nr = csv_next_batch_i64_2(raw, mut(batch))
+            rc += nr
+            oa = batch.out_a
+            ob = batch.out_b
+            for i in range(nr):
+                if oa[i] == 3:
+                    sc += ob[i]
+        p_rows[c] = rc
+        p_sum[c] = sc
+    print(sum_i64(p_rows), sum_i64(p_sum))
+    fs_munmap_ro(raw)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage17_col_csv", src)
+
+    from pa_lang.build import compile_pa
+
+    pa_file = tmp_path / "stage17_col_csv.pa"
+    py_bin = tmp_path / "bin_stage17_py"
+    compile_pa(str(pa_file), out=str(py_bin), mode="prod")
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    r_fast = subprocess.run([str(tmp_path / "bin_stage17_col_csv_fast")], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == r_fast.stdout, f"Python compiler vs Fast mismatch:\\n{r_py.stdout}\\nvs\\n{r_fast.stdout}"
+
+
+def _exec_a64_leaf(code_words: list[int], start_idx: int, mem: bytearray, regs: list[int]) -> int:
+    """Minimal exact AArch64 leaf-kernel VM to execute real emitted ELF64 bytes in tests."""
+    import struct
+
+    def s64(x: int) -> int:
+        x &= 0xFFFFFFFFFFFFFFFF
+        return x - 0x10000000000000000 if x & 0x8000000000000000 else x
+
+    pc = start_idx
+    fregs = [0.0] * 32
+    flags = (0, 0, 0, 0)  # N, Z, C, V
+    for _ in range(5000):
+        w = code_words[pc]
+        if w == 0xD65F03C0:  # RET
+            return s64(regs[0])
+        if (w & 0xFC000000) == 0x14000000:  # B imm26
+            imm = w & 0x3FFFFFF
+            if imm & 0x2000000:
+                imm -= 0x4000000
+            pc += imm
+            continue
+        if (w & 0xFF000010) == 0x54000000:  # B.cond imm19
+            imm = (w >> 5) & 0x7FFFF
+            if imm & 0x40000:
+                imm -= 0x80000
+            cond = w & 0xF
+            N, Z, C, V = flags
+            take = {
+                0: Z == 1, 1: Z == 0, 2: C == 1, 3: C == 0,
+                8: C == 1 and Z == 0, 9: C == 0 or Z == 1,
+                10: N == V, 11: N != V, 12: Z == 0 and N == V, 13: Z == 1 or N != V,
+            }[cond]
+            pc += imm if take else 1
+            continue
+        if (w & 0xFF000000) == 0xB4000000:  # CBZ
+            imm = (w >> 5) & 0x7FFFF
+            if imm & 0x40000:
+                imm -= 0x80000
+            pc += imm if (regs[w & 31] & 0xFFFFFFFFFFFFFFFF) == 0 else 1
+            continue
+        if (w & 0xFFC00000) == 0xF9400000:  # LDR Xt, [Xn, #uimm*8]
+            off = ((w >> 10) & 0xFFF) * 8
+            addr = regs[(w >> 5) & 31] + off
+            regs[w & 31] = struct.unpack_from("<Q", mem, addr)[0]
+        elif (w & 0xFFE0FC00) == 0x78606800:  # LDRH Wt, [Xn, Xm]
+            addr = regs[(w >> 5) & 31] + regs[(w >> 16) & 31]
+            regs[w & 31] = struct.unpack_from("<H", mem, addr)[0]
+        elif (w & 0xFFE0FC00) == 0xB8A06800:  # LDRSW Xt, [Xn, Xm]
+            addr = regs[(w >> 5) & 31] + regs[(w >> 16) & 31]
+            regs[w & 31] = struct.unpack_from("<i", mem, addr)[0] & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFFE0FC00) == 0xF8606800:  # LDR Xt, [Xn, Xm]
+            addr = regs[(w >> 5) & 31] + regs[(w >> 16) & 31]
+            regs[w & 31] = struct.unpack_from("<Q", mem, addr)[0]
+        elif (w & 0xFFE0FC00) == 0x38606800:  # LDRB Wt, [Xn, Xm]
+            addr = regs[(w >> 5) & 31] + regs[(w >> 16) & 31]
+            regs[w & 31] = mem[addr]
+        elif (w & 0xFFE0FC00) == 0xBC606800:  # LDR St, [Xn, Xm]
+            addr = regs[(w >> 5) & 31] + regs[(w >> 16) & 31]
+            fregs[w & 31] = struct.unpack_from("<f", mem, addr)[0]
+        elif (w & 0xFFFFFC00) == 0x1E22C000:  # FCVT Dd, Sn
+            fregs[w & 31] = float(fregs[(w >> 5) & 31])
+        elif (w & 0xFFFFFC00) == 0x9E660000:  # FMOV Xd, Dn
+            regs[w & 31] = struct.unpack("<Q", struct.pack("<d", fregs[(w >> 5) & 31]))[0]
+        elif (w & 0xFF800000) == 0xD2800000:  # MOVZ Xd, #imm16, lsl hw*16
+            hw = (w >> 21) & 3
+            regs[w & 31] = ((w >> 5) & 0xFFFF) << (hw * 16)
+        elif (w & 0xFFE0FFE0) == 0xAA0003E0:  # MOV Xd, Xm (ORR Xd, XZR, Xm)
+            regs[w & 31] = regs[(w >> 16) & 31]
+        elif (w & 0xFF800000) == 0x91000000:  # ADD Xd, Xn, #imm12
+            regs[w & 31] = (regs[(w >> 5) & 31] + ((w >> 10) & 0xFFF)) & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFF800000) == 0xD1000000:  # SUB Xd, Xn, #imm12
+            regs[w & 31] = (regs[(w >> 5) & 31] - ((w >> 10) & 0xFFF)) & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFFE0FC00) == 0x8B000000:  # ADD Xd, Xn, Xm
+            regs[w & 31] = (regs[(w >> 5) & 31] + regs[(w >> 16) & 31]) & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFFE0FFE0) == 0xCB0003E0:  # NEG Xd, Xm (SUB Xd, XZR, Xm)
+            regs[w & 31] = (-regs[(w >> 16) & 31]) & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFFE0FC00) == 0x9B007C00:  # MUL Xd, Xn, Xm
+            regs[w & 31] = (regs[(w >> 5) & 31] * regs[(w >> 16) & 31]) & 0xFFFFFFFFFFFFFFFF
+        elif (w & 0xFF80001F) == 0xF100001F or (w & 0xFFE0FC1F) == 0xEB00001F:  # CMP imm/reg
+            a = regs[(w >> 5) & 31] & 0xFFFFFFFFFFFFFFFF
+            b = ((w >> 10) & 0xFFF) if (w & 0xFF80001F) == 0xF100001F else (regs[(w >> 16) & 31] & 0xFFFFFFFFFFFFFFFF)
+            r = (a - b) & 0xFFFFFFFFFFFFFFFF
+            N = 1 if (r >> 63) else 0
+            Z = 1 if r == 0 else 0
+            C = 1 if a >= b else 0
+            V = 1 if (((a ^ b) & (a ^ r)) >> 63) else 0
+            flags = (N, Z, C, V)
+        else:
+            raise AssertionError(f"Unexpected AArch64 opcode at idx {pc}: {hex(w)}")
+        pc += 1
+    raise AssertionError("AArch64 VM step limit exceeded")
+
+
+def test_stage17_arm64_bytes_at_parse_i64_and_instruction_vm(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 17 ARM64 bytes_*_at & parse_i64_slice in Linux ELF64 & macOS Mach-O64,
+    plus real instruction-level execution of emitted AArch64 bytes (and qemu-aarch64 if available)."""
+    import shutil
+    import struct
+
+    pac_mini_bin, ir2obj = pac_mini_env
+    src_path = tmp_path / "arm64_stage17.pa"
+    src_path.write_text(
+        "from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_i64_at, bytes_u16_at\n"
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.string import parse_i64_slice\n"
+        "\n"
+        "def main() -> int:\n"
+        "    v = fs_mmap_ro(\"/tmp/nonexistent_s17.bin\")\n"
+        "    if len(v) >= 24:\n"
+        "        a = bytes_u16_at(v, 0) + bytes_i32_at(v, 2) + bytes_i64_at(v, 16)\n"
+        "        b = int(bytes_f32_at(v, 6) * 100.0) + int(bytes_f64_at(v, 10) * 100.0)\n"
+        "        print(a + b)\n"
+        "    fs_munmap_ro(v)\n"
+        "    s = \"  42,-9876543210,+123\"\n"
+        "    print(parse_i64_slice(s, 0, 4), parse_i64_slice(s, 5, 16), parse_i64_slice(s, 17, 21))\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+
+    elf_out = tmp_path / "arm64_stage17_linux"
+    r_lin = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-linux",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(elf_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_lin.returncode == 0, f"aarch64-linux build failed: {r_lin.stderr}"
+    elf_bytes = elf_out.read_bytes()
+    assert elf_bytes[:4] == b"\x7fELF" and struct.unpack_from("<H", elf_bytes, 18)[0] == 183
+    words_lin = list(struct.unpack_from(f"<{(len(elf_bytes) - 0x100) // 4}I", elf_bytes, 0x100))
+    wset = set(words_lin)
+    # Verify exact LLVM-22-confirmed ARM64 encodings for all 5 zero-copy readers
+    assert 0x78616920 in wset, "Missing `ldrh w0, [x9, x1]`"
+    assert 0xB8A16920 in wset, "Missing `ldrsw x0, [x9, x1]`"
+    assert 0xBC616920 in wset, "Missing `ldr s0, [x9, x1]`"
+    assert 0x1E22C000 in wset, "Missing `fcvt d0, s0`"
+    assert 0xF8616920 in wset, "Missing `ldr x0, [x9, x1]`"
+
+    # Execute the REAL emitted AArch64 leaf kernels directly from the ELF64 binary!
+    def find_fn_start(sig_word: int, back: int) -> int:
+        idx = words_lin.index(sig_word)
+        return idx - back
+
+    mem = bytearray(512)
+    payload = struct.pack("<Hifq", 0x1234, -123456, -3.25, -9876543210987)
+    mem[64 : 64 + len(payload)] = payload
+    struct.pack_into("<QQQ", mem, 0, 64, len(payload), 0)  # bytes_view header @ 0
+
+    u16_idx = find_fn_start(0x78616920, 7)
+    i32_idx = find_fn_start(0xB8A16920, 7)
+    f32_idx = find_fn_start(0xBC616920, 7)
+    f64_idx = find_fn_start(0xF8616920, 7)
+    assert _exec_a64_leaf(words_lin, u16_idx, mem, [0, 0] + [0] * 30) == 0x1234
+    assert _exec_a64_leaf(words_lin, i32_idx, mem, [0, 2] + [0] * 30) == -123456
+    f32_bits = _exec_a64_leaf(words_lin, f32_idx, mem, [0, 6] + [0] * 30) & 0xFFFFFFFFFFFFFFFF
+    assert struct.unpack("<d", struct.pack("<Q", f32_bits))[0] == -3.25
+    assert _exec_a64_leaf(words_lin, f64_idx, mem, [0, 10] + [0] * 30) == -9876543210987
+
+    # Also execute REAL emitted __rt_parse_i64_slice (signature: `mul x0, x0, x13` = 0x9B0D7C00)
+    mul_idx = words_lin.index(0x9B0D7C00)
+    # Locate function start (first `ldr x9, [x0, #0]` = 0xF9400009 before mul_idx)
+    p_start = mul_idx
+    while p_start > 0 and words_lin[p_start] != 0xF9400009:
+        p_start -= 1
+    csv_b = b"  42,-9876543210,+123"
+    mem[256 : 256 + len(csv_b)] = csv_b
+    struct.pack_into("<QQQ", mem, 128, 256, len(csv_b), 0)  # str_view header @ 128
+    assert _exec_a64_leaf(words_lin, p_start, mem, [128, 0, 4] + [0] * 29) == 42
+    assert _exec_a64_leaf(words_lin, p_start, mem, [128, 5, 16] + [0] * 29) == -9876543210
+    assert _exec_a64_leaf(words_lin, p_start, mem, [128, 17, 21] + [0] * 29) == 123
+
+    # Optional real qemu-aarch64 full-binary parity check when installed on host/CI
+    qemu = shutil.which("qemu-aarch64") or shutil.which("qemu-aarch64-static")
+    if qemu:
+        rq = subprocess.run([qemu, str(elf_out)], capture_output=True, text=True, check=True, timeout=15)
+        assert rq.stdout.strip() == "42 -9876543210 123"
+
+    # macOS Apple Silicon Mach-O64
+    macho_out = tmp_path / "arm64_stage17_macos"
+    r_mac = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-macos",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(macho_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_mac.returncode == 0, f"aarch64-macos build failed: {r_mac.stderr}"
+    mac_bytes = macho_out.read_bytes()
+    magic, cputype = struct.unpack_from("<II", mac_bytes, 0)
+    assert magic == 0xFEEDFACF and cputype == 0x0100000C
+    words_mac = set(struct.unpack_from(f"<{(len(mac_bytes) - 0x1000) // 4}I", mac_bytes, 0x1000))
+    assert 0x78616920 in words_mac and 0xBC616920 in words_mac and 0x1E22C000 in words_mac
+
+
+
 
 
 

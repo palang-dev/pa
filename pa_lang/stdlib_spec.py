@@ -72,6 +72,7 @@ _SPECS: tuple[PrimSpec, ...] = (
     PrimSpec("__pa_bytes_i32_at", "pa_bytes_i32_at", (("view", BYTES_VIEW), ("val", I64)), I64),
     PrimSpec("__pa_bytes_f32_at", "pa_bytes_f32_at", (("view", BYTES_VIEW), ("val", I64)), F64),
     PrimSpec("__pa_bytes_f64_at", "pa_bytes_f64_at", (("view", BYTES_VIEW), ("val", I64)), F64),
+    PrimSpec("__pa_bytes_i64_at", "pa_bytes_i64_at", (("view", BYTES_VIEW), ("val", I64)), I64),
     PrimSpec("__pa_sb_new", "pa_sb_new", (("val", I64),), STR_BUF_T),
     PrimSpec("__pa_sb_push", "pa_sb_push", (("val", STR_BUF_T), ("view", STR_VIEW)), VOID, mut_args=(0,)),
     PrimSpec("__pa_sb_push_byte", "pa_sb_push_byte", (("val", STR_BUF_T), ("val", U8)), VOID, mut_args=(0,)),

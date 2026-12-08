@@ -1,0 +1,375 @@
+"""Stage 17 pure-Pa Linux x86-64 AVX2 256-bit zero-copy columnar kernels (`libpa.table`).
+
+Operates directly on `fs_mmap_ro` `bytes_view` slices with zero deserialization
+and zero heap copy:
+  - __rt_col_sum_i64(buf, byte_off, n) -> i64
+  - __rt_col_sum_f64(buf, byte_off, n) -> f64 bits
+  - __rt_col_filter_sum_i64(buf, off_a, off_b, eq_a, gt_b, n) -> i64
+  - __rt_col_filter_count_i64(buf, off_a, off_b, eq_a, gt_b, n) -> i64
+  - __rt_col_groupby_sum_i64(buf, off_k, off_v, n, sums, counts) -> void
+
+All routines validate byte bounds once up front, preserve SysV AMD64 callee-saved
+GPRs (RBX, R12..R15), and emit `vzeroupper` before returning.
+"""
+
+from pa_tables import sym_set
+from pa_x64_asm import (
+    CC_AE,
+    CC_E,
+    CC_G,
+    CC_GE,
+    CC_L,
+    CC_LE,
+    CC_NE,
+    R8,
+    R9,
+    R10,
+    R11,
+    RAX,
+    RCX,
+    RDI,
+    RDX,
+    RSI,
+    x64_add_ri,
+    x64_add_rr,
+    x64_align_loop,
+    x64_bind_lbl,
+    x64_call_name,
+    x64_cmp_ri,
+    x64_cmp_rr,
+    x64_jcc,
+    x64_jmp,
+    x64_load_indexed64,
+    x64_load_mem64,
+    x64_mov_ri,
+    x64_mov_rr,
+    x64_movq_gpr_xmm,
+    x64_movq_xmm_gpr,
+    x64_movsd_load,
+    x64_new_lbl,
+    x64_ret,
+    x64_shl_imm,
+    x64_sse_op_rr,
+    x64_store_indexed64,
+    x64_sub_ri,
+    x64_test_rr,
+    x64_u8,
+    x64_vex_mem,
+    x64_vex_rr,
+    x64_vzeroupper,
+)
+
+
+def _c_vpxor_zero(b, y) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=y, l=1, pp=1, op=0xEF, reg=y, rm=y)
+
+
+def _c_vxorpd_zero(b, y) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=y, l=1, pp=1, op=0x57, reg=y, rm=y)
+
+
+def _c_vmovdqu_ld(b, y, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=0, l=1, pp=2, op=0x6F, reg=y, base=base, disp=disp)
+
+
+def _c_vaddpd_m(b, yd, ys, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0x58, reg=yd, base=base, disp=disp)
+
+
+def _c_vaddpd_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0x58, reg=yd, rm=ym)
+
+
+def _c_vpaddq_m(b, yd, ys, base, disp) -> void:
+    x64_vex_mem(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xD4, reg=yd, base=base, disp=disp)
+
+
+def _c_vpaddq_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xD4, reg=yd, rm=ym)
+
+
+def _c_vpsubq_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xFB, reg=yd, rm=ym)
+
+
+def _c_vpcmpeqq_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0x29, reg=yd, rm=ym)
+
+
+def _c_vpcmpgtq_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0x37, reg=yd, rm=ym)
+
+
+def _c_vpand_r(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xDB, reg=yd, rm=ym)
+
+
+def _c_vpbroadcastq_r(b, yd, xs) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=0, l=1, pp=1, op=0x59, reg=yd, rm=xs)
+
+
+def _c_hsum_i64_to_rax(b) -> void:
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=0, l=1, pp=1, op=0x39, reg=0, rm=1)
+    x64_u8(mut(b), 1)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=1, op=0xD4, reg=0, rm=1)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=1, l=0, pp=1, op=0x73, reg=3, rm=0)
+    x64_u8(mut(b), 8)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=1, op=0xD4, reg=0, rm=1)
+    x64_vzeroupper(mut(b))
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+
+
+def _c_hsum_f64_to_xmm0(b) -> void:
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=0, l=1, pp=1, op=0x19, reg=0, rm=1)
+    x64_u8(mut(b), 1)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=1, op=0x58, reg=0, rm=1)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=1, op=0x15, reg=1, rm=0)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=0, l=0, pp=3, op=0x58, reg=0, rm=1)
+    x64_vzeroupper(mut(b))
+
+
+def _emit_check_col_range(b, buf_len_reg, off_reg, n_reg, lbl_oob) -> void:
+    # Validate off >= 0 and off + n*8 <= buf_len (clobbers RAX)
+    x64_cmp_ri(mut(b), off_reg, 0)
+    x64_jcc(mut(b), CC_L, lbl_oob)
+    x64_mov_rr(mut(b), RAX, n_reg)
+    x64_shl_imm(mut(b), RAX, 3)
+    x64_add_rr(mut(b), RAX, off_reg)
+    x64_cmp_rr(mut(b), RAX, buf_len_reg)
+    x64_jcc(mut(b), CC_G, lbl_oob)
+
+
+def _emit_col_sum_i64(b) -> void:
+    # __rt_col_sum_i64(buf=rdi, byte_off=rsi, n=rdx) -> rax
+    sym_set(mut(b.fn_offs), "__rt_col_sum_i64", len(b.code))
+    lbl_zero = x64_new_lbl(mut(b))
+    lbl_oob = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_zero)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    _emit_check_col_range(mut(b), R9, RSI, RDX, lbl_oob)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_mov_ri(mut(b), RAX, 0)
+    lbl_scalar = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_L, lbl_scalar)
+    x64_call_name(mut(b), "__rt_has_avx2_fma")
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_scalar)
+    _c_vpxor_zero(mut(b), 0)
+    _c_vpxor_zero(mut(b), 1)
+    lbl_v8 = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 32)
+    x64_bind_lbl(mut(b), lbl_v8)
+    _c_vpaddq_m(b=mut(b), yd=0, ys=0, base=RDI, disp=0)
+    _c_vpaddq_m(b=mut(b), yd=1, ys=1, base=RDI, disp=32)
+    x64_add_ri(mut(b), RDI, 64)
+    x64_sub_ri(mut(b), RDX, 8)
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_GE, lbl_v8)
+    _c_vpaddq_r(b=mut(b), yd=0, ys=0, ym=1)
+    _c_hsum_i64_to_rax(mut(b))
+    x64_bind_lbl(mut(b), lbl_scalar)
+    lbl_done = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_done)
+    x64_load_mem64(mut(b), RCX, RDI, 0)
+    x64_add_rr(mut(b), RAX, RCX)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RDX, 1)
+    x64_jmp(mut(b), lbl_scalar)
+    x64_bind_lbl(mut(b), lbl_zero)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
+def _emit_col_sum_f64(b) -> void:
+    # __rt_col_sum_f64(buf=rdi, byte_off=rsi, n=rdx) -> rax (f64 bits)
+    sym_set(mut(b.fn_offs), "__rt_col_sum_f64", len(b.code))
+    lbl_zero = x64_new_lbl(mut(b))
+    lbl_oob = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_zero)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    _emit_check_col_range(mut(b), R9, RSI, RDX, lbl_oob)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_movq_xmm_gpr(mut(b), 0, RAX)
+    lbl_scalar = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_L, lbl_scalar)
+    x64_call_name(mut(b), "__rt_has_avx2_fma")
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_scalar)
+    _c_vxorpd_zero(mut(b), 0)
+    _c_vxorpd_zero(mut(b), 1)
+    lbl_v8 = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 32)
+    x64_bind_lbl(mut(b), lbl_v8)
+    _c_vaddpd_m(b=mut(b), yd=0, ys=0, base=RDI, disp=0)
+    _c_vaddpd_m(b=mut(b), yd=1, ys=1, base=RDI, disp=32)
+    x64_add_ri(mut(b), RDI, 64)
+    x64_sub_ri(mut(b), RDX, 8)
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_GE, lbl_v8)
+    _c_vaddpd_r(b=mut(b), yd=0, ys=0, ym=1)
+    _c_hsum_f64_to_xmm0(mut(b))
+    x64_bind_lbl(mut(b), lbl_scalar)
+    lbl_done = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_done)
+    x64_movsd_load(mut(b), 1, RDI, 0)
+    x64_sse_op_rr(mut(b), 0x58, 0, 1)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RDX, 1)
+    x64_jmp(mut(b), lbl_scalar)
+    x64_bind_lbl(mut(b), lbl_zero)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
+def _emit_col_filter_i64(b, is_count) -> void:
+    # __rt_col_filter_{sum|count}_i64(buf=rdi, off_a=rsi, off_b=rdx, eq_a=rcx, gt_b=r8, n=r9) -> rax
+    # Branchless 256-bit AVX2 predicate evaluation: (a == eq_a) & (b > gt_b)
+    sym_set(mut(b.fn_offs), "__rt_col_filter_count_i64" if is_count == 1 else "__rt_col_filter_sum_i64", len(b.code))
+    lbl_zero = x64_new_lbl(mut(b))
+    lbl_oob = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), R9, 0)
+    x64_jcc(mut(b), CC_LE, lbl_zero)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_load_mem64(mut(b), R11, RDI, 8)
+    _emit_check_col_range(mut(b), R11, RSI, R9, lbl_oob)
+    _emit_check_col_range(mut(b), R11, RDX, R9, lbl_oob)
+    # RDI = pa, RSI = pb, RDX = eq_a (saved in R11), R8 = gt_b, R9 = n
+    x64_mov_rr(mut(b), RDI, R10)
+    x64_add_rr(mut(b), RDI, RSI)
+    x64_mov_rr(mut(b), RSI, R10)
+    x64_add_rr(mut(b), RSI, RDX)
+    x64_mov_rr(mut(b), R11, RCX)
+    x64_mov_ri(mut(b), RAX, 0)
+    lbl_scalar = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), R9, 4)
+    x64_jcc(mut(b), CC_L, lbl_scalar)
+    x64_call_name(mut(b), "__rt_has_avx2_fma")
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_scalar)
+    # Broadcast eq_a -> ymm4, gt_b -> ymm5, acc -> ymm0
+    x64_movq_xmm_gpr(mut(b), 4, R11)
+    _c_vpbroadcastq_r(b=mut(b), yd=4, xs=4)
+    x64_movq_xmm_gpr(mut(b), 5, R8)
+    _c_vpbroadcastq_r(b=mut(b), yd=5, xs=5)
+    _c_vpxor_zero(mut(b), 0)
+    lbl_v4 = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 32)
+    x64_bind_lbl(mut(b), lbl_v4)
+    _c_vmovdqu_ld(b=mut(b), y=2, base=RDI, disp=0)
+    _c_vmovdqu_ld(b=mut(b), y=3, base=RSI, disp=0)
+    _c_vpcmpeqq_r(b=mut(b), yd=2, ys=2, ym=4)
+    _c_vpcmpgtq_r(b=mut(b), yd=1, ys=3, ym=5)
+    _c_vpand_r(b=mut(b), yd=2, ys=2, ym=1)
+    if is_count == 1:
+        _c_vpsubq_r(b=mut(b), yd=0, ys=0, ym=2)
+    else:
+        _c_vpand_r(b=mut(b), yd=3, ys=3, ym=2)
+        _c_vpaddq_r(b=mut(b), yd=0, ys=0, ym=3)
+    x64_add_ri(mut(b), RDI, 32)
+    x64_add_ri(mut(b), RSI, 32)
+    x64_sub_ri(mut(b), R9, 4)
+    x64_cmp_ri(mut(b), R9, 4)
+    x64_jcc(mut(b), CC_GE, lbl_v4)
+    _c_hsum_i64_to_rax(mut(b))
+    x64_bind_lbl(mut(b), lbl_scalar)
+    lbl_done = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), R9, 0)
+    x64_jcc(mut(b), CC_LE, lbl_done)
+    x64_load_mem64(mut(b), RCX, RDI, 0)
+    lbl_snxt = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RCX, R11)
+    x64_jcc(mut(b), CC_NE, lbl_snxt)
+    x64_load_mem64(mut(b), RDX, RSI, 0)
+    x64_cmp_rr(mut(b), RDX, R8)
+    x64_jcc(mut(b), CC_LE, lbl_snxt)
+    if is_count == 1:
+        x64_add_ri(mut(b), RAX, 1)
+    else:
+        x64_add_rr(mut(b), RAX, RDX)
+    x64_bind_lbl(mut(b), lbl_snxt)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_add_ri(mut(b), RSI, 8)
+    x64_sub_ri(mut(b), R9, 1)
+    x64_jmp(mut(b), lbl_scalar)
+    x64_bind_lbl(mut(b), lbl_zero)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
+def _emit_col_groupby_sum_i64(b) -> void:
+    # Zero-frame leaf __rt_col_groupby_sum_i64(buf=rdi, off_k=rsi, off_v=rdx, n=rcx, sums=r8, counts=r9) -> void
+    sym_set(mut(b.fn_offs), "__rt_col_groupby_sum_i64", len(b.code))
+    lbl_done = x64_new_lbl(mut(b))
+    lbl_oob = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_done)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_load_mem64(mut(b), R11, RDI, 8)
+    _emit_check_col_range(mut(b), R11, RSI, RCX, lbl_oob)
+    _emit_check_col_range(mut(b), R11, RDX, RCX, lbl_oob)
+    # RSI = pk, RDX = pv, R10 = sums.ptr, R11 = counts.ptr, R8 = ng = min(len(sums), len(counts))
+    x64_add_rr(mut(b), RSI, R10)
+    x64_add_rr(mut(b), RDX, R10)
+    x64_load_mem64(mut(b), R10, R8, 0)
+    x64_load_mem64(mut(b), R11, R9, 0)
+    x64_load_mem64(mut(b), R8, R8, 8)
+    x64_load_mem64(mut(b), RAX, R9, 8)
+    lbl_ngok = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R8, RAX)
+    x64_jcc(mut(b), CC_LE, lbl_ngok)
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_bind_lbl(mut(b), lbl_ngok)
+    lbl_loop = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 32)
+    x64_bind_lbl(mut(b), lbl_loop)
+    x64_load_mem64(mut(b), RDI, RSI, 0)
+    lbl_skip = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RDI, R8)
+    x64_jcc(mut(b), CC_AE, lbl_skip)
+    x64_load_mem64(mut(b), R9, RDX, 0)
+    x64_load_indexed64(mut(b), RAX, R10, RDI)
+    x64_add_rr(mut(b), RAX, R9)
+    x64_store_indexed64(mut(b), R10, RDI, RAX)
+    x64_load_indexed64(mut(b), RAX, R11, RDI)
+    x64_add_ri(mut(b), RAX, 1)
+    x64_store_indexed64(mut(b), R11, RDI, RAX)
+    x64_bind_lbl(mut(b), lbl_skip)
+    x64_add_ri(mut(b), RSI, 8)
+    x64_add_ri(mut(b), RDX, 8)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jcc(mut(b), CC_NE, lbl_loop)
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
+def emit_stage17_col_rt(b) -> void:
+    """Emit Stage 17 AVX2 256-bit zero-copy columnar table kernels."""
+    _emit_col_sum_i64(mut(b))
+    _emit_col_sum_f64(mut(b))
+    _emit_col_filter_i64(mut(b), 0)
+    _emit_col_filter_i64(mut(b), 1)
+    _emit_col_groupby_sum_i64(mut(b))

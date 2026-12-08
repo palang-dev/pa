@@ -358,6 +358,9 @@ def _a64_simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     if base == "find_byte" and pn == 3 and rt == TY_I64:
         okb = _a64_is_byte_seq(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))
         return "__rt_simd_find_byte" if okb else ""
+    if base == "parse_i64_slice" and pn == 3 and rt == TY_I64:
+        okp = _a64_is_byte_seq(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))
+        return "__rt_parse_i64_slice" if okp else ""
     return ""
 
 
@@ -367,6 +370,8 @@ def _a64_is_fast_builtin_name(cnm) -> bool:
     if cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut" or cnm == "sqrt":
         return True
     if cnm == "__pa_fs_mmap_ro" or cnm == "__pa_fs_munmap_ro":
+        return True
+    if cnm == "__pa_bytes_u16_at" or cnm == "__pa_bytes_i32_at" or cnm == "__pa_bytes_f32_at" or cnm == "__pa_bytes_f64_at" or cnm == "__pa_bytes_i64_at":
         return True
     return cnm == "dot" or cnm == "l2_sq" or cnm == "parallel"
 
@@ -887,6 +892,31 @@ def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
         a64_mov_rr(mut(cg.buf), A64_X0, A64_X1)
         a64_bind_lbl(mut(cg.buf), lk)
         return 1
+    return _a64_emit_builtin_io_simd(src=src, ctx=ctx, ic=ic, cg=mut(cg), cnm=cnm, ex=ex, nargs=nargs)
+
+
+def _a64_emit_bytes_at_prim(src, ctx, ic, cg, cnm, ex) -> int:
+    rt_b = ""
+    if cnm == "__pa_bytes_u16_at":
+        rt_b = "__rt_bytes_u16_at"
+    elif cnm == "__pa_bytes_i32_at":
+        rt_b = "__rt_bytes_i32_at"
+    elif cnm == "__pa_bytes_f32_at":
+        rt_b = "__rt_bytes_f32_at"
+    elif cnm == "__pa_bytes_f64_at" or cnm == "__pa_bytes_i64_at":
+        rt_b = "__rt_bytes_f64_at"
+    if len(rt_b) == 0:
+        return 0
+    emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
+    a64_push(mut(cg.buf), A64_X0)
+    emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex + 1]))
+    a64_mov_rr(mut(cg.buf), A64_X1, A64_X0)
+    a64_pop(mut(cg.buf), A64_X0)
+    a64_bl_name(mut(cg.buf), rt_b)
+    return 1
+
+
+def _a64_emit_builtin_io_simd(src, ctx, ic, cg, cnm, ex, nargs) -> int:
     if (cnm == "dot" or cnm == "l2_sq") and nargs == 2:
         cg.used_simd = 1
         emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
@@ -904,6 +934,8 @@ def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
         emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
         a64_bl_name(mut(cg.buf), "__rt_fs_munmap_ro")
         return 1
+    if nargs == 2:
+        return _a64_emit_bytes_at_prim(src=src, ctx=ctx, ic=ic, cg=mut(cg), cnm=cnm, ex=ex)
     return 0
 
 

@@ -189,7 +189,7 @@ def _is_fast_prim(cnm) -> bool:
         return True
     if cnm == "__pa_bytes_find" or cnm == "__pa_bytes_rfind" or cnm == "__pa_io_set_err":
         return True
-    if cnm == "__pa_bytes_u16_at" or cnm == "__pa_bytes_i32_at" or cnm == "__pa_bytes_f32_at" or cnm == "__pa_bytes_f64_at":
+    if cnm == "__pa_bytes_u16_at" or cnm == "__pa_bytes_i32_at" or cnm == "__pa_bytes_f32_at" or cnm == "__pa_bytes_f64_at" or cnm == "__pa_bytes_i64_at":
         return True
     if cnm == "__pa_sb_new" or cnm == "__pa_sb_push" or cnm == "__pa_sb_push_byte":
         return True
@@ -564,6 +564,21 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col(ic, base, ps, pn, rt) -> str_view:
+    if base == "col_sum_i64" and pn == 3 and rt == TY_I64:
+        return "__rt_col_sum_i64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_sum_f64" and pn == 3 and rt == TY_F64:
+        return "__rt_col_sum_f64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_filter_sum_i64" and pn == 6 and rt == TY_I64:
+        return "__rt_col_filter_sum_i64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_filter_count_i64" and pn == 6 and rt == TY_I64:
+        return "__rt_col_filter_count_i64" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
+    if base == "col_groupby_sum_i64" and pn == 6 and rt == TY_VOID:
+        ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 4].ty)) and _is_i64_seq(int(ic.params[ps + 5].ty))
+        return "__rt_col_groupby_sum_i64" if ok else ""
+    return ""
+
+
 def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     base = _strip_mod_prefix(cnm)
     if len(base) == 0 or fi < 0 or fi >= len(ic.funcs):
@@ -575,6 +590,9 @@ def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     r = _simd_rt_name_f64(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
     if len(r) > 0:
         return r
+    rc = _simd_rt_name_col(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(rc) > 0:
+        return rc
     if base == "sum_i64" and pn == 1 and (rt == TY_I64 or rt == TY_U64):
         return "__rt_simd_sum_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
     if base == "count_gt_i64" and pn == 2 and rt == TY_I64:
@@ -582,6 +600,12 @@ def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
     if base == "find_byte" and pn == 3 and rt == TY_I64:
         ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))
         return "__rt_simd_find_byte" if ok else ""
+    if base == "csv_next_row_cols" and pn == 5 and rt == TY_I64:
+        okc = _is_byte_seq_ty(int(ic.params[ps].ty)) and _is_i64_seq(int(ic.params[ps + 4].ty))
+        return "__rt_simd_csv_row" if okc else ""
+    if base == "csv_next_batch_i64_2" and pn == 2 and rt == TY_I64:
+        okb2 = _is_byte_seq_ty(int(ic.params[ps].ty)) and is_struct_ty(int(ic.params[ps + 1].ty))
+        return "__rt_simd_csv_batch2" if okb2 else ""
     return ""
 
 

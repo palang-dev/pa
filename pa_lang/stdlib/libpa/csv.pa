@@ -217,3 +217,118 @@ def cw_to_str(cw) -> String:
 def cw_reset(cw) -> void:
     __pa_sb_clear(mut(cw.sb))
     cw.col = 0
+
+
+def csv_next_row_cols(buf, start, end, delim, cols) -> int:
+    """Zero-alloc streaming row splitter: scan `buf[start:end]` to the next `\\n`,
+    storing up to `len(cols)` delimiter offsets into `cols` (remaining slots set to line end),
+    and return the line-end offset (`\\n` index or clamped `end`)."""
+    n = len(buf)
+    e = end if end < n else n
+    p = start if start > 0 else 0
+    cap = len(cols)
+    k = 0
+    while p < e:
+        b = int(buf[p])
+        if b == 10:
+            break
+        if b == delim and k < cap:
+            cols[k] = p
+            k += 1
+        p += 1
+    while k < cap:
+        cols[k] = p
+        k += 1
+    return p
+
+
+@struct
+class CsvBatch2:
+    pos: int
+    end: int
+    delim: int
+    col_a: int
+    col_b: int
+    out_a: Vec[int]
+    out_b: Vec[int]
+
+
+def csv_batch2_new(start, end, delim, col_a, col_b, batch_size) -> CsvBatch2:
+    bs = batch_size if batch_size > 0 else 1024
+    return CsvBatch2(
+        pos=start,
+        end=end,
+        delim=delim,
+        col_a=col_a,
+        col_b=col_b,
+        out_a=[0] * bs,
+        out_b=[0] * bs,
+    )
+
+
+def _csv_parse_i64_until(buf, p, end, delim, out_val) -> int:
+    q = p
+    while q < end and (int(buf[q]) == 32 or int(buf[q]) == 9):
+        q += 1
+    neg = 0
+    if q < end and int(buf[q]) == 45:
+        neg = 1
+        q += 1
+    elif q < end and int(buf[q]) == 43:
+        q += 1
+    acc = 0
+    while q < end:
+        c = int(buf[q])
+        if c == delim or c == 10 or c == 13:
+            break
+        d = c - 48
+        if d >= 0 and d <= 9:
+            acc = acc * 10 + d
+        q += 1
+    out_val[0] = 0 - acc if neg == 1 else acc
+    return q
+
+
+def csv_next_batch_i64_2(buf, batch) -> int:
+    """Zero-alloc streaming batch CSV reader: parses up to `min(len(out_a), len(out_b))`
+    rows from `buf[batch.pos:batch.end]`, writing integer columns `col_a` and `col_b`
+    (`0 <= col_a < col_b`) into `batch.out_a` and `batch.out_b`. Updates `batch.pos`
+    and returns the number of rows parsed."""
+    n = len(buf)
+    e = batch.end if batch.end < n else n
+    p = batch.pos if batch.pos > 0 else 0
+    cap_a = len(batch.out_a)
+    cap_b = len(batch.out_b)
+    cap = cap_a if cap_a < cap_b else cap_b
+    sep = batch.delim
+    ca = batch.col_a
+    cb = batch.col_b
+    k = 0
+    vb = [0]
+    while p < e and k < cap:
+        col = 0
+        va = 0
+        v2 = 0
+        while p < e and int(buf[p]) != 10:
+            if col == ca:
+                p = _csv_parse_i64_until(buf=buf, p=p, end=e, delim=sep, out_val=mut(vb))
+                va = vb[0]
+            elif col == cb:
+                p = _csv_parse_i64_until(buf=buf, p=p, end=e, delim=sep, out_val=mut(vb))
+                v2 = vb[0]
+                while p < e and int(buf[p]) != 10:
+                    p += 1
+                break
+            else:
+                while p < e and int(buf[p]) != sep and int(buf[p]) != 10:
+                    p += 1
+            if p < e and int(buf[p]) == sep:
+                p += 1
+                col += 1
+        if p < e and int(buf[p]) == 10:
+            p += 1
+        batch.out_a[k] = va
+        batch.out_b[k] = v2
+        k += 1
+    batch.pos = p
+    return k

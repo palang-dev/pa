@@ -322,6 +322,31 @@ def a64_ldrb_idx(b, rt, rn, rm) -> void:
     a64_u32(mut(b), 0x38606800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rt & 31))
 
 
+def a64_ldrh_idx(b, rt, rn, rm) -> void:
+    """Emit `LDRH Wt, [Xn, Xm]` (zero-extending 16-bit LE load)."""
+    a64_u32(mut(b), 0x78606800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rt & 31))
+
+
+def a64_ldrsw_idx(b, rt, rn, rm) -> void:
+    """Emit `LDRSW Xt, [Xn, Xm]` (sign-extending 32-bit LE load)."""
+    a64_u32(mut(b), 0xB8A06800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rt & 31))
+
+
+def a64_ldr_idx(b, rt, rn, rm) -> void:
+    """Emit `LDR Xt, [Xn, Xm]` (unscaled 64-bit LE load)."""
+    a64_u32(mut(b), 0xF8606800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rt & 31))
+
+
+def a64_ldr_s_idx(b, st, rn, rm) -> void:
+    """Emit `LDR St, [Xn, Xm]` (32-bit IEEE-754 float load)."""
+    a64_u32(mut(b), 0xBC606800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (st & 31))
+
+
+def a64_fcvt_d_s(b, dd, sn) -> void:
+    """Emit `FCVT Dd, Sn` (promote float32 to float64)."""
+    a64_u32(mut(b), 0x1E22C000 | ((sn & 31) << 5) | (dd & 31))
+
+
 def a64_strb_idx(b, rt, rn, rm) -> void:
     a64_u32(mut(b), 0x38206800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rt & 31))
 

@@ -464,3 +464,8 @@ def bytes_f32_at(buf, byte_off) -> float:
 def bytes_f64_at(buf, byte_off) -> float:
     """Zero-copy little-endian IEEE-754 float64 read at `buf[byte_off..byte_off+8]`."""
     return __pa_bytes_f64_at(buf, byte_off)
+
+
+def bytes_i64_at(buf, byte_off) -> int:
+    """Zero-copy little-endian signed int64 read at `buf[byte_off..byte_off+8]`."""
+    return __pa_bytes_i64_at(buf, byte_off)
