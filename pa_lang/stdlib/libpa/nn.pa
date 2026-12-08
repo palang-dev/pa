@@ -1,0 +1,263 @@
+"""Zero-allocation neural inference & quantized MatVec kernels (`libpa.nn`).
+
+Provides GGML-compatible `F32`, `Q4_0` (18B / 32 weights: f16 scale + 16B split-half
+nibbles), and `Q8_0` (34B / 32 activations: f16 scale + 32B signed int8) layouts with:
+  - Pure-Pa bit-exact reference implementations (compiled by LLVM `-O2` & Python frontend)
+  - Zero-frame AVX2+FMA (x86-64) and NEON (ARM64) native micro-kernels in `--backend fast`
+  - Multi-core `parallel(out_dim)` zero-alloc MatVec wrappers over the persistent futex pool
+"""
+
+from libpa.bytes import bytes_f32_at, bytes_u16_at, write_u16_le, write_u32_le
+
+Q4_0_BLOCK_ELEMS = 32
+Q4_0_BLOCK_BYTES = 18
+Q8_0_BLOCK_ELEMS = 32
+Q8_0_BLOCK_BYTES = 34
+
+
+def f16_to_f64(bits) -> float:
+    """Bit-exact IEEE-754 binary16 (`u16`) to `float` (`f64`) conversion."""
+    u = bits & 65535
+    sign = (u >> 15) & 1
+    exp = (u >> 10) & 31
+    mant = u & 1023
+    val = 0.0
+    if exp == 0:
+        if mant != 0:
+            val = float(mant) / 16777216.0
+    elif exp < 31:
+        e = exp - 25
+        base = float(1024 + mant)
+        if e >= 0:
+            val = base * float(1 << e)
+        else:
+            val = base / float(1 << (-e))
+    return -val if sign == 1 else val
+
+
+def f64_to_f16(v) -> int:
+    """Round-to-nearest IEEE-754 `float` (`f64`) to binary16 (`u16`)."""
+    if v == 0.0:
+        return 0
+    sign = 32768 if v < 0.0 else 0
+    av = -v if v < 0.0 else v
+    if av >= 65504.0:
+        return sign | 31743
+    if av < 0.00006103515625:
+        m = int(av * 16777216.0 + 0.5)
+        if m >= 1024:
+            return sign | 1024
+        return sign | m
+    exp = 15
+    while av >= 2.0 and exp < 30:
+        av = av * 0.5
+        exp += 1
+    while av < 1.0 and exp > 1:
+        av = av * 2.0
+        exp -= 1
+    mant = int((av - 1.0) * 1024.0 + 0.5)
+    if mant >= 1024:
+        mant = 0
+        exp += 1
+    if exp >= 31:
+        return sign | 31743
+    return sign | (exp << 10) | mant
+
+
+def f64_to_f32_bits(v) -> int:
+    """Convert `float` (`f64`) to IEEE-754 binary32 (`u32`) bit pattern."""
+    if v == 0.0:
+        return 0
+    sign = 2147483648 if v < 0.0 else 0
+    av = -v if v < 0.0 else v
+    exp = 127
+    while av >= 2.0 and exp < 254:
+        av = av * 0.5
+        exp += 1
+    while av < 1.0 and exp > 1:
+        av = av * 2.0
+        exp -= 1
+    if av < 1.0:
+        return sign
+    mant = int((av - 1.0) * 8388608.0 + 0.5)
+    if mant >= 8388608:
+        mant = 0
+        exp += 1
+    if exp >= 255:
+        return sign | 2139095040
+    return sign | (exp << 23) | mant
+
+
+def pack_f32_append(dst, v) -> void:
+    """Append one little-endian IEEE-754 `f32` (4 bytes) to `dst: Bytes`."""
+    write_u32_le(mut(dst), f64_to_f32_bits(v))
+
+
+def pack_f32_vec(src, dst) -> void:
+    """Pack a `Vec[float]` into contiguous little-endian `f32` bytes in `dst`."""
+    n = len(src)
+    for i in range(n):
+        write_u32_le(mut(dst), f64_to_f32_bits(src[i]))
+
+
+def _q4_clamp_nib(val, inv_d) -> int:
+    q = int(val * inv_d + 8.5)
+    if q < 0:
+        return 0
+    if q > 15:
+        return 15
+    return q
+
+
+def quantize_q4_0_row(src, src_off, n, dst) -> void:
+    """Quantize `n` floats (`n` multiple of 32) from `src[src_off..]` into GGML `Q4_0` bytes."""
+    nb = n // 32
+    for b in range(nb):
+        base = src_off + b * 32
+        amax = 0.0
+        max_v = 0.0
+        for i in range(32):
+            v = src[base + i]
+            av = -v if v < 0.0 else v
+            if av > amax:
+                amax = av
+                max_v = v
+        d = max_v / -8.0
+        d_bits = f64_to_f16(d)
+        d_eff = f16_to_f64(d_bits)
+        inv_d = (1.0 / d_eff) if d_eff != 0.0 else 0.0
+        write_u16_le(mut(dst), d_bits)
+        for j in range(16):
+            lo = _q4_clamp_nib(src[base + j], inv_d)
+            hi = _q4_clamp_nib(src[base + j + 16], inv_d)
+            dst.append(u8((hi << 4) | lo))
+
+
+def _q8_round_i8(val, inv_d) -> int:
+    scaled = val * inv_d
+    q = int(scaled + 0.5) if scaled >= 0.0 else -int(-scaled + 0.5)
+    if q > 127:
+        return 127
+    if q < -127:
+        return -127
+    return q
+
+
+def quantize_q8_0(src, n, dst) -> void:
+    """Quantize `n` floats (`n` multiple of 32) into GGML `Q8_0` bytes (34B / 32 elems)."""
+    nb = n // 32
+    for b in range(nb):
+        base = b * 32
+        amax = 0.0
+        for i in range(32):
+            v = src[base + i]
+            av = -v if v < 0.0 else v
+            if av > amax:
+                amax = av
+        d = amax / 127.0
+        d_bits = f64_to_f16(d)
+        d_eff = f16_to_f64(d_bits)
+        inv_d = (1.0 / d_eff) if d_eff != 0.0 else 0.0
+        write_u16_le(mut(dst), d_bits)
+        for j in range(32):
+            q = _q8_round_i8(src[base + j], inv_d)
+            dst.append(u8(q & 255))
+
+
+def dot_f32_bytes(a_buf, a_off, b_buf, b_off, n) -> float:
+    """Zero-alloc offset dot product of two contiguous LE `f32` `bytes_view` slices."""
+    acc = 0.0
+    for i in range(n):
+        acc = acc + bytes_f32_at(a_buf, a_off + i * 4) * bytes_f32_at(b_buf, b_off + i * 4)
+    return acc
+
+
+def dot_f32_f64(w_buf, w_off, x, x_off, n) -> float:
+    """Zero-alloc offset dot product of LE `f32` `bytes_view` weights and `Vec[float]` activations."""
+    acc = 0.0
+    for i in range(n):
+        acc = acc + bytes_f32_at(w_buf, w_off + i * 4) * x[x_off + i]
+    return acc
+
+
+def dot_q4_0_f32(w_buf, w_off, x_buf, x_off, n) -> float:
+    """Zero-alloc offset dot product of GGML `Q4_0` weights (18B/32) and LE `f32` activations."""
+    nb = n // 32
+    acc = 0.0
+    for b in range(nb):
+        wb = w_off + b * 18
+        xb = x_off + b * 128
+        d = f16_to_f64(bytes_u16_at(w_buf, wb))
+        s = 0.0
+        for j in range(16):
+            byte_v = int(w_buf[wb + 2 + j])
+            lo = (byte_v & 15) - 8
+            hi = (byte_v >> 4) - 8
+            s = s + float(lo) * bytes_f32_at(x_buf, xb + j * 4)
+            s = s + float(hi) * bytes_f32_at(x_buf, xb + (j + 16) * 4)
+        acc = acc + d * s
+    return acc
+
+
+def dot_q4_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> float:
+    """Zero-alloc offset integer dot product of GGML `Q4_0` weights (18B/32) and `Q8_0` activations (34B/32)."""
+    nb = n // 32
+    acc = 0.0
+    for b in range(nb):
+        wb = w_off + b * 18
+        qb = q8_off + b * 34
+        dw = f16_to_f64(bytes_u16_at(w_buf, wb))
+        dx = f16_to_f64(bytes_u16_at(q8_buf, qb))
+        isum = 0
+        for j in range(16):
+            bv = int(w_buf[wb + 2 + j])
+            lo = (bv & 15) - 8
+            hi = (bv >> 4) - 8
+            q0 = int(q8_buf[qb + 2 + j])
+            if q0 >= 128:
+                q0 = q0 - 256
+            q1 = int(q8_buf[qb + 18 + j])
+            if q1 >= 128:
+                q1 = q1 - 256
+            isum = isum + lo * q0 + hi * q1
+        acc = acc + (dw * dx) * float(isum)
+    return acc
+
+
+def matvec_f32(w_buf, w_off, x_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `F32` MatVec: `out[r] = W_f32[r, :] · x_f32`."""
+    row_bytes = in_dim * 4
+    for r in parallel(out_dim):
+        out[r] = dot_f32_bytes(a_buf=w_buf, a_off=w_off + r * row_bytes, b_buf=x_buf, b_off=0, n=in_dim)
+
+
+def matvec_f32_f64(w_buf, w_off, x, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `F32 × F64` MatVec: `out[r] = W_f32[r, :] · x_f64`."""
+    row_bytes = in_dim * 4
+    for r in parallel(out_dim):
+        out[r] = dot_f32_f64(w_buf=w_buf, w_off=w_off + r * row_bytes, x=x, x_off=0, n=in_dim)
+
+
+def matvec_q4_0_f32(w_buf, w_off, x_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `Q4_0 × F32` MatVec: `out[r] = W_q4[r, :] · x_f32`."""
+    row_bytes = (in_dim // 32) * 18
+    for r in parallel(out_dim):
+        out[r] = dot_q4_0_f32(w_buf=w_buf, w_off=w_off + r * row_bytes, x_buf=x_buf, x_off=0, n=in_dim)
+
+
+def matvec_q4_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `Q4_0 × Q8_0` integer MatVec: `out[r] = W_q4[r, :] · x_q8`."""
+    row_bytes = (in_dim // 32) * 18
+    for r in parallel(out_dim):
+        out[r] = dot_q4_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=0, n=in_dim)
+
+
+def rmsnorm_f64(out, x, w_buf, w_off, n, eps) -> void:
+    """Zero-alloc RMSNorm with zero-copy `f32` weight slice: `out[i] = w[i] * x[i] / sqrt(mean(x^2) + eps)`."""
+    ss = 0.0
+    for i in range(n):
+        v = x[i]
+        ss = ss + v * v
+    inv_rms = 1.0 / sqrt(ss / float(n) + eps)
+    for i in range(n):
+        out[i] = bytes_f32_at(w_buf, w_off + i * 4) * (x[i] * inv_rms)
