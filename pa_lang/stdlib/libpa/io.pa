@@ -45,6 +45,14 @@ def fs_read_text(path) -> String:
     return __pa_fs_read_text(path)
 
 
+def fs_mmap_ro(path) -> bytes_view:
+    return __pa_fs_mmap_ro(path)
+
+
+def fs_munmap_ro(view) -> void:
+    __pa_fs_munmap_ro(view)
+
+
 def fs_write_bytes(path, data) -> int:
     return __pa_fs_write_bytes(path, data)
 
