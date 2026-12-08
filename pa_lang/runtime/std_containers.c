@@ -121,6 +121,42 @@ int64_t pa_bytes_cmp(const uint8_t *ap, int64_t an, const uint8_t *bp, int64_t b
     return an < bn ? -1 : (an > bn ? 1 : 0);
 }
 
+int64_t pa_bytes_u16_at(const uint8_t *p, int64_t n, int64_t off) {
+    if (off < 0 || off + 2 > n) {
+        pa_rt_index_fault(off, n, 0, "bytes_u16_at");
+    }
+    uint16_t v = 0;
+    memcpy(&v, p + off, 2);
+    return (int64_t)v;
+}
+
+int64_t pa_bytes_i32_at(const uint8_t *p, int64_t n, int64_t off) {
+    if (off < 0 || off + 4 > n) {
+        pa_rt_index_fault(off, n, 0, "bytes_i32_at");
+    }
+    int32_t v = 0;
+    memcpy(&v, p + off, 4);
+    return (int64_t)v;
+}
+
+double pa_bytes_f32_at(const uint8_t *p, int64_t n, int64_t off) {
+    if (off < 0 || off + 4 > n) {
+        pa_rt_index_fault(off, n, 0, "bytes_f32_at");
+    }
+    float v = 0.0f;
+    memcpy(&v, p + off, 4);
+    return (double)v;
+}
+
+double pa_bytes_f64_at(const uint8_t *p, int64_t n, int64_t off) {
+    if (off < 0 || off + 8 > n) {
+        pa_rt_index_fault(off, n, 0, "bytes_f64_at");
+    }
+    double v = 0.0;
+    memcpy(&v, p + off, 8);
+    return v;
+}
+
 /* Thin error-channel setter for pure-Pa stdlib codecs/parsers. */
 void pa_io_set_err_str(int64_t code, const char *p, int64_t n) {
     if (code == 0) {
