@@ -60,9 +60,16 @@ def ensure_ir2obj_helper(cache_dir: Path | None = None) -> Path:
         "import sys, llvmlite.binding as llvm\n"
         "llvm.initialize_native_target()\n"
         "llvm.initialize_native_asmprinter()\n"
-        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
-        "mod.verify()\n"
         "tm = llvm.Target.from_default_triple().create_target_machine(opt=2, reloc='pic')\n"
+        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
+        "mod.triple = tm.triple\n"
+        "mod.data_layout = str(tm.target_data)\n"
+        "mod.verify()\n"
+        "try:\n"
+        "    pb = llvm.create_pass_builder(tm, llvm.create_pipeline_tuning_options(speed_level=2))\n"
+        "    pb.getModulePassManager().run(mod, pb)\n"
+        "except Exception:\n"
+        "    pass\n"
         "open(sys.argv[2], 'wb').write(tm.emit_object(mod))\n"
     )
     if not helper.is_file() or helper.read_text(encoding="utf-8") != script:
