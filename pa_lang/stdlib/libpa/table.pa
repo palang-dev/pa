@@ -1673,3 +1673,833 @@ def table_read_col_i64(buf, meta, col_idx) -> Vec[int]:
             out[i] = bytes_i64_at(buf, off + i * 8)
         return out
     return [0] * 0
+
+
+# ---- Stage 23 Columnar Engine v5: Radix Sort ORDER BY, Multi-Key Join, Predicate Bitmaps & Streaming Compressed CSV ----
+
+PRED_EQ = 0
+PRED_NE = 1
+PRED_GT = 2
+PRED_GE = 3
+PRED_LT = 4
+PRED_LE = 5
+
+
+@struct
+class JoinCols2Spec:
+    off_k1: int
+    off_k2: int
+    off_v: int
+
+
+@struct
+class HashJoinTable2K:
+    keys1: Vec[int]
+    keys2: Vec[int]
+    sums: Vec[int]
+    cnts: Vec[int]
+    used: Vec[int]
+    mask: int
+
+
+@struct
+class CsvStreamSpec:
+    pos: int
+    end: int
+    delim: int
+    col_s: int
+    col_i: int
+
+
+def table_write_i64_3(path, col0, col1, col2) -> int:
+    """Write a 3-column 64-byte-aligned `COL_I64` `.pacol` file with minimal peak memory."""
+    n = len(col0)
+    if len(col1) < n:
+        n = len(col1)
+    if len(col2) < n:
+        n = len(col2)
+    off0 = _align64(32 + 3 * 32)
+    len0 = n * 8
+    off1 = _align64(off0 + len0)
+    off2 = _align64(off1 + len0)
+    hdr = sb_new(off0 + 16)
+    sb_push(mut(hdr), "PACOL001")
+    _push_le64(mut(hdr), n)
+    _push_le64(mut(hdr), 3)
+    _push_le64(mut(hdr), 0)
+    offs = [off0, off1, off2]
+    for c in range(3):
+        _push_le32(mut(hdr), COL_I64)
+        _push_le32(mut(hdr), c)
+        _push_le64(mut(hdr), offs[c])
+        _push_le64(mut(hdr), len0)
+        _push_le64(mut(hdr), 0)
+    while sb_len(hdr) < off0:
+        sb_push_byte(mut(hdr), u8(0))
+    rc = fs_write_bytes(path, sb_view(hdr))
+    if rc != 0:
+        return rc
+    pad_len = off1 - (off0 + len0)
+    for c in range(3):
+        csb = sb_new(len0 + 64)
+        for i in range(n):
+            v = col0[i] if c == 0 else (col1[i] if c == 1 else col2[i])
+            _push_le64(mut(csb), v)
+        if c < 2:
+            for _ in range(pad_len):
+                sb_push_byte(mut(csb), u8(0))
+        rc = fs_append_bytes(path, sb_view(csb))
+        if rc != 0:
+            return rc
+    return 0
+
+
+def _radix_scatter_pass(src, dst, hist, base, sh, n) -> void:
+    for i in range(n):
+        v = src[i]
+        bk = int((u64(v) >> sh) & u64(255))
+        pos = hist[base + bk]
+        hist[base + bk] = pos + 1
+        dst[pos] = v
+
+
+def _radix_sort_encoded_in_place(a, hist, flip, n) -> void:
+    tmp = [0] * n
+    src_is_a = 1
+    for p in range(8):
+        base = p * 256
+        skip = 0
+        acc = 0
+        for b in range(256):
+            c = hist[base + b]
+            if c == n:
+                skip = 1
+                break
+            hist[base + b] = acc
+            acc += c
+        if skip == 1:
+            continue
+        sh = u64(p * 8)
+        if src_is_a == 1:
+            _radix_scatter_pass(src=a, dst=mut(tmp), hist=mut(hist), base=base, sh=sh, n=n)
+            src_is_a = 0
+        else:
+            _radix_scatter_pass(src=tmp, dst=mut(a), hist=mut(hist), base=base, sh=sh, n=n)
+            src_is_a = 1
+    if src_is_a == 1:
+        for i in range(n):
+            a[i] = int(u64(a[i]) ^ flip)
+    else:
+        for i in range(n):
+            a[i] = int(u64(tmp[i]) ^ flip)
+
+
+def _radix_sort_vec_i64(vals, desc) -> Vec[int]:
+    n = len(vals)
+    if n <= 0:
+        return [0] * 0
+    a = [0] * n
+    if n == 1:
+        a[0] = vals[0]
+        return a
+    flip = u64(9223372036854775807) if desc != 0 else (u64(1) << u64(63))
+    hist = [0] * 2048
+    for i in range(n):
+        u = u64(vals[i]) ^ flip
+        a[i] = int(u)
+        hist[int(u & u64(255))] += 1
+        hist[256 + int((u >> u64(8)) & u64(255))] += 1
+        hist[512 + int((u >> u64(16)) & u64(255))] += 1
+        hist[768 + int((u >> u64(24)) & u64(255))] += 1
+        hist[1024 + int((u >> u64(32)) & u64(255))] += 1
+        hist[1280 + int((u >> u64(40)) & u64(255))] += 1
+        hist[1536 + int((u >> u64(48)) & u64(255))] += 1
+        hist[1792 + int((u >> u64(56)) & u64(255))] += 1
+    _radix_sort_encoded_in_place(a=mut(a), hist=mut(hist), flip=flip, n=n)
+    return a
+
+
+def col_radix_sort_i64(buf, byte_off, n, desc) -> Vec[int]:
+    """8-pass LSD Radix Sort over a zero-copy `COL_I64` slice (with single-pass 8x256 histogram
+    and constant-byte skip). Supports full signed int64 range (`INT64_MIN`..`INT64_MAX`)."""
+    if n <= 0:
+        return [0] * 0
+    a = [0] * n
+    if n == 1:
+        a[0] = bytes_i64_at(buf, byte_off)
+        return a
+    flip = u64(9223372036854775807) if desc != 0 else (u64(1) << u64(63))
+    hist = [0] * 2048
+    for i in range(n):
+        u = u64(bytes_i64_at(buf, byte_off + i * 8)) ^ flip
+        a[i] = int(u)
+        hist[int(u & u64(255))] += 1
+        hist[256 + int((u >> u64(8)) & u64(255))] += 1
+        hist[512 + int((u >> u64(16)) & u64(255))] += 1
+        hist[768 + int((u >> u64(24)) & u64(255))] += 1
+        hist[1024 + int((u >> u64(32)) & u64(255))] += 1
+        hist[1280 + int((u >> u64(40)) & u64(255))] += 1
+        hist[1536 + int((u >> u64(48)) & u64(255))] += 1
+        hist[1792 + int((u >> u64(56)) & u64(255))] += 1
+    _radix_sort_encoded_in_place(a=mut(a), hist=mut(hist), flip=flip, n=n)
+    return a
+
+
+def _ord_better(a, b, desc) -> bool:
+    return a > b if desc != 0 else a < b
+
+
+def col_merge4_i64(p0, p1, p2, p3, desc) -> Vec[int]:
+    """Merge 4 already-sorted `Vec[int]` runs into a single sorted `Vec[int]`."""
+    n0 = len(p0)
+    n1 = len(p1)
+    n2 = len(p2)
+    n3 = len(p3)
+    total = n0 + n1 + n2 + n3
+    if total <= 0:
+        return [0] * 0
+    out = [0] * total
+    i0 = 0
+    i1 = 0
+    i2 = 0
+    i3 = 0
+    for w in range(total):
+        bs = -1
+        bv = 0
+        if i0 < n0:
+            bs = 0
+            bv = p0[i0]
+        if i1 < n1 and (bs < 0 or _ord_better(p1[i1], bv, desc)):
+            bs = 1
+            bv = p1[i1]
+        if i2 < n2 and (bs < 0 or _ord_better(p2[i2], bv, desc)):
+            bs = 2
+            bv = p2[i2]
+        if i3 < n3 and (bs < 0 or _ord_better(p3[i3], bv, desc)):
+            bs = 3
+            bv = p3[i3]
+        out[w] = bv
+        if bs == 0:
+            i0 += 1
+        elif bs == 1:
+            i1 += 1
+        elif bs == 2:
+            i2 += 1
+        else:
+            i3 += 1
+    return out
+
+
+def query_order_by_i64(buf, meta, col_idx, desc) -> Vec[int]:
+    """Parallel SQL `SELECT col_idx FROM tbl ORDER BY col_idx [ASC|DESC]` over `COL_I64` or `COL_I64_DELTA`."""
+    if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols or meta.n_rows <= 0:
+        return [0] * 0
+    dt = meta.col_types[col_idx]
+    off = meta.col_offs[col_idx]
+    n = meta.n_rows
+    if dt == COL_I64_DELTA:
+        dec = col_decode_delta_i64(buf=buf, byte_off=off, byte_len=meta.col_lens[col_idx], n=n)
+        return _radix_sort_vec_i64(dec, desc)
+    if dt != COL_I64:
+        return [0] * 0
+    if n < 16384:
+        return col_radix_sort_i64(buf=buf, byte_off=off, n=n, desc=desc)
+    parts = [[0] * 0] * 0
+    for c in range(4):
+        ps = (n * c) // 4
+        pe = (n * (c + 1)) // 4
+        parts.append([0] * (pe - ps))
+    for c in parallel(4):
+        cs = (n * c) // 4
+        ce = (n * (c + 1)) // 4
+        loc = col_radix_sort_i64(buf=buf, byte_off=off + cs * 8, n=ce - cs, desc=desc)
+        for i in range(ce - cs):
+            parts[c][i] = loc[i]
+    return col_merge4_i64(p0=parts[0], p1=parts[1], p2=parts[2], p3=parts[3], desc=desc)
+
+
+def _join_hash_2i64(k1, k2) -> int:
+    h2 = _join_hash_i64(k2)
+    return _join_hash_i64(k1 ^ (h2 + -7046029254386353131))
+
+
+def col_hash_join_2k_build_i64(buf_r, spec, nr, ht) -> void:
+    """Build open-addressing 2-key hash table over right `(k1, k2, val)` columns."""
+    mask = ht.mask
+    ok1 = spec.off_k1
+    ok2 = spec.off_k2
+    ov = spec.off_v
+    for i in range(nr):
+        k1 = bytes_i64_at(buf_r, ok1 + i * 8)
+        k2 = bytes_i64_at(buf_r, ok2 + i * 8)
+        v = bytes_i64_at(buf_r, ov + i * 8)
+        slot = _join_hash_2i64(k1, k2) & mask
+        while ht.used[slot] != 0 and (ht.keys1[slot] != k1 or ht.keys2[slot] != k2):
+            slot = (slot + 1) & mask
+        if ht.used[slot] == 0:
+            ht.used[slot] = 1
+            ht.keys1[slot] = k1
+            ht.keys2[slot] = k2
+            ht.sums[slot] = v
+            ht.cnts[slot] = 1
+        else:
+            ht.sums[slot] += v
+            ht.cnts[slot] += 1
+
+
+def col_hash_join_2k_probe_i64(buf_l, spec, n, ht, out3) -> void:
+    """Probe left `(k1, k2, val)` slice against `HashJoinTable2K`, writing `[count, sum_l, sum_r]`."""
+    mask = ht.mask
+    ok1 = spec.off_k1
+    ok2 = spec.off_k2
+    ov = spec.off_v
+    mc = 0
+    sl = 0
+    sr = 0
+    for i in range(n):
+        k1 = bytes_i64_at(buf_l, ok1 + i * 8)
+        k2 = bytes_i64_at(buf_l, ok2 + i * 8)
+        slot = _join_hash_2i64(k1, k2) & mask
+        while ht.used[slot] != 0 and (ht.keys1[slot] != k1 or ht.keys2[slot] != k2):
+            slot = (slot + 1) & mask
+        if ht.used[slot] != 0:
+            rc = ht.cnts[slot]
+            mc += rc
+            sl += bytes_i64_at(buf_l, ov + i * 8) * rc
+            sr += ht.sums[slot]
+    out3[0] = mc
+    out3[1] = sl
+    out3[2] = sr
+
+
+def query_hash_join_2k_sum_i64(buf_l, meta_l, lk1, lk2, lv, buf_r, meta_r, rk1, rk2, rv) -> JoinAggI64:
+    """Parallel SQL `SELECT COUNT(*), SUM(L.lv), SUM(R.rv) FROM L JOIN R ON L.lk1 = R.rk1 AND L.lk2 = R.rk2`."""
+    nl = meta_l.n_rows
+    nr = meta_r.n_rows
+    if nl <= 0 or nr <= 0 or meta_l.valid == 0 or meta_r.valid == 0:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    if lk1 < 0 or lk1 >= meta_l.n_cols or lk2 < 0 or lk2 >= meta_l.n_cols or lv < 0 or lv >= meta_l.n_cols:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    if rk1 < 0 or rk1 >= meta_r.n_cols or rk2 < 0 or rk2 >= meta_r.n_cols or rv < 0 or rv >= meta_r.n_cols:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    cap = _join_next_pow2(nr * 2 + 16)
+    ht = HashJoinTable2K(
+        keys1=[0] * cap,
+        keys2=[0] * cap,
+        sums=[0] * cap,
+        cnts=[0] * cap,
+        used=[0] * cap,
+        mask=cap - 1,
+    )
+    rspec = JoinCols2Spec(off_k1=meta_r.col_offs[rk1], off_k2=meta_r.col_offs[rk2], off_v=meta_r.col_offs[rv])
+    col_hash_join_2k_build_i64(buf_r=buf_r, spec=rspec, nr=nr, ht=mut(ht))
+    olk1 = meta_l.col_offs[lk1]
+    olk2 = meta_l.col_offs[lk2]
+    olv = meta_l.col_offs[lv]
+    chunks = 64 if nl >= 4096 else 1
+    p_cnt = [0] * chunks
+    p_sl = [0] * chunks
+    p_sr = [0] * chunks
+    for c in parallel(chunks):
+        s = (nl * c) // chunks
+        e = (nl * (c + 1)) // chunks
+        lspec = JoinCols2Spec(off_k1=olk1 + s * 8, off_k2=olk2 + s * 8, off_v=olv + s * 8)
+        o3 = [0, 0, 0]
+        col_hash_join_2k_probe_i64(buf_l=buf_l, spec=lspec, n=e - s, ht=ht, out3=mut(o3))
+        p_cnt[c] = o3[0]
+        p_sl[c] = o3[1]
+        p_sr[c] = o3[2]
+    return JoinAggI64(match_count=sum_i64(p_cnt), sum_left=sum_i64(p_sl), sum_right=sum_i64(p_sr))
+
+
+def _eval_pred_i64(v, op, target) -> bool:
+    if op == PRED_EQ:
+        return v == target
+    if op == PRED_NE:
+        return v != target
+    if op == PRED_GT:
+        return v > target
+    if op == PRED_GE:
+        return v >= target
+    if op == PRED_LT:
+        return v < target
+    return v <= target
+
+
+def col_pred_bitmap_i64(buf, byte_off, n, op, target) -> Vec[int]:
+    """Evaluate `col[i] <op> target` into a packed 64-bit bitmap `Vec[int]` (`len = (n + 63) // 64`)."""
+    if n <= 0:
+        return [0] * 0
+    nw = (n + 63) // 64
+    out = [0] * nw
+    for w in range(nw):
+        base = w * 64
+        lim = n - base
+        if lim > 64:
+            lim = 64
+        bits = u64(0)
+        for b in range(lim):
+            v = bytes_i64_at(buf, byte_off + (base + b) * 8)
+            if _eval_pred_i64(v, op, target):
+                bits = bits | (u64(1) << u64(b))
+        out[w] = int(bits)
+    return out
+
+
+def col_pred_bitmap_range_i64(buf, byte_off, n, lo, hi) -> Vec[int]:
+    """Evaluate overflow-free `lo <= col[i] <= hi` into a packed 64-bit bitmap `Vec[int]`."""
+    if n <= 0:
+        return [0] * 0
+    nw = (n + 63) // 64
+    out = [0] * nw
+    for w in range(nw):
+        base = w * 64
+        lim = n - base
+        if lim > 64:
+            lim = 64
+        bits = u64(0)
+        for b in range(lim):
+            v = bytes_i64_at(buf, byte_off + (base + b) * 8)
+            if v >= lo and v <= hi:
+                bits = bits | (u64(1) << u64(b))
+        out[w] = int(bits)
+    return out
+
+
+def col_pred_bitmap_i32(buf, byte_off, n, target_code) -> Vec[int]:
+    """Evaluate `i32_col[i] == target_code` (for `COL_DICT_STR` / `COL_I32`) into a packed 64-bit bitmap."""
+    if n <= 0:
+        return [0] * 0
+    nw = (n + 63) // 64
+    out = [0] * nw
+    for w in range(nw):
+        base = w * 64
+        lim = n - base
+        if lim > 64:
+            lim = 64
+        bits = u64(0)
+        for b in range(lim):
+            if bytes_i32_at(buf, byte_off + (base + b) * 4) == target_code:
+                bits = bits | (u64(1) << u64(b))
+        out[w] = int(bits)
+    return out
+
+
+def col_bitmap_and(a, b) -> Vec[int]:
+    """Bitwise AND of two predicate bitmaps (AVX2 256-bit accelerated)."""
+    nw = len(a) if len(a) < len(b) else len(b)
+    out = [0] * nw
+    for i in range(nw):
+        out[i] = int(u64(a[i]) & u64(b[i]))
+    return out
+
+
+def col_bitmap_or(a, b) -> Vec[int]:
+    """Bitwise OR of two predicate bitmaps (AVX2 256-bit accelerated)."""
+    nw = len(a) if len(a) < len(b) else len(b)
+    out = [0] * nw
+    for i in range(nw):
+        out[i] = int(u64(a[i]) | u64(b[i]))
+    return out
+
+
+def col_bitmap_and_in(dst, src) -> void:
+    """In-place bitwise AND (`dst[i] &= src[i]`, zero allocation, AVX2 256-bit accelerated)."""
+    nw = len(dst) if len(dst) < len(src) else len(src)
+    for i in range(nw):
+        dst[i] = int(u64(dst[i]) & u64(src[i]))
+
+
+def col_bitmap_or_in(dst, src) -> void:
+    """In-place bitwise OR (`dst[i] |= src[i]`, zero allocation, AVX2 256-bit accelerated)."""
+    nw = len(dst) if len(dst) < len(src) else len(src)
+    for i in range(nw):
+        dst[i] = int(u64(dst[i]) | u64(src[i]))
+
+
+def col_bitmap_not(a, n) -> Vec[int]:
+    """Bitwise NOT of a predicate bitmap over `n` rows (zeroing trailing padding bits)."""
+    nw = (n + 63) // 64
+    if nw <= 0 or len(a) < nw:
+        return [0] * 0
+    out = [0] * nw
+    all1 = u64(0) - u64(1)
+    for i in range(nw):
+        out[i] = int(u64(a[i]) ^ all1)
+    rem = n & 63
+    if rem > 0:
+        mask = (u64(1) << u64(rem)) - u64(1)
+        out[nw - 1] = int(u64(out[nw - 1]) & mask)
+    return out
+
+
+def _popcnt_u64(x) -> int:
+    v = x - ((x >> u64(1)) & u64(6148914691236517205))
+    v = (v & u64(3689348814741910323)) + ((v >> u64(2)) & u64(3689348814741910323))
+    v = (v + (v >> u64(4))) & u64(1085102592571150095)
+    return int((v * u64(72340172838076673)) >> u64(56))
+
+
+def col_bitmap_count(bm, n) -> int:
+    """Count total set bits in a predicate bitmap over `n` rows (hardware `popcnt` in Fast backend)."""
+    if n <= 0:
+        return 0
+    nw = (n + 63) // 64
+    if len(bm) < nw:
+        nw = len(bm)
+    if nw <= 0:
+        return 0
+    total = 0
+    full_w = nw - 1
+    for i in range(full_w):
+        total += _popcnt_u64(u64(bm[i]))
+    last = u64(bm[full_w])
+    rem = n & 63
+    if rem > 0 and nw == (n + 63) // 64:
+        last = last & ((u64(1) << u64(rem)) - u64(1))
+    return total + _popcnt_u64(last)
+
+
+def col_bitmap_sum_range_i64(buf, byte_off, bm, word_start, n) -> int:
+    """Sum `col[i]` for rows whose bit is set in `bm[word_start..]`, over `n` rows."""
+    if n <= 0:
+        return 0
+    nw = (n + 63) // 64
+    acc = 0
+    for w in range(nw):
+        bits = u64(bm[word_start + w])
+        if bits == u64(0):
+            continue
+        base = w * 64
+        lim = n - base
+        if lim > 64:
+            lim = 64
+        for b in range(lim):
+            if ((bits >> u64(b)) & u64(1)) != u64(0):
+                acc += bytes_i64_at(buf, byte_off + (base + b) * 8)
+    return acc
+
+
+def col_bitmap_sum_i64(buf, byte_off, n, bm) -> int:
+    """Sum `col[i]` for all rows selected by predicate bitmap `bm`."""
+    return col_bitmap_sum_range_i64(buf=buf, byte_off=byte_off, bm=bm, word_start=0, n=n)
+
+
+def query_pred_bitmap_i64(buf, meta, col_idx, op, target) -> Vec[int]:
+    """Evaluate `col_idx <op> target` on a `.pacol` `COL_I64` column as a packed bitmap."""
+    if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols or meta.n_rows <= 0:
+        return [0] * 0
+    return col_pred_bitmap_i64(buf=buf, byte_off=meta.col_offs[col_idx], n=meta.n_rows, op=op, target=target)
+
+
+def query_pred_bitmap_range_i64(buf, meta, col_idx, lo, hi) -> Vec[int]:
+    """Evaluate `lo <= col_idx <= hi` on a `.pacol` `COL_I64` column as a packed bitmap."""
+    if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols or meta.n_rows <= 0:
+        return [0] * 0
+    return col_pred_bitmap_range_i64(buf=buf, byte_off=meta.col_offs[col_idx], n=meta.n_rows, lo=lo, hi=hi)
+
+
+def query_dict_bitmap(buf, meta, col_d, target) -> Vec[int]:
+    """Evaluate `col_d == target` on a `.pacol` `COL_DICT_STR` column as a packed bitmap."""
+    dm = table_dict_info(buf, meta, col_d)
+    if dm.valid == 0 or dm.n_rows <= 0:
+        return [0] * 0
+    code = table_dict_lookup(buf, dm, target)
+    if code < 0:
+        return [0] * ((dm.n_rows + 63) // 64)
+    return col_pred_bitmap_i32(buf=buf, byte_off=dm.codes_pos, n=dm.n_rows, target_code=code)
+
+
+def query_bitmap_agg_i64(buf, meta, col_v, bm) -> QueryAggI64:
+    """Parallel SQL `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE <bitmap>`."""
+    n = meta.n_rows
+    if meta.valid == 0 or n <= 0 or col_v < 0 or col_v >= meta.n_cols:
+        return QueryAggI64(count=0, total=0)
+    cnt = col_bitmap_count(bm, n)
+    if cnt == 0:
+        return QueryAggI64(count=0, total=0)
+    off_v = meta.col_offs[col_v]
+    nw = (n + 63) // 64
+    chunks = 4 if nw >= 256 else 1
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        ws = (nw * c) // chunks
+        we = (nw * (c + 1)) // chunks
+        rs = ws * 64
+        re = we * 64
+        if re > n:
+            re = n
+        if re > rs:
+            p_sum[c] = col_bitmap_sum_range_i64(buf=buf, byte_off=off_v + rs * 8, bm=bm, word_start=ws, n=re - rs)
+    return QueryAggI64(count=cnt, total=sum_i64(p_sum))
+
+
+def csv_parse_chunk_str_i64(raw, spec, out_off, out_len, out_i) -> int:
+    """Parse up to `len(out_i)` CSV rows from `spec.pos..spec.end` into `(str_off, str_len, int64)`
+    with zero string allocation, advancing `spec.pos` to the resume byte offset."""
+    p = spec.pos
+    end = spec.end
+    delim = spec.delim
+    col_s = spec.col_s
+    col_i = spec.col_i
+    lim = len(out_i)
+    if len(out_off) < lim:
+        lim = len(out_off)
+    if len(out_len) < lim:
+        lim = len(out_len)
+    dst = 0
+    while p < end and dst < lim:
+        nl = find_byte(raw, 10, p)
+        le = nl if (nl >= 0 and nl < end) else end
+        nxt = nl + 1 if (nl >= 0 and nl < end) else end
+        if le > p and int(raw[le - 1]) == 13:
+            le -= 1
+        if le > p:
+            ss = _csv_col_start(raw=raw, ls=p, le=le, delim=delim, target_col=col_s)
+            se = _csv_col_end(raw=raw, fs=ss, le=le, delim=delim)
+            si = _csv_col_start(raw=raw, ls=p, le=le, delim=delim, target_col=col_i)
+            ei = _csv_col_end(raw=raw, fs=si, le=le, delim=delim)
+            out_off[dst] = ss
+            out_len[dst] = se - ss
+            out_i[dst] = _csv_parse_i64_span(raw, si, ei)
+            dst += 1
+        p = nxt
+    spec.pos = p
+    return dst
+
+
+def col_reserve_u8(out_bytes, min_cap) -> void:
+    """Pre-reserve byte capacity on `out_bytes: Vec[u8]` (zero-copy single-alloc in Fast & LLVM)."""
+    out_bytes.reserve(min_cap)
+
+
+def col_pack_i32_chunk(codes, n, out_bytes) -> void:
+    """Append `n` int32 values as little-endian bytes into `out_bytes: Vec[u8]`."""
+    for i in range(n):
+        v = codes[i]
+        out_bytes.append(u8(v & 255))
+        out_bytes.append(u8((v >> 8) & 255))
+        out_bytes.append(u8((v >> 16) & 255))
+        out_bytes.append(u8((v >> 24) & 255))
+
+
+def col_encode_delta_i64_chunk(vals, n, prev_box, out_bytes) -> void:
+    """Streaming Delta + ZigZag + LEB128 chunk encoder appending into `out_bytes: Vec[u8]`,
+    preserving `prev_box[0]` across batches."""
+    prev = prev_box[0]
+    for i in range(n):
+        v = vals[i]
+        d = v - prev
+        prev = v
+        u = u64((d << 1) ^ (d >> 63))
+        while u >= u64(128):
+            out_bytes.append(u8((int(u) & 127) | 128))
+            u = u >> u64(7)
+        out_bytes.append(u8(int(u)))
+    prev_box[0] = prev
+
+
+def _write_pacol2_hdr(path, total_rows, dt0, off0, len0, dt1, off1, len1) -> int:
+    hdr = sb_new(off0 + 16)
+    sb_push(mut(hdr), "PACOL001")
+    _push_le64(mut(hdr), total_rows)
+    _push_le64(mut(hdr), 2)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), dt0)
+    _push_le32(mut(hdr), 0)
+    _push_le64(mut(hdr), off0)
+    _push_le64(mut(hdr), len0)
+    _push_le64(mut(hdr), 0)
+    _push_le32(mut(hdr), dt1)
+    _push_le32(mut(hdr), 1)
+    _push_le64(mut(hdr), off1)
+    _push_le64(mut(hdr), len1)
+    _push_le64(mut(hdr), 0)
+    while sb_len(hdr) < off0:
+        sb_push_byte(mut(hdr), u8(0))
+    return fs_write_bytes(path, sb_view(hdr))
+
+
+def _write_streaming_compressed_pacol(path, total_rows, dict_vals, codes_bytes, delta_bytes) -> int:
+    n_dict = len(dict_vals)
+    blob_len = 0
+    for i in range(n_dict):
+        blob_len += len(dict_vals[i])
+    raw_hdr = 16 + (n_dict + 1) * 4 + blob_len
+    pad8 = ((raw_hdr + 7) // 8) * 8 - raw_hdr
+    dict_hdr_len = raw_hdr + pad8
+    len0 = dict_hdr_len + len(codes_bytes)
+    off0 = _align64(32 + 2 * 32)
+    off1 = _align64(off0 + len0)
+    len1 = len(delta_bytes)
+    rc = _write_pacol2_hdr(
+        path=path, total_rows=total_rows, dt0=COL_DICT_STR, off0=off0, len0=len0, dt1=COL_I64_DELTA, off1=off1, len1=len1
+    )
+    if rc != 0:
+        return rc
+    dsb = sb_new(dict_hdr_len + 16)
+    _push_le64(mut(dsb), n_dict)
+    _push_le64(mut(dsb), blob_len)
+    cur = 0
+    _push_le32(mut(dsb), 0)
+    for i in range(n_dict):
+        cur += len(dict_vals[i])
+        _push_le32(mut(dsb), cur)
+    for i in range(n_dict):
+        sb_push(mut(dsb), dict_vals[i])
+    for _ in range(pad8):
+        sb_push_byte(mut(dsb), u8(0))
+    rc = fs_append_bytes(path, sb_view(dsb))
+    if rc != 0:
+        return rc
+    rc = fs_append_bytes(path, span(codes_bytes, 0, len(codes_bytes)))
+    if rc != 0:
+        return rc
+    pad64 = off1 - (off0 + len0)
+    if pad64 > 0:
+        psb = sb_new(64)
+        for _ in range(pad64):
+            sb_push_byte(mut(psb), u8(0))
+        rc = fs_append_bytes(path, sb_view(psb))
+        if rc != 0:
+            return rc
+    return fs_append_bytes(path, span(delta_bytes, 0, len1))
+
+
+@struct
+class StreamDict:
+    cap: int
+    n_dict: int
+    offs: Vec[int]
+    lens: Vec[int]
+    codes: Vec[int]
+    vals_off: Vec[int]
+    vals_len: Vec[int]
+
+
+def _stream_dict_new(cap) -> StreamDict:
+    return StreamDict(
+        cap=cap,
+        n_dict=0,
+        offs=[-1] * cap,
+        lens=[0] * cap,
+        codes=[0] * cap,
+        vals_off=[0] * cap,
+        vals_len=[0] * cap,
+    )
+
+
+def _span_eq_raw(raw, off_a, off_b, ln) -> bool:
+    for j in range(ln):
+        if int(raw[off_a + j]) != int(raw[off_b + j]):
+            return False
+    return True
+
+
+def _hash_raw_span(raw, off, ln) -> int:
+    h = u64(1469598103934665603)
+    for j in range(ln):
+        h = (h ^ u64(int(raw[off + j]))) * u64(1099511628211)
+    return int(h)
+
+
+def _stream_dict_grow(raw, sd) -> StreamDict:
+    ncap = sd.cap * 2
+    nsd = _stream_dict_new(ncap)
+    mask = ncap - 1
+    nd = sd.n_dict
+    nsd.n_dict = nd
+    for c in range(nd):
+        o = sd.vals_off[c]
+        ln = sd.vals_len[c]
+        nsd.vals_off[c] = o
+        nsd.vals_len[c] = ln
+        slot = _hash_raw_span(raw, o, ln) & mask
+        while nsd.offs[slot] >= 0:
+            slot = (slot + 1) & mask
+        nsd.offs[slot] = o
+        nsd.lens[slot] = ln
+        nsd.codes[slot] = c
+    return nsd
+
+
+def col_dict_intern_chunk(raw, b_off, b_len, n, sd, out_codes) -> int:
+    """Zero-allocation batch string-span dictionary interning directly over mmap `raw`.
+    Returns 1 on success, or 0 if `sd` needs growth (load >= 50%)."""
+    mask = sd.cap - 1
+    limit = sd.cap // 2
+    for i in range(n):
+        o = b_off[i]
+        ln = b_len[i]
+        slot = _hash_raw_span(raw, o, ln) & mask
+        while sd.offs[slot] >= 0:
+            if sd.lens[slot] == ln and _span_eq_raw(raw=raw, off_a=sd.offs[slot], off_b=o, ln=ln):
+                break
+            slot = (slot + 1) & mask
+        if sd.offs[slot] < 0:
+            if sd.n_dict >= limit:
+                return 0
+            c = sd.n_dict
+            sd.n_dict = c + 1
+            sd.offs[slot] = o
+            sd.lens[slot] = ln
+            sd.codes[slot] = c
+            sd.vals_off[c] = o
+            sd.vals_len[c] = ln
+            out_codes[i] = c
+        else:
+            out_codes[i] = sd.codes[slot]
+    return 1
+
+
+def table_from_csv_compressed_dict_i64(csv_path, out_path, col_str, col_i64, delim) -> int:
+    """Streaming bounded-batch CSV -> compressed `(COL_DICT_STR, COL_I64_DELTA)` `.pacol` ingestion.
+    Processes 65,536-row batches with zero per-row string allocation, compressing int64 values on the fly."""
+    raw = fs_mmap_ro(csv_path)
+    rn = len(raw)
+    if rn <= 0:
+        fs_munmap_ro(raw)
+        return -1
+    base_pos = _csv_skip_header_pos(raw=raw, rn=rn, col_i64=col_i64, delim=delim)
+    if base_pos >= rn:
+        fs_munmap_ro(raw)
+        return 0
+    batch_sz = 65536
+    b_off = [0] * batch_sz
+    b_len = [0] * batch_sz
+    b_i = [0] * batch_sz
+    b_codes = [0] * batch_sz
+    sd = _stream_dict_new(1024)
+    codes_bytes: Vec[u8] = []
+    delta_bytes: Vec[u8] = []
+    nl0 = find_byte(raw, 10, base_pos)
+    row_w = (nl0 - base_pos + 1) if nl0 > base_pos else 24
+    if row_w < 8:
+        row_w = 8
+    est_rows = ((rn - base_pos) // row_w) + 1024
+    col_reserve_u8(mut(codes_bytes), est_rows * 4)
+    col_reserve_u8(mut(delta_bytes), est_rows * 2)
+    prev_box = [0]
+    spec = CsvStreamSpec(pos=base_pos, end=rn, delim=delim, col_s=col_str, col_i=col_i64)
+    total_rows = 0
+    while spec.pos < spec.end:
+        nr = csv_parse_chunk_str_i64(raw=raw, spec=mut(spec), out_off=mut(b_off), out_len=mut(b_len), out_i=mut(b_i))
+        if nr <= 0:
+            break
+        while col_dict_intern_chunk(raw=raw, b_off=b_off, b_len=b_len, n=nr, sd=mut(sd), out_codes=mut(b_codes)) == 0:
+            sd = _stream_dict_grow(raw, sd)
+        col_pack_i32_chunk(codes=b_codes, n=nr, out_bytes=mut(codes_bytes))
+        col_encode_delta_i64_chunk(vals=b_i, n=nr, prev_box=mut(prev_box), out_bytes=mut(delta_bytes))
+        total_rows += nr
+    dict_vals: Vec[str_view] = []
+    for c in range(sd.n_dict):
+        dict_vals.append(from_utf8(span(raw, sd.vals_off[c], sd.vals_len[c])))
+    rc = _write_streaming_compressed_pacol(
+        path=out_path,
+        total_rows=total_rows,
+        dict_vals=dict_vals,
+        codes_bytes=codes_bytes,
+        delta_bytes=delta_bytes,
+    )
+    fs_munmap_ro(raw)
+    return total_rows if rc == 0 else -1
