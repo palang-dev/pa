@@ -2,14 +2,17 @@
 
 Supports deterministic mechanical repairs directly on source byte spans:
   1. Remove redundant `import math` / `from math import ...` (PA_E001)
-  2. Wrap missing `mut(...)` on callsites to functions that mutate that param (PA_E050)
-  3. Rewrite negative literal index `arr[-k]` -> `arr[len(arr) - k]` (PA_E073)
-  4. Extract unbound owned RAII temporaries into `_pa_tmp_N = ...` locals (PA_E072)
+  2. Strip redundant non-@export param & local annotations, preserving `x: Vec[T] = []` (PA_E005)
+  3. Wrap missing `mut(...)` on callsites to functions that mutate that param (PA_E050)
+  4. Rewrite negative literal index `arr[-k]` -> `arr[len(arr) - k]` (PA_E073)
+  5. Rewrite fixed list literals returned from `-> Vec[T]`/`-> list[T]` to dynamic Vec (PA_E085)
+  6. Extract unbound owned RAII temporaries into `_pa_tmp_N = ...` locals (PA_E072)
 """
 
 from libpa.map import map_str_int
 from libpa.string import sb_len, sb_new, sb_push, sb_push_int, sb_to_str, sb_view
 from pa_ast import (
+    ND_ANN_ASSIGN,
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
@@ -42,7 +45,7 @@ from pa_ast import (
     TK_MINUS,
 )
 from pa_tables import sym_get_or
-from pa_validate import push_stmt_children
+from pa_validate import DEC_EXPORT, push_stmt_children
 
 FIX_DEL_LINE = 1
 FIX_WRAP_MUT = 2
@@ -199,6 +202,185 @@ def _collect_neg_idx_fixes(src, ctx, patches) -> void:
         ))
 
 
+def _is_empty_vec_ann_af(src, ctx, nid) -> bool:
+    nd = ctx.nodes[nid]
+    if int(nd.a) < 0 or int(ctx.nodes[int(nd.a)].tag) != ND_NAME:
+        return False
+    if int(nd.extra_len) < 1:
+        return False
+    val_id = int(ctx.extra[int(nd.extra_start)])
+    if val_id < 0 or int(ctx.nodes[val_id].tag) != ND_LIST or int(ctx.nodes[val_id].extra_len) != 0:
+        return False
+    ann_id = int(nd.b)
+    if ann_id < 0 or int(ctx.nodes[ann_id].tag) != ND_SUBSCRIPT:
+        return False
+    base_id = int(ctx.nodes[ann_id].a)
+    return int(ctx.nodes[base_id].tag) == ND_NAME and _tok_str(src, ctx, int(ctx.nodes[base_id].tok_idx)) == "Vec"
+
+
+def _append_del_patch(patches, start_p, end_p) -> void:
+    patches.append(FixPatch(
+        start=int32(start_p),
+        end=int32(end_p),
+        kind=int32(FIX_DEL_LINE),
+        aux_start=int32(0),
+        aux_len=int32(0),
+        num_start=int32(0),
+        num_len=int32(0),
+    ))
+
+
+def _collect_e005_param_fixes(src, ctx, fn, patches) -> void:
+    ex = int(fn.extra_start)
+    for i in range(int(fn.a)):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        if int(pnd.a) < 0:
+            continue
+        as_ = [0]
+        ae = [0]
+        if _full_expr_span(src=src, ctx=ctx, nid=int(pnd.a), out_s=mut(as_), out_e=mut(ae)):
+            pt = ctx.toks[int(pnd.tok_idx)]
+            _append_del_patch(mut(patches), int(pt.start) + int(pt.length), ae[0])
+
+
+def _collect_e005_body_fixes(src, ctx, fn, work, patches) -> void:
+    work.clear()
+    ex = int(fn.extra_start)
+    for i in range(int(fn.a), int(fn.extra_len)):
+        work.append(int(ctx.extra[ex + i]))
+    while len(work) > 0:
+        nid = work.pop()
+        nd = ctx.nodes[nid]
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(work))
+        if int(nd.tag) != ND_ANN_ASSIGN or int(nd.extra_len) < 1 or int(ctx.extra[int(nd.extra_start)]) < 0:
+            continue
+        if _is_empty_vec_ann_af(src=src, ctx=ctx, nid=nid):
+            continue
+        ts = [0]
+        te = [0]
+        as_ = [0]
+        ae = [0]
+        if _full_expr_span(src=src, ctx=ctx, nid=int(nd.a), out_s=mut(ts), out_e=mut(te)):
+            if _full_expr_span(src=src, ctx=ctx, nid=int(nd.b), out_s=mut(as_), out_e=mut(ae)):
+                _append_del_patch(mut(patches), te[0], ae[0])
+
+
+def _collect_e005_fixes(src, ctx, vctx, patches) -> void:
+    work = [0] * 0
+    for fi in range(len(vctx.funcs)):
+        fm = vctx.funcs[fi]
+        fn = ctx.nodes[int(fm.node_id)]
+        if (int(fm.dec_flags) & DEC_EXPORT) == 0:
+            _collect_e005_param_fixes(src=src, ctx=ctx, fn=fn, patches=mut(patches))
+        _collect_e005_body_fixes(src=src, ctx=ctx, fn=fn, work=mut(work), patches=mut(patches))
+
+
+def _is_dyn_vec_ret_ann(src, ctx, ann_nid) -> bool:
+    if ann_nid < 0:
+        return False
+    ann = ctx.nodes[ann_nid]
+    if int(ann.tag) != ND_SUBSCRIPT:
+        return False
+    base = ctx.nodes[int(ann.a)]
+    if int(base.tag) != ND_NAME:
+        return False
+    bnm = _tok_str(src, ctx, int(base.tok_idx))
+    if bnm == "Vec":
+        return True
+    return bnm == "list" and int(ctx.nodes[int(ann.b)].tag) != ND_TUPLE
+
+
+def _emit_vec_build_patch(src, ctx, st_start, lst_nid, vname, with_ret, patches, payload) -> void:
+    lst = ctx.nodes[lst_nid]
+    nels = int(lst.extra_len)
+    if nels < 1:
+        return
+    lst_end = _find_matching_close(src=src, start_pos=int(ctx.toks[int(lst.tok_idx)].start), open_ch=91, close_ch=93)
+    if lst_end < 0:
+        return
+    es_list = [0] * nels
+    ee_list = [0] * nels
+    ex = int(lst.extra_start)
+    for i in range(nels):
+        os = [0]
+        oe = [0]
+        if not _full_expr_span(src=src, ctx=ctx, nid=int(ctx.extra[ex + i]), out_s=mut(os), out_e=mut(oe)):
+            return
+        es_list[i] = os[0]
+        ee_list[i] = oe[0]
+    ls = [0]
+    ie = [0]
+    _line_start_and_indent_end(src=src, byte_pos=st_start, out_ls=mut(ls), out_ie=mut(ie))
+    indent = src[ls[0]:ie[0]]
+    ps = sb_len(payload)
+    sb_push(mut(payload), vname)
+    sb_push(mut(payload), " = [")
+    sb_push(mut(payload), src[es_list[0]:ee_list[0]])
+    sb_push(mut(payload), "] * 0")
+    for i in range(nels):
+        sb_push(mut(payload), "\n")
+        sb_push(mut(payload), indent)
+        sb_push(mut(payload), vname)
+        sb_push(mut(payload), ".append(")
+        sb_push(mut(payload), src[es_list[i]:ee_list[i]])
+        sb_push(mut(payload), ")")
+    if with_ret == 1:
+        sb_push(mut(payload), "\n")
+        sb_push(mut(payload), indent)
+        sb_push(mut(payload), "return ")
+        sb_push(mut(payload), vname)
+    patches.append(FixPatch(
+        start=int32(st_start),
+        end=int32(lst_end),
+        kind=int32(FIX_RAW_REPLACE),
+        aux_start=int32(ps),
+        aux_len=int32(sb_len(payload) - ps),
+        num_start=int32(0),
+        num_len=int32(0),
+    ))
+
+
+def _collect_e085_fixes(src, ctx, vctx, patches, payload) -> void:
+    for fi in range(len(vctx.funcs)):
+        fn = ctx.nodes[int(vctx.funcs[fi].node_id)]
+        if not _is_dyn_vec_ret_ann(src=src, ctx=ctx, ann_nid=int(fn.b)):
+            continue
+        pcount = int(fn.a)
+        ex = int(fn.extra_start)
+        cnts = map_str_int()
+        assign_nids = map_str_int()
+        for i in range(pcount, int(fn.extra_len)):
+            sid = int(ctx.extra[ex + i])
+            st = ctx.nodes[sid]
+            if int(st.tag) == ND_ASSIGN and int(ctx.nodes[int(st.a)].tag) == ND_NAME:
+                vnm = _tok_str(src, ctx, int(ctx.nodes[int(st.a)].tok_idx))
+                cnts.set(vnm, cnts.get(vnm, 0) + 1)
+                rhs = ctx.nodes[int(st.b)]
+                if int(rhs.tag) == ND_LIST and int(rhs.extra_len) >= 1:
+                    assign_nids.set(vnm, sid)
+        for i in range(pcount, int(fn.extra_len)):
+            sid = int(ctx.extra[ex + i])
+            st = ctx.nodes[sid]
+            if int(st.tag) != ND_RETURN or int(st.a) < 0:
+                continue
+            rv = ctx.nodes[int(st.a)]
+            if int(rv.tag) == ND_LIST and int(rv.extra_len) >= 1:
+                _emit_vec_build_patch(
+                    src=src, ctx=ctx, st_start=int(ctx.toks[int(st.tok_idx)].start),
+                    lst_nid=int(st.a), vname="__pa_vec", with_ret=1, patches=mut(patches), payload=mut(payload),
+                )
+            elif int(rv.tag) == ND_NAME:
+                vnm = _tok_str(src, ctx, int(rv.tok_idx))
+                anid = assign_nids.get(vnm, -1)
+                if anid >= 0 and cnts.get(vnm, 0) == 1:
+                    assign_nids.set(vnm, -1)
+                    ast_nd = ctx.nodes[anid]
+                    _emit_vec_build_patch(
+                        src=src, ctx=ctx, st_start=int(ctx.toks[int(ctx.nodes[int(ast_nd.a)].tok_idx)].start),
+                        lst_nid=int(ast_nd.b), vname=vnm, with_ret=0, patches=mut(patches), payload=mut(payload),
+                    )
+
+
 def _sort_patches(patches) -> void:
     n = len(patches)
     for i in range(1, n):
@@ -213,16 +395,20 @@ def _sort_patches(patches) -> void:
 def autofix_source(src, ctx, vctx) -> FixResult:
     """Apply deterministic AST-level autofixes to `src` and return repaired source + fix count."""
     patches = [FixPatch(start=int32(0), end=int32(0), kind=int32(0), aux_start=int32(0), aux_len=int32(0), num_start=int32(0), num_len=int32(0))] * 0
+    payload = sb_new(128)
     _collect_math_import_fixes(src=src, ctx=ctx, patches=mut(patches))
+    _collect_e005_fixes(src=src, ctx=ctx, vctx=vctx, patches=mut(patches))
     _collect_mut_fixes(src=src, ctx=ctx, vctx=vctx, patches=mut(patches))
     _collect_neg_idx_fixes(src=src, ctx=ctx, patches=mut(patches))
+    _collect_e085_fixes(src=src, ctx=ctx, vctx=vctx, patches=mut(patches), payload=mut(payload))
     if len(patches) == 0:
         sb0 = sb_new(len(src) + 1)
         sb_push(mut(sb0), src)
         return FixResult(source=sb_to_str(sb0), applied=0)
 
     _sort_patches(mut(patches))
-    out = sb_new(len(src) + 256)
+    out = sb_new(len(src) + sb_len(payload) + 256)
+    pview = sb_view(payload)
     pos = 0
     applied = 0
     for p in patches:
@@ -244,6 +430,9 @@ def autofix_source(src, ctx, vctx) -> FixResult:
             sb_push(mut(out), ") - ")
             ns = int(p.num_start)
             sb_push(mut(out), src[ns:ns + int(p.num_len)])
+        elif k == FIX_RAW_REPLACE:
+            as_ = int(p.aux_start)
+            sb_push(mut(out), pview[as_:as_ + int(p.aux_len)])
         pos = pe
         applied = applied + 1
     if pos < len(src):

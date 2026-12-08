@@ -2448,10 +2448,88 @@ def test_stage20_columnar_v3_minmax_topk_join_typed_csv_and_arm64_vm(
     assert 0x4E183C0B in wmac and 0x6EA41C40 in wmac
 
 
+def test_stage21_columnar_v3_avx2_mt_and_i32_packed_raii_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 21 AVX2 col_top_k_i64, native+MT hash join, parallel table_from_csv_i64_f64,
+    pure-int32 packed @struct layout, and str_view RAII recycling across all 3 compilers."""
+    from pa_lang.build import compile_pa
 
+    # Write a >80 KB CSV so parallel multi-chunk table_from_csv_i64_f64 triggers all 4 workers!
+    csv_path = tmp_path / "stage21_mix.csv"
+    out_tbl = tmp_path / "stage21_mix.pacol"
+    rows = ["id,price,tag"]
+    for i in range(4500):
+        k = (i * 37) % 1000 - 500
+        p = f"{'-' if i % 5 == 0 else ''}{(i * 13) % 997}.{(i * 7) % 10000:04d}"
+        rows.append(f"{k},{p},r{i}")
+    csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
+    src = (
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.table import (\n"
+        "    col_sum_f64,\n"
+        "    col_sum_i64,\n"
+        "    col_top_k_i64,\n"
+        "    query_hash_join_sum_i64,\n"
+        "    table_from_csv_i64_f64,\n"
+        "    table_read_meta,\n"
+        ")\n"
+        "\n"
+        "@struct\n"
+        "class PackedTok:\n"
+        "    kind: int32\n"
+        "    start: int32\n"
+        "    length: int32\n"
+        "    line: int32\n"
+        "    col: int32\n"
+        "\n"
+        "@struct\n"
+        "class TokBag:\n"
+        "    items: Vec[PackedTok]\n"
+        "\n"
+        "def _slice_tok(src, t) -> str_view:\n"
+        "    s = int(t.start)\n"
+        "    return src[s:s + int(t.length)]\n"
+        "\n"
+        "def _exercise_packed_and_sv(src) -> int:\n"
+        "    acc = 0\n"
+        "    for it in range(120):\n"
+        "        bag = TokBag(items=[])\n"
+        "        for j in range(16):\n"
+        "            pt = PackedTok(kind=int32(j - 8), start=int32(j % 4), length=int32(3), line=int32(it), col=int32(-j - 1))\n"
+        "            pt.col = int32(int(pt.col) + 2)\n"
+        "            bag.items.append(pt)\n"
+        "        t0 = bag.items[0]\n"
+        "        t15 = bag.items[15]\n"
+        "        sv = _slice_tok(src, t0)\n"
+        "        if sv == \"abc\" and _slice_tok(src, t15) == \"def\":\n"
+        "            acc = acc + int(t0.kind) + int(t15.col)\n"
+        "    return acc\n"
+        "\n"
+        "def main() -> int:\n"
+        f"    n = table_from_csv_i64_f64(csv_path=\"{csv_path}\", out_path=\"{out_tbl}\", col_i64=0, col_f64=1, delim=44)\n"
+        f"    bm = fs_mmap_ro(\"{out_tbl}\")\n"
+        "    mm = table_read_meta(bm)\n"
+        "    top5 = col_top_k_i64(bm, mm.col_offs[0], mm.n_rows, 5)\n"
+        "    top1 = col_top_k_i64(bm, mm.col_offs[0], mm.n_rows, 1)\n"
+        "    jn = query_hash_join_sum_i64(buf_l=bm, meta_l=mm, col_lk=0, col_lv=0, buf_r=bm, meta_r=mm, col_rk=0, col_rv=0)\n"
+        "    f_chk = int(col_sum_f64(bm, mm.col_offs[1], mm.n_rows) * 10000.0 + 0.5)\n"
+        "    i_chk = col_sum_i64(bm, mm.col_offs[0], mm.n_rows)\n"
+        "    fs_munmap_ro(bm)\n"
+        "    p_acc = _exercise_packed_and_sv(\"abcdefg\")\n"
+        "    print(f\"{n} {top1[0]} {top5[0]} {top5[4]} {jn.match_count} {jn.sum_left} {jn.sum_right} {f_chk} {i_chk} {p_acc}\")\n"
+        "    return 0\n"
+    )
 
-
-
-
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage21_all", src)
+    py_bin = tmp_path / "bin_s21_all_py"
+    compile_pa(str(tmp_path / "stage21_all.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == out_fast, f"Fast vs Python mismatch:\nFast: {out_fast}\nPy: {r_py.stdout}"
+    parts = out_fast.strip().split()
+    assert int(parts[0]) == 4500
+    assert int(parts[1]) == 499 and int(parts[2]) == 499
+    assert int(parts[4]) > 4500 and int(parts[5]) == int(parts[6])
+    assert int(parts[9]) == 120 * (-8 + (-16 + 2))
 

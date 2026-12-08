@@ -296,3 +296,68 @@ def test_pac_mini_check_multimodule_sourcemap_formats(pac_mini_bin: Path, tmp_pa
     assert p3[0]["code"] == "PA_E040"
     assert p3[0]["file"].endswith("dep_borrow.pa")
     assert p3[0]["line"] == 5
+
+
+def test_stage21_autofix_e005_e085_and_t3_preservation(pac_mini_bin: Path, tmp_path: Path) -> None:
+    """Verify Stage 21 `PA_E005` + `PA_E085` autofix parity between native `pac_mini check --fix`
+    and Python `pa_lang.autofix`, including Stage 20 T3 `x: Vec[T] = []` preservation and
+    multi-pass convergence on overlapping fixes (`PA_E085` + `PA_E073`)."""
+    from pa_lang.autofix import autofix_source as py_autofix
+
+    draft = (
+        "import math\n\n"
+        "@export\n"
+        "def keep_export(a: int) -> int:\n"
+        "    return a + 1\n\n"
+        "def bump(xs: Vec[int], delta: int) -> void:\n"
+        "    n: int = len(xs)\n"
+        "    xs[n - 1] = xs[-1] + delta\n\n"
+        "def make_vec_direct(a: int, b: int) -> Vec[int]:\n"
+        "    out: Vec[int] = []\n"
+        "    out.append(a)\n"
+        "    bump(out, b)\n"
+        "    return [out[0], out[-1]]\n\n"
+        "def make_vec_var(a: int, b: int) -> Vec[int]:\n"
+        "    res = [a, b]\n"
+        "    return res\n\n"
+        "def main() -> int:\n"
+        "    v1 = make_vec_direct(10, 5)\n"
+        "    v2 = make_vec_var(3, 4)\n"
+        "    return v1[0] + v1[1] + v2[0] + v2[1] + keep_export(0)\n"
+    )
+
+    # 1. Native `pac_mini check --fix`
+    p_mini = tmp_path / "s21_fix_mini.pa"
+    p_mini.write_text(draft, encoding="utf-8")
+    rc, payload = _run_check(pac_mini_bin, p_mini, ["--fix"])
+    assert rc == 0, payload
+    assert payload["errors"] == 0 and payload["fixed"] >= 10
+    fixed_mini = p_mini.read_text(encoding="utf-8")
+    assert "import math" not in fixed_mini
+    assert "def keep_export(a: int) -> int:" in fixed_mini
+    assert "def bump(xs, delta) -> void:" in fixed_mini
+    assert "n = len(xs)" in fixed_mini
+    assert "out: Vec[int] = []" in fixed_mini  # Stage 20 T3 MUST be preserved!
+    assert "bump(mut(out), b)" in fixed_mini
+    assert "[-1]" not in fixed_mini
+
+    bin_p = tmp_path / "s21_fix_bin"
+    bld = subprocess.run(
+        [str(pac_mini_bin), "build", "--backend", "fast", "--stdlib", str(STDLIB_DIR), "-o", str(bin_p), str(p_mini)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert bld.returncode == 0, bld.stderr
+    run = subprocess.run([str(bin_p)], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 38  # (15 + 15) + (3 + 4) + 1
+
+    # 2. Python `pa_lang.autofix` parity (must ALSO preserve Stage 20 T3 `out: Vec[int] = []`)
+    p_py = tmp_path / "s21_fix_py.pa"
+    p_py.write_text(draft, encoding="utf-8")
+    fixed_py, py_fixes = py_autofix(draft, str(p_py))
+    assert len(py_fixes) >= 10
+    assert "out: Vec[int] = []" in fixed_py
+    assert "def keep_export(a: int) -> int:" in fixed_py
+    p_py.write_text(fixed_py, encoding="utf-8")
+    rc_py, payload_py = _run_check(pac_mini_bin, p_py)
+    assert rc_py == 0, payload_py
+

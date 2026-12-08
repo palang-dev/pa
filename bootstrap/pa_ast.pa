@@ -174,12 +174,13 @@ def new_parser_ctx() -> ParserCtx:
 
 def add_node(ctx, tag, tok_idx, a, b) -> int:
     ti = tok_idx if tok_idx < len(ctx.toks) else ctx.eof_idx
-    t = ctx.toks[ti]
+    ln = ctx.toks[ti].line
+    cl = ctx.toks[ti].col
     nid = len(ctx.nodes)
     ctx.nodes.append(AstNode(
         tag=int32(tag),
-        line=t.line,
-        col=t.col,
+        line=ln,
+        col=cl,
         tok_idx=int32(ti),
         a=int32(a),
         b=int32(b),
@@ -191,12 +192,13 @@ def add_node(ctx, tag, tok_idx, a, b) -> int:
 
 def add_node_extra(ctx, tag, tok_idx, a, b, ex_start, ex_len) -> int:
     ti = tok_idx if tok_idx < len(ctx.toks) else ctx.eof_idx
-    t = ctx.toks[ti]
+    ln = ctx.toks[ti].line
+    cl = ctx.toks[ti].col
     nid = len(ctx.nodes)
     ctx.nodes.append(AstNode(
         tag=int32(tag),
-        line=t.line,
-        col=t.col,
+        line=ln,
+        col=cl,
         tok_idx=int32(ti),
         a=int32(a),
         b=int32(b),

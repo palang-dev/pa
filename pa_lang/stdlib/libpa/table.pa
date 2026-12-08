@@ -760,21 +760,53 @@ def _join_next_pow2(n) -> int:
     return cap
 
 
-def _join_build_right(buf_r, off_rk, off_rv, nr, ht_keys, ht_sums, ht_cnts, ht_used, mask) -> void:
+@struct
+class HashJoinTable:
+    keys: Vec[int]
+    sums: Vec[int]
+    cnts: Vec[int]
+    used: Vec[int]
+    mask: int
+
+
+def col_hash_join_build_i64(buf_r, off_rk, off_rv, nr, ht) -> void:
+    """Build open-addressing hash table over right `(key, val)` columns (native x86-64 fast path)."""
+    mask = ht.mask
     for i in range(nr):
         k = bytes_i64_at(buf_r, off_rk + i * 8)
         v = bytes_i64_at(buf_r, off_rv + i * 8)
         slot = _join_hash_i64(k) & mask
-        while ht_used[slot] != 0 and ht_keys[slot] != k:
+        while ht.used[slot] != 0 and ht.keys[slot] != k:
             slot = (slot + 1) & mask
-        if ht_used[slot] == 0:
-            ht_used[slot] = 1
-            ht_keys[slot] = k
-            ht_sums[slot] = v
-            ht_cnts[slot] = 1
+        if ht.used[slot] == 0:
+            ht.used[slot] = 1
+            ht.keys[slot] = k
+            ht.sums[slot] = v
+            ht.cnts[slot] = 1
         else:
-            ht_sums[slot] = ht_sums[slot] + v
-            ht_cnts[slot] = ht_cnts[slot] + 1
+            ht.sums[slot] = ht.sums[slot] + v
+            ht.cnts[slot] = ht.cnts[slot] + 1
+
+
+def col_hash_join_probe_i64(buf_l, off_lk, off_lv, n, ht, out3) -> void:
+    """Probe left `(key, val)` slice against `HashJoinTable`, writing `[count, sum_l, sum_r]` into `out3`."""
+    mask = ht.mask
+    mc = 0
+    sl = 0
+    sr = 0
+    for i in range(n):
+        k = bytes_i64_at(buf_l, off_lk + i * 8)
+        slot = _join_hash_i64(k) & mask
+        while ht.used[slot] != 0 and ht.keys[slot] != k:
+            slot = (slot + 1) & mask
+        if ht.used[slot] != 0:
+            rc = ht.cnts[slot]
+            mc += rc
+            sl += bytes_i64_at(buf_l, off_lv + i * 8) * rc
+            sr += ht.sums[slot]
+    out3[0] = mc
+    out3[1] = sl
+    out3[2] = sr
 
 
 def query_hash_join_sum_i64(buf_l, meta_l, col_lk, col_lv, buf_r, meta_r, col_rk, col_rv) -> JoinAggI64:
@@ -788,21 +820,19 @@ def query_hash_join_sum_i64(buf_l, meta_l, col_lk, col_lv, buf_r, meta_r, col_rk
     if col_rk < 0 or col_rk >= meta_r.n_cols or col_rv < 0 or col_rv >= meta_r.n_cols:
         return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
     cap = _join_next_pow2(nr * 2 + 16)
-    mask = cap - 1
-    ht_keys = [0] * cap
-    ht_sums = [0] * cap
-    ht_cnts = [0] * cap
-    ht_used = [0] * cap
-    _join_build_right(
+    ht = HashJoinTable(
+        keys=[0] * cap,
+        sums=[0] * cap,
+        cnts=[0] * cap,
+        used=[0] * cap,
+        mask=cap - 1,
+    )
+    col_hash_join_build_i64(
         buf_r=buf_r,
         off_rk=meta_r.col_offs[col_rk],
         off_rv=meta_r.col_offs[col_rv],
         nr=nr,
-        ht_keys=mut(ht_keys),
-        ht_sums=mut(ht_sums),
-        ht_cnts=mut(ht_cnts),
-        ht_used=mut(ht_used),
-        mask=mask,
+        ht=mut(ht),
     )
     off_lk = meta_l.col_offs[col_lk]
     off_lv = meta_l.col_offs[col_lv]
@@ -813,22 +843,11 @@ def query_hash_join_sum_i64(buf_l, meta_l, col_lk, col_lv, buf_r, meta_r, col_rk
     for c in parallel(chunks):
         s = (nl * c) // chunks
         e = (nl * (c + 1)) // chunks
-        mc = 0
-        sl = 0
-        sr = 0
-        for i in range(s, e):
-            k = bytes_i64_at(buf_l, off_lk + i * 8)
-            slot = _join_hash_i64(k) & mask
-            while ht_used[slot] != 0 and ht_keys[slot] != k:
-                slot = (slot + 1) & mask
-            if ht_used[slot] != 0:
-                rc = ht_cnts[slot]
-                mc += rc
-                sl += bytes_i64_at(buf_l, off_lv + i * 8) * rc
-                sr += ht_sums[slot]
-        p_cnt[c] = mc
-        p_sl[c] = sl
-        p_sr[c] = sr
+        o3 = [0, 0, 0]
+        col_hash_join_probe_i64(buf_l=buf_l, off_lk=off_lk + s * 8, off_lv=off_lv + s * 8, n=e - s, ht=ht, out3=mut(o3))
+        p_cnt[c] = o3[0]
+        p_sl[c] = o3[1]
+        p_sr[c] = o3[2]
     return JoinAggI64(match_count=sum_i64(p_cnt), sum_left=sum_i64(p_sl), sum_right=sum_i64(p_sr))
 
 
@@ -921,26 +940,27 @@ def _csv_parse_f64_span(raw, s, e) -> float:
         p += 1
     elif p < e and int(raw[p]) == 43:
         p += 1
-    whole = 0.0
+    mant = 0
     while p < e:
         d = int(raw[p]) - 48
         if d < 0 or d > 9:
             break
-        whole = whole * 10.0 + float(d)
+        mant = mant * 10 + d
         p += 1
-    frac = 0.0
-    scale = 0.1
+    div = 1.0
+    fdig = 0
     if p < e and int(raw[p]) == 46:
         p += 1
         while p < e:
             d = int(raw[p]) - 48
-            if d < 0 or d > 9:
+            if d < 0 or d > 9 or fdig >= 18:
                 break
-            frac = frac + float(d) * scale
-            scale = scale * 0.1
+            mant = mant * 10 + d
+            div = div * 10.0
+            fdig += 1
             p += 1
-    res = whole + frac
-    return 0.0 - res if neg == 1 else res
+    res = float(mant) / div if fdig > 0 else float(mant)
+    return 0.0 - res if (neg == 1 and res != 0.0) else res
 
 
 def _csv_col_start(raw, ls, le, delim, target_col) -> int:
@@ -964,35 +984,143 @@ def _csv_is_num_start(ch) -> bool:
     return (ch >= 48 and ch <= 57) or ch == 45 or ch == 43 or ch == 46
 
 
+@struct
+class CsvChunkSpec:
+    start: int
+    end: int
+    delim: int
+    col_a: int
+    col_b: int
+
+
+def csv_parse_chunk_i64_f64(raw, spec, out_i, out_f) -> int:
+    """Parse `(int64, float64)` CSV columns in byte slice `spec.start..spec.end` into `out_i`/`out_f`."""
+    p = spec.start
+    end = spec.end
+    delim = spec.delim
+    col_a = spec.col_a
+    col_b = spec.col_b
+    lim = len(out_i) if len(out_i) < len(out_f) else len(out_f)
+    dst = 0
+    while p < end and dst < lim:
+        nl = find_byte(raw, 10, p)
+        le = nl if (nl >= 0 and nl < end) else end
+        nxt = nl + 1 if (nl >= 0 and nl < end) else end
+        if le > p and int(raw[le - 1]) == 13:
+            le -= 1
+        if le > p:
+            s0 = _csv_col_start(raw, p, le, delim, col_a)
+            e0 = _csv_col_end(raw, s0, le, delim)
+            s1 = _csv_col_start(raw, p, le, delim, col_b)
+            e1 = _csv_col_end(raw, s1, le, delim)
+            out_i[dst] = _csv_parse_i64_span(raw, s0, e0)
+            out_f[dst] = _csv_parse_f64_span(raw, s1, e1)
+            dst += 1
+        p = nxt
+    return dst
+
+
+def table_write_i64_f64_chunks(path, chunks_i, chunks_f, total_rows) -> int:
+    """Write a 2-column 64-byte-aligned mixed `(COL_I64, COL_F64)` `.pacol` file from per-chunk buffers."""
+    off0 = _align64(32 + 2 * 32)
+    len0 = total_rows * 8
+    off1 = _align64(off0 + len0)
+    sb = sb_new(off1 + len0)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), total_rows)
+    _push_le64(mut(sb), 2)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 0)
+    _push_le64(mut(sb), off0)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_F64)
+    _push_le32(mut(sb), 1)
+    _push_le64(mut(sb), off1)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    while len(sb_view(sb)) < off0:
+        sb_push_byte(mut(sb), u8(0))
+    for c in range(len(chunks_i)):
+        for i in range(len(chunks_i[c])):
+            _push_le64(mut(sb), chunks_i[c][i])
+    while len(sb_view(sb)) < off1:
+        sb_push_byte(mut(sb), u8(0))
+    for c in range(len(chunks_f)):
+        for i in range(len(chunks_f[c])):
+            _push_le64(mut(sb), _tbl_f64_to_bits(chunks_f[c][i]))
+    return fs_write_bytes(path, sb_view(sb))
+
+
+def _csv_skip_header_pos(raw, rn, col_i64, delim) -> int:
+    nl = find_byte(raw, 10, 0)
+    le = nl if nl >= 0 else rn
+    if le > 0 and int(raw[le - 1]) == 13:
+        le -= 1
+    s0 = _csv_col_start(raw, 0, le, delim, col_i64)
+    e0 = _csv_col_end(raw, s0, le, delim)
+    if s0 < e0 and not _csv_is_num_start(int(raw[s0])):
+        return nl + 1 if nl >= 0 else rn
+    return 0
+
+
 def table_from_csv_i64_f64(csv_path, out_path, col_i64, col_f64, delim) -> int:
-    """One-step zero-copy-input CSV -> mixed `(COL_I64, COL_F64)` `.pacol` ingestion.
+    """Fast 4-core parallel zero-copy-input CSV -> mixed `(COL_I64, COL_F64)` `.pacol` ingestion.
     Skips an optional non-numeric header row and returns rows written (or -1 on error)."""
     raw = fs_mmap_ro(csv_path)
     rn = len(raw)
     if rn <= 0:
         fs_munmap_ro(raw)
         return -1
-    col0: Vec[int] = []
-    col1: Vec[float] = []
-    p = 0
-    first_line = 1
-    while p < rn:
-        nl = find_byte(raw, 10, p)
-        le = nl if nl >= 0 else rn
-        nxt = nl + 1 if nl >= 0 else rn
-        if le > p and int(raw[le - 1]) == 13:
-            le -= 1
-        if le > p:
-            s0 = _csv_col_start(raw, p, le, delim, col_i64)
-            e0 = _csv_col_end(raw, s0, le, delim)
-            skip = first_line == 1 and s0 < e0 and not _csv_is_num_start(int(raw[s0]))
-            first_line = 0
-            if not skip:
-                s1 = _csv_col_start(raw, p, le, delim, col_f64)
-                e1 = _csv_col_end(raw, s1, le, delim)
-                col0.append(_csv_parse_i64_span(raw, s0, e0))
-                col1.append(_csv_parse_f64_span(raw, s1, e1))
-        p = nxt
+    base_pos = _csv_skip_header_pos(raw, rn, col_i64, delim)
+    if base_pos >= rn:
+        fs_munmap_ro(raw)
+        return 0
+    rem_bytes = rn - base_pos
+    chunks = 64 if rem_bytes >= 65536 else 1
+    starts = [0] * chunks
+    ends = [0] * chunks
+    prev = base_pos
+    for c in range(chunks):
+        tgt = rn if c == chunks - 1 else base_pos + (rem_bytes * (c + 1)) // chunks
+        if tgt < prev:
+            tgt = prev
+        if tgt < rn:
+            nl = find_byte(raw, 10, tgt)
+            tgt = nl + 1 if nl >= 0 else rn
+        starts[c] = prev
+        ends[c] = tgt
+        prev = tgt
+    chunk_n = [0] * chunks
+    for c in parallel(chunks):
+        p = starts[c]
+        e = ends[c]
+        cnt = 0
+        while p < e:
+            nl_pos = find_byte(raw, 10, p)
+            le = nl_pos if (nl_pos >= 0 and nl_pos < e) else e
+            nxt = nl_pos + 1 if (nl_pos >= 0 and nl_pos < e) else e
+            if le > p and int(raw[le - 1]) == 13:
+                le -= 1
+            if le > p:
+                cnt += 1
+            p = nxt
+        chunk_n[c] = cnt
+    total_rows = sum_i64(chunk_n)
+    row_i = [[0] * 0] * 0
+    row_f = [[0.0] * 0] * 0
+    for c in range(chunks):
+        row_i.append([0] * chunk_n[c])
+        row_f.append([0.0] * chunk_n[c])
+    for c in parallel(chunks):
+        li = [0] * chunk_n[c]
+        lf = [0.0] * chunk_n[c]
+        sp = CsvChunkSpec(start=starts[c], end=ends[c], delim=delim, col_a=col_i64, col_b=col_f64)
+        nr = csv_parse_chunk_i64_f64(raw=raw, spec=sp, out_i=mut(li), out_f=mut(lf))
+        for i in range(nr):
+            row_i[c][i] = li[i]
+            row_f[c][i] = lf[i]
     fs_munmap_ro(raw)
-    table_write_i64_f64(out_path, col0, col1)
-    return len(col0)
+    table_write_i64_f64_chunks(path=out_path, chunks_i=row_i, chunks_f=row_f, total_rows=total_rows)
+    return total_rows

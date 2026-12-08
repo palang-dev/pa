@@ -417,17 +417,20 @@ def bind_local(src, ic, fn_idx, tok, ty) -> bool:
     """Bind or update a local variable in fn_idx; returns True if type changed."""
     vname = src[int(tok.start):int(tok.start) + int(tok.length)]
     vn = len(vname)
-    sig = ic.funcs[fn_idx]
-    ps = int(sig.param_start)
-    for i in range(int(sig.param_len)):
-        p = ic.params[ps + i]
-        if int(p.name_len) == vn and src[int(p.name_start):int(p.name_start) + vn] == vname:
+    ps = int(ic.funcs[fn_idx].param_start)
+    plen = int(ic.funcs[fn_idx].param_len)
+    for i in range(plen):
+        pnl = int(ic.params[ps + i].name_len)
+        pns = int(ic.params[ps + i].name_start)
+        if pnl == vn and src[pns:pns + vn] == vname:
             return False
     li = int(ic.fn_local_head[fn_idx])
     while li >= 0:
-        loc = ic.locals[li]
-        if int(loc.name_len) == vn and src[int(loc.name_start):int(loc.name_start) + vn] == vname:
-            if (int(loc.ty) == TY_UNK and ty != TY_UNK) or (int(loc.ty) == TY_STR and ty == TY_STRING):
+        lnl = int(ic.locals[li].name_len)
+        lns = int(ic.locals[li].name_start)
+        if lnl == vn and src[lns:lns + vn] == vname:
+            lty = int(ic.locals[li].ty)
+            if (lty == TY_UNK and ty != TY_UNK) or (lty == TY_STR and ty == TY_STRING):
                 ic.locals[li].ty = int32(ty)
                 return True
             return False
@@ -653,12 +656,13 @@ def _bind_var_or_param(src, ic, fn_idx, tok, ty) -> bool:
     if ty == TY_UNK:
         return False
     nm = src[int(tok.start):int(tok.start) + int(tok.length)]
-    sig = ic.funcs[fn_idx]
-    ps = int(sig.param_start)
-    for j in range(int(sig.param_len)):
-        pr = ic.params[ps + j]
-        if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == nm:
-            if int(pr.ty) == TY_UNK:
+    ps = int(ic.funcs[fn_idx].param_start)
+    plen = int(ic.funcs[fn_idx].param_len)
+    for j in range(plen):
+        pns = int(ic.params[ps + j].name_start)
+        pnl = int(ic.params[ps + j].name_len)
+        if src[pns:pns + pnl] == nm:
+            if int(ic.params[ps + j].ty) == TY_UNK:
                 ic.params[ps + j].ty = int32(ty)
                 return True
             return False
@@ -679,9 +683,8 @@ def _unwrap_arg_name_nid(src, ctx, aid) -> int:
 
 
 def _infer_user_call(src, ctx, ic, caller_fn, cidx, ex, nargs, arg_tys, changed_box) -> int:
-    csig = ic.funcs[cidx]
-    ps = int(csig.param_start)
-    plen = int(csig.param_len)
+    ps = int(ic.funcs[cidx].param_start)
+    plen = int(ic.funcs[cidx].param_len)
     pos_i = 0
     for i in range(nargs):
         aid = int(ctx.extra[ex + i])
@@ -691,8 +694,9 @@ def _infer_user_call(src, ctx, ic, caller_fn, cidx, ex, nargs, arg_tys, changed_
             knm = _ts(src, ctx, int(and_.tok_idx))
             p_i = -1
             for j in range(plen):
-                pr = ic.params[ps + j]
-                if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == knm:
+                pns = int(ic.params[ps + j].name_start)
+                pnl = int(ic.params[ps + j].name_len)
+                if src[pns:pns + pnl] == knm:
                     p_i = j
                     break
         else:
@@ -1332,10 +1336,10 @@ def _run_infer_fn(src, ctx, ic, fi, fn_done, changed) -> void:
     if fn_chg[0] != 0:
         changed[0] = 1
     elif ic.cur_has_unk == 0 and int(ic.funcs[fi].ret_ty) != TY_UNK:
-        sig = ic.funcs[fi]
-        ps = int(sig.param_start)
+        ps = int(ic.funcs[fi].param_start)
+        plen = int(ic.funcs[fi].param_len)
         all_ok = 1
-        for j in range(int(sig.param_len)):
+        for j in range(plen):
             if int(ic.params[ps + j].ty) == TY_UNK:
                 all_ok = 0
                 break

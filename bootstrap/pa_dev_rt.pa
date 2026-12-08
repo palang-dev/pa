@@ -27,6 +27,8 @@ from pa_x64_asm import (
     RDX,
     RSI,
     RT_HEAP_CUR,
+    RT_MT_ACTIVE,
+    RT_SMALL_FREE,
     x64_add_ri,
     x64_add_rodata_raw,
     x64_add_rr,
@@ -103,18 +105,25 @@ def _emit_rt_print_u64(b) -> void:
     x64_epilogue(mut(b))
 
 
-def _emit_rt_str_core(b) -> int:
-    # __rt_memcpy(dst=rdi, src=rsi, n=rdx)
-    sym_set(mut(b.fn_offs), "__rt_memcpy", len(b.code))
-    x64_mov_rr(mut(b), RCX, RDX)
-    x64_rep_movsb(mut(b))
-    x64_u8(mut(b), 0xC3)
-
-    # __rt_str_wrap(ptr=rdi, len=rsi) -> rax = hdr {ptr, len, 0}; zero-frame leaf fast path
+def _emit_rt_str_wrap_and_free(b) -> int:
+    # __rt_str_wrap(ptr=rdi, len=rsi) -> rax = hdr {ptr, len, -1}; pops 24B RT_SMALL_FREE[2] or bump-allocates
     lbl_wrap_entry = x64_new_lbl(mut(b))
     sym_set(mut(b.fn_offs), "__rt_str_wrap", len(b.code))
     x64_bind_lbl(mut(b), lbl_wrap_entry)
+    lbl_wbump = x64_new_lbl(mut(b))
+    lbl_wfill = x64_new_lbl(mut(b))
     x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), R9, R8, RT_MT_ACTIVE)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_NE, lbl_wbump)
+    x64_mov_data_addr(mut(b), R9, RT_SMALL_FREE)
+    x64_load_mem64(mut(b), RAX, R9, 16)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_wbump)
+    x64_load_mem64(mut(b), R10, RAX, 0)
+    x64_store_mem64(mut(b), R9, 16, R10)
+    x64_jmp(mut(b), lbl_wfill)
+    x64_bind_lbl(mut(b), lbl_wbump)
     x64_load_mem64(mut(b), RAX, R8, 0)
     x64_load_mem64(mut(b), R9, R8, 8)
     x64_mov_rr(mut(b), R10, RAX)
@@ -125,7 +134,8 @@ def _emit_rt_str_core(b) -> int:
     x64_cmp_rr(mut(b), R10, R9)
     x64_jcc(mut(b), CC_AE, lbl_wslow)
     x64_store_mem64(mut(b), R8, 0, R10)
-    x64_mov_ri(mut(b), RCX, 0)
+    x64_bind_lbl(mut(b), lbl_wfill)
+    x64_mov_ri(mut(b), RCX, -1)
     x64_store_mem64(mut(b), RAX, 0, RDI)
     x64_store_mem64(mut(b), RAX, 8, RSI)
     x64_store_mem64(mut(b), RAX, 16, RCX)
@@ -138,11 +148,42 @@ def _emit_rt_str_core(b) -> int:
     x64_call_name(mut(b), "__rt_alloc")
     x64_load_mem64(mut(b), RDI, RBP, -8)
     x64_load_mem64(mut(b), RSI, RBP, -16)
-    x64_mov_ri(mut(b), RCX, 0)
+    x64_mov_ri(mut(b), RCX, -1)
     x64_store_mem64(mut(b), RAX, 0, RDI)
     x64_store_mem64(mut(b), RAX, 8, RSI)
     x64_store_mem64(mut(b), RAX, 16, RCX)
     x64_epilogue(mut(b))
+
+    # Zero-frame leaf __rt_free_str_view(hdr=rdi) -> void (preserves RAX; recycles cap==-1 into RT_SMALL_FREE[2])
+    sym_set(mut(b.fn_offs), "__rt_free_str_view", len(b.code))
+    lbl_fsv_ret = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RDI, RDI)
+    x64_jcc(mut(b), CC_E, lbl_fsv_ret)
+    x64_load_mem64(mut(b), R8, RDI, 16)
+    x64_cmp_ri(mut(b), R8, -1)
+    x64_jcc(mut(b), CC_NE, lbl_fsv_ret)
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), R9, R8, RT_MT_ACTIVE)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_NE, lbl_fsv_ret)
+    x64_mov_ri(mut(b), R8, 0)
+    x64_store_mem64(mut(b), RDI, 16, R8)
+    x64_mov_data_addr(mut(b), R8, RT_SMALL_FREE)
+    x64_load_mem64(mut(b), R9, R8, 16)
+    x64_store_mem64(mut(b), RDI, 0, R9)
+    x64_store_mem64(mut(b), R8, 16, RDI)
+    x64_bind_lbl(mut(b), lbl_fsv_ret)
+    x64_u8(mut(b), 0xC3)
+    return lbl_wrap_entry
+
+
+def _emit_rt_str_core(b) -> int:
+    # __rt_memcpy(dst=rdi, src=rsi, n=rdx)
+    sym_set(mut(b.fn_offs), "__rt_memcpy", len(b.code))
+    x64_mov_rr(mut(b), RCX, RDX)
+    x64_rep_movsb(mut(b))
+    x64_u8(mut(b), 0xC3)
+    lbl_wrap_entry = _emit_rt_str_wrap_and_free(mut(b))
 
     # __rt_str_clone(s=rdi) -> rax = deep-copied hdr {data, len, len}
     sym_set(mut(b.fn_offs), "__rt_str_clone", len(b.code))
@@ -706,7 +747,7 @@ def _emit_rt_sb_core(b) -> void:
     x64_store_mem64(mut(b), RBP, -16, RAX)
     x64_store_mem64(mut(b), RBP, -8, RDX)
     x64_mov_ri(mut(b), RDI, 24)
-    x64_call_name(mut(b), "__rt_alloc")
+    x64_call_name(mut(b), "__rt_alloc_small")
     x64_load_mem64(mut(b), R8, RBP, -16)
     x64_load_mem64(mut(b), R9, RBP, -8)
     x64_mov_ri(mut(b), RCX, 0)

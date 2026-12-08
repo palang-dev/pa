@@ -52,6 +52,7 @@ RT_SIMD_CAPS = 72
 RT_HEAP_LOCK = 80
 RT_MT_ACTIVE = 88
 RT_GLOBALS_BASE = 128
+RT_SMALL_FREE = 48768
 RT_FREE_LISTS = 48896
 RT_MT_POOL = 49152
 
@@ -1136,3 +1137,6 @@ def x64_patch_labels(b) -> void:
         target = b.lbl_pos[b.lbl_fix_id[i]]
         rel = target - (at + 4)
         x64_patch_u32(mut(b), at, rel)
+    b.lbl_pos.clear()
+    b.lbl_fix_at.clear()
+    b.lbl_fix_id.clear()

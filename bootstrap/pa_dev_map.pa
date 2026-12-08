@@ -200,7 +200,7 @@ def _emit_map_new_and_find(b) -> void:
     x64_save_callee_regs(mut(b), 7)
     x64_mov_rr(mut(b), RBX, RDI)
     x64_mov_ri(mut(b), RDI, 56)
-    x64_call_name(mut(b), "__rt_alloc")
+    x64_call_name(mut(b), "__rt_alloc_small")
     x64_mov_rr(mut(b), R12, RAX)
     x64_mov_ri(mut(b), RDI, 256)
     x64_call_name(mut(b), "__rt_alloc_buf")

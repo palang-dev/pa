@@ -67,6 +67,7 @@ from pa_x64_asm import (
     x64_mov_rr,
     x64_new,
     x64_new_lbl,
+    x64_patch_labels,
     x64_patch_u32,
     x64_pop_callee_regs,
     x64_prologue_patchable,
@@ -485,9 +486,11 @@ def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
         emit_stage12_mt_rt(mut(dcg.buf))
     if (rt_mask & 64) != 0:
         emit_stage15_net_rt(mut(dcg.buf))
+    x64_patch_labels(mut(dcg.buf))
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:
             _emit_dev_func(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi)
+            x64_patch_labels(mut(dcg.buf))
     return elf64_write_executable(b=mut(dcg.buf), out_path=out_path)
 
 

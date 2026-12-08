@@ -446,11 +446,13 @@ def _filter_dep_warnings(in_path, loaded, strict, vctx) -> void:
 
 def _apply_all_autofixes(in_path, inc_dir, stdlib_dir, strict) -> int:
     fixed_cnt = 0
-    src0 = fs_read_text(in_path)
-    pctx0 = parse_source(src0)
-    vctx0 = validate_ast(src=src0, path=in_path, ctx=pctx0, strict=strict)
-    fx0 = autofix_source(src=src0, ctx=pctx0, vctx=vctx0)
-    if fx0.applied > 0:
+    for _ in range(3):
+        src0 = fs_read_text(in_path)
+        pctx0 = parse_source(src0)
+        vctx0 = validate_ast(src=src0, path=in_path, ctx=pctx0, strict=strict)
+        fx0 = autofix_source(src=src0, ctx=pctx0, vctx=vctx0)
+        if fx0.applied == 0:
+            break
         fixed_cnt = fixed_cnt + fx0.applied
         fs_write_text(in_path, fx0.source)
     for _ in range(3):
@@ -768,9 +770,36 @@ def _has_fstr_node(pctx) -> int:
     return 0
 
 
+def _validate_and_borrow_fast(opts, in_path, loaded, pctx, ic) -> int:
+    vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=(int(opts.strict_mode) == 1))
+    if emit_diag_errors(path=in_path, loaded=loaded, vctx=vctx, compact=int(opts.compact_out)) > 0:
+        return 1
+    check_borrow_safety(src=loaded.merged_src, ctx=pctx, ic=ic, vctx=mut(vctx))
+    if emit_diag_errors(path=in_path, loaded=loaded, vctx=vctx, compact=int(opts.compact_out)) > 0:
+        return 1
+    return 0
+
+
 def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     pctx = parse_source(loaded.merged_src)
+    if int(opts.shared_mode) == 0:
+        ic = infer_module(loaded.merged_src, pctx)
+        if _validate_and_borrow_fast(opts=opts, in_path=in_path, loaded=loaded, pctx=pctx, ic=ic) != 0:
+            return 1
+        fast_rc = _try_fast_compile(opts=opts, loaded=loaded, pctx=pctx, ic=ic, out_path=out_path)
+        if fast_rc >= 0:
+            return fast_rc
+        ir_dev = 1 if int(opts.mode_dev) == 1 else 0
+        ir = emit_llvm_ir_mode(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=0, dev_mode=ir_dev)
+        if int(opts.emit_ir) == 1:
+            if int(opts.out_idx) >= 0:
+                fs_write_text(cli_arg(int(opts.out_idx)), ir)
+            else:
+                print(ir)
+            return 0
+        need_stdlib = 1 if (loaded.uses_stdlib == 1 or _has_fstr_node(pctx) == 1) else 0
+        return build_native(opts=opts, out_path=out_path, ir=ir, wrap_c="", uses_stdlib=need_stdlib, uses_dl=loaded.uses_dl)
     vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=(int(opts.strict_mode) == 1))
     if emit_diag_errors(path=in_path, loaded=loaded, vctx=vctx, compact=int(opts.compact_out)) > 0:
         return 1

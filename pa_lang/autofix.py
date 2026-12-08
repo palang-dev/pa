@@ -535,6 +535,15 @@ def _fix_redundant_annotations(source: str, tree: ast.Module) -> tuple[str, list
                         })
         for n in walk_code(node):
             if isinstance(n, ast.AnnAssign) and n.value is not None:
+                if (
+                    isinstance(n.target, ast.Name)
+                    and isinstance(n.value, ast.List)
+                    and len(n.value.elts) == 0
+                    and isinstance(n.annotation, ast.Subscript)
+                    and isinstance(n.annotation.value, ast.Name)
+                    and n.annotation.value.id == "Vec"
+                ):
+                    continue
                 st_span = _node_span(source, line_offs, n)
                 t_span = _node_span(source, line_offs, n.target)
                 v_span = _node_span(source, line_offs, n.value)

@@ -56,7 +56,7 @@ from pa_ast import (
     TK_STAR,
     TK_TILDE,
 )
-from pa_infer import TY_BOOL, TY_BYTES, TY_F64, TY_JSON_DOC, TY_SB, TY_STRUCT_BASE, TY_U8, TY_VEC_BASE, TY_VOID, eval_ord_lit, is_float_ty, is_int_ty, is_map_ty, is_str_ty, is_struct_ty, is_vec_ty, parse_pa_int, vec_elem_ty
+from pa_infer import TY_BOOL, TY_BYTES, TY_F64, TY_JSON_DOC, TY_SB, TY_STR, TY_STRUCT_BASE, TY_U8, TY_VEC_BASE, TY_VOID, eval_ord_lit, is_float_ty, is_int_ty, is_map_ty, is_str_ty, is_struct_ty, is_vec_ty, parse_pa_int, vec_elem_ty
 from pa_tables import SymTab, sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_x64_asm import R8, R9, R10, R11, R12, R13, R14, R15, RBX
 
@@ -747,10 +747,76 @@ def _raii_struct_has_freeable(ic, st_id, depth) -> bool:
     fs = int(sd.field_start)
     for j in range(int(sd.field_len)):
         ft = int(ic.fields[fs + j].ty)
-        if is_vec_ty(ft) or is_map_ty(ft) or ft == TY_JSON_DOC:
+        if is_vec_ty(ft) or ft == TY_SB or is_map_ty(ft) or ft == TY_JSON_DOC:
             return True
         if depth == 0 and is_struct_ty(ft) and _raii_struct_has_freeable(ic, ft - TY_STRUCT_BASE, 1):
             return True
+    return False
+
+
+def _raii_is_str_slice(ctx, ic, nid) -> bool:
+    if nid < 0:
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_SUBSCRIPT:
+        return False
+    return int(ctx.nodes[int(nd.b)].tag) == ND_SLICE and is_str_ty(int(ic.expr_ty[int(nd.a)]))
+
+
+def _raii_block_returns_fresh_sv(ctx, ic, ex_start, ex_len) -> bool:
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_RETURN:
+            if int(nd.a) < 0:
+                return False
+            rtg = int(ctx.nodes[int(nd.a)].tag)
+            if rtg != ND_STR and not _raii_is_str_slice(ctx, ic, int(nd.a)):
+                return False
+        elif tg == ND_IF:
+            if not _raii_block_returns_fresh_sv(ctx, ic, int(nd.extra_start), int(nd.extra_len)):
+                return False
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if int(eb.tag) == ND_IF:
+                    if not _raii_block_returns_fresh_sv(ctx, ic, int(eb.extra_start), int(eb.extra_len)):
+                        return False
+                    if int(eb.b) >= 0:
+                        return False
+                elif not _raii_block_returns_fresh_sv(ctx, ic, int(eb.extra_start), int(eb.extra_len)):
+                    return False
+        elif tg == ND_WHILE or tg == ND_FOR:
+            if not _raii_block_returns_fresh_sv(ctx, ic, int(nd.extra_start), int(nd.extra_len)):
+                return False
+    return True
+
+
+def raii_fn_returns_fresh_sv(ctx, ic, fi) -> bool:
+    sig = ic.funcs[fi]
+    if int(sig.ret_ty) != TY_STR:
+        return False
+    fnd = ctx.nodes[int(sig.node_id)]
+    pc = int(sig.param_len)
+    return _raii_block_returns_fresh_sv(ctx, ic, int(fnd.extra_start) + pc, int(fnd.extra_len) - pc)
+
+
+def raii_expr_is_fresh_sv(src, ctx, ic, nid) -> bool:
+    if nid < 0:
+        return False
+    if _raii_is_str_slice(ctx, ic, nid):
+        return True
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_NAME:
+        cnm = _ots(src, ctx, int(cal.tok_idx))
+        if sym_has(ic.fn_map, cnm):
+            return raii_fn_returns_fresh_sv(ctx, ic, sym_get(ic.fn_map, cnm))
+        return cnm == "__pa_sb_view" or cnm == "__pa_str_strip" or cnm == "__pa_str_lstrip" or cnm == "__pa_str_rstrip"
+    if int(cal.tag) == ND_ATTR:
+        meth = _ots(src, ctx, int(cal.tok_idx))
+        return meth == "view" or meth == "strip" or meth == "lstrip" or meth == "rstrip"
     return False
 
 
@@ -763,6 +829,8 @@ def _raii_free_kind_of_ty(ic, lt) -> int:
         return 3
     if lt == TY_JSON_DOC:
         return 4
+    if lt == TY_STR:
+        return 5
     if is_struct_ty(lt) and _raii_struct_has_freeable(ic, lt - TY_STRUCT_BASE, 0):
         return 1000 + (lt - TY_STRUCT_BASE)
     return 0
@@ -835,6 +903,8 @@ def _raii_rhs_is_fresh(src, ctx, ic, rhs_nid, fk, vnm) -> bool:
         return False
     rnd = ctx.nodes[rhs_nid]
     rtg = int(rnd.tag)
+    if fk == 5:
+        return rtg == ND_STR or raii_expr_is_fresh_sv(src, ctx, ic, rhs_nid)
     if fk == 1 or fk == 2:
         if rtg == ND_LIST:
             return True
@@ -872,13 +942,30 @@ def _raii_mark_root_if_tracked(src, ctx, st, nid, bad) -> void:
         vid = sym_get_or(st.id_map, _ots(src, ctx, int(nd.tok_idx)), -1)
         if vid >= 0:
             bad[vid] = 1
-    elif tg == ND_ATTR:
+    elif tg == ND_ATTR or tg == ND_SUBSCRIPT:
         _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=int(nd.a), bad=mut(bad))
 
 
 def _raii_mark_call_args(src, ctx, st, ex, nargs, bad) -> void:
     for i in range(nargs):
         _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=int(ctx.extra[ex + i]), bad=mut(bad))
+
+
+def _raii_is_ro_str_fn(cnm) -> bool:
+    n = len(cnm)
+    pos = n - 2
+    while pos >= 0:
+        if cnm[pos] == 95 and cnm[pos + 1] == 95:
+            break
+        pos = pos - 1
+    base = cnm[pos + 2:n] if pos >= 0 else cnm
+    if base == "sym_has" or base == "sym_get" or base == "sym_get_or" or base == "sb_push":
+        return True
+    if base == "_has_local" or base == "_var_gpr" or base == "_var_xmm_reg" or base == "_var_type_of" or base == "_var_stack_off":
+        return True
+    if base == "_load_var" or base == "_store_var" or base == "_load_vec_data_ptr" or base == "lookup_field_idx":
+        return True
+    return base == "parse_pa_int" or base == "str_parse_f64" or base == "_aug_op_kind" or base == "eval_ord_lit"
 
 
 def _raii_scan_name_call_escapes(src, ctx, ic, st, cnm, ex, nargs, bad, has_par) -> void:
@@ -903,13 +990,15 @@ def _raii_scan_name_call_escapes(src, ctx, ic, st, cnm, ex, nargs, bad, has_par)
     if _raii_fn_has_nested_vec_param(ic, cfi):
         _raii_mark_call_args(src=src, ctx=ctx, st=st, ex=ex, nargs=nargs, bad=mut(bad))
         return
-    if not is_str_ty(int(ic.funcs[cfi].ret_ty)):
-        return
-    for i in range(nargs):
-        aid = int(ctx.extra[ex + i])
-        vid_n = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
-        if int(ic.expr_ty[vid_n]) == TY_SB:
-            _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=vid_n, bad=mut(bad))
+    ro_str = _raii_is_ro_str_fn(cnm)
+    ret_str = is_str_ty(int(ic.funcs[cfi].ret_ty))
+    if not ro_str or ret_str:
+        for i in range(nargs):
+            aid = int(ctx.extra[ex + i])
+            vid_n = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+            vt = int(ic.expr_ty[vid_n])
+            if (not ro_str and is_str_ty(vt)) or (ret_str and vt == TY_SB):
+                _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=vid_n, bad=mut(bad))
 
 
 def _raii_scan_call_escapes(src, ctx, ic, st, nd, bad, has_par) -> void:
@@ -976,11 +1065,13 @@ def _raii_scan_assign(src, ctx, ic, st, lhs_nid, rhs_nid, kinds, bad, seen, has_
             rtg = int(ctx.nodes[rhs_nid].tag)
             if rtg == ND_NAME or rtg == ND_ATTR:
                 rty = int(ic.expr_ty[rhs_nid])
-                if is_vec_ty(rty) or rty == TY_SB or is_map_ty(rty) or rty == TY_JSON_DOC or is_struct_ty(rty):
+                if is_vec_ty(rty) or rty == TY_SB or is_map_ty(rty) or rty == TY_JSON_DOC or rty == TY_STR or is_struct_ty(rty):
                     _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=rhs_nid, bad=mut(bad))
         return
     _raii_scan_expr(src=src, ctx=ctx, ic=ic, st=st, nid=lhs_nid, bad=mut(bad), has_par=mut(has_par))
     _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=rhs_nid, bad=mut(bad))
+    if int(lnd.tag) == ND_SUBSCRIPT and is_map_ty(int(ic.expr_ty[int(lnd.a)])):
+        _raii_mark_root_if_tracked(src=src, ctx=ctx, st=st, nid=int(lnd.b), bad=mut(bad))
 
 
 def _raii_ret_can_escape(ret_ty) -> bool:

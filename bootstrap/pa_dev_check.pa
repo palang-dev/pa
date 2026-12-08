@@ -612,7 +612,26 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col_s21(ic, base, ps, pn, rt) -> str_view:
+    if pn == 4 and base == "table_write_i64_f64_chunks" and rt == TY_I64 and is_str_ty(int(ic.params[ps].ty)):
+        return "__rt_col_write_i64_f64_chunks"
+    if not _is_byte_seq_ty(int(ic.params[ps].ty)):
+        return ""
+    if pn == 4 and base == "col_top_k_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_top_k_i64"
+    if pn == 5 and base == "col_hash_join_build_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_build_i64"
+    if pn == 6 and base == "col_hash_join_probe_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_probe_i64"
+    if pn == 4 and base == "csv_parse_chunk_i64_f64" and rt == TY_I64:
+        return "__rt_csv_parse_i64_f64_chunk"
+    return ""
+
+
 def _simd_rt_name_col_s19(ic, base, ps, pn, rt) -> str_view:
+    r21 = _simd_rt_name_col_s21(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r21) > 0:
+        return r21
     if pn == 4 and base == "table_write_i64_chunks_2" and rt == TY_I64 and is_str_ty(int(ic.params[ps].ty)):
         return "__rt_col_write_i64_chunks_2"
     if not _is_byte_seq_ty(int(ic.params[ps].ty)):

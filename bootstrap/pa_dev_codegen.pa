@@ -55,7 +55,7 @@ from pa_ast import (
     TK_STAR,
     TK_TILDE,
 )
-from pa_dev_opt import opt_eval_const_int, opt_fits_i32
+from pa_dev_opt import opt_eval_const_int, opt_fits_i32, raii_expr_is_fresh_sv
 from pa_dev_state import (
     _alloc_anon_slot,
     _aug_op_kind,
@@ -96,6 +96,7 @@ from pa_infer import (
     TY_BOOL,
     TY_BYTES,
     TY_F64,
+    TY_I32,
     TY_I64,
     TY_JSON_DOC,
     TY_PROC_CMD,
@@ -107,6 +108,7 @@ from pa_infer import (
     TY_VOID,
     eval_ord_lit,
     is_float_ty,
+    is_int_ty,
     is_map_ty,
     is_str_ty,
     is_struct_ty,
@@ -156,6 +158,7 @@ from pa_x64_asm import (
     x64_load_indexed8z,
     x64_load_indexed64,
     x64_load_mem8z,
+    x64_load_mem32s,
     x64_load_mem64,
     x64_mov_fn_addr,
     x64_mov_ri,
@@ -179,6 +182,7 @@ from pa_x64_asm import (
     x64_sse_op_rr,
     x64_sse_sqrt_rax,
     x64_store_indexed64,
+    x64_store_mem32,
     x64_store_mem64,
     x64_sub_ri,
     x64_sub_rr,
@@ -221,7 +225,7 @@ def _emit_print_call(src, ctx, ic, dcg, nd) -> void:
 def _emit_vec_new_list(src, ctx, ic, dcg, nd) -> void:
     # Allocate 24-byte header {ptr, len, cap} initialized to 0, then push elements
     x64_mov_ri(mut(dcg.buf), RDI, 24)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small")
     x64_mov_ri(mut(dcg.buf), RCX, 0)
     x64_store_mem64(mut(dcg.buf), RAX, 0, RCX)
     x64_store_mem64(mut(dcg.buf), RAX, 8, RCX)
@@ -263,7 +267,7 @@ def _emit_vec_repeat_scalar(dcg, el_ty) -> void:
     x64_cmp_ri(mut(dcg.buf), R8, 0)
     x64_jcc(mut(dcg.buf), CC_G, lbl_pos)
     x64_mov_ri(mut(dcg.buf), RDI, 24)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small")
     x64_mov_ri(mut(dcg.buf), RCX, 0)
     x64_store_mem64(mut(dcg.buf), RAX, 0, RCX)
     x64_store_mem64(mut(dcg.buf), RAX, 8, RCX)
@@ -277,21 +281,30 @@ def _emit_vec_repeat_scalar(dcg, el_ty) -> void:
     lbl_fill = x64_new_lbl(mut(dcg.buf))
     x64_cmp_ri(mut(dcg.buf), RDI, 64)
     x64_jcc(mut(dcg.buf), CC_GE, lbl_big)
-    x64_add_ri(mut(dcg.buf), RDI, 24)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_add_ri(mut(dcg.buf), RDI, 7)
+    x64_and_ri(mut(dcg.buf), RDI, -8)
+    x64_push(mut(dcg.buf), RDI)
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small")
+    x64_pop(mut(dcg.buf), RDX)
+    x64_push(mut(dcg.buf), RAX)
+    x64_push(mut(dcg.buf), RDX)
+    x64_mov_ri(mut(dcg.buf), RDI, 24)
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small")
+    x64_pop(mut(dcg.buf), RDX)
+    x64_pop(mut(dcg.buf), RDI)
+    if el_ty != TY_U8:
+        x64_shr_imm(mut(dcg.buf), RDX, 3)
     x64_load_mem64(mut(dcg.buf), RCX, RSP, 8)
-    x64_mov_rr(mut(dcg.buf), RDI, RAX)
-    x64_add_ri(mut(dcg.buf), RDI, 24)
     x64_store_mem64(mut(dcg.buf), RAX, 0, RDI)
     x64_store_mem64(mut(dcg.buf), RAX, 8, RCX)
-    x64_store_mem64(mut(dcg.buf), RAX, 16, RCX)
+    x64_store_mem64(mut(dcg.buf), RAX, 16, RDX)
     x64_jmp(mut(dcg.buf), lbl_fill)
     x64_bind_lbl(mut(dcg.buf), lbl_big)
     x64_call_name(mut(dcg.buf), "__rt_alloc_pow2_buf")
     x64_push(mut(dcg.buf), RAX)
     x64_push(mut(dcg.buf), RDX)
     x64_mov_ri(mut(dcg.buf), RDI, 24)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small")
     x64_pop(mut(dcg.buf), RDX)
     x64_pop(mut(dcg.buf), RDI)
     if el_ty != TY_U8:
@@ -1134,13 +1147,33 @@ def _emit_dev_builtin_call(src, ctx, ic, dcg, nd) -> int:
     return 0
 
 
+def _is_i32_packed_struct(ic, st_id) -> bool:
+    sd = ic.structs[st_id]
+    nf = int(sd.field_len)
+    if nf <= 0:
+        return False
+    fs = int(sd.field_start)
+    for j in range(nf):
+        if int(ic.fields[fs + j].ty) != TY_I32:
+            return False
+    return True
+
+
+def _struct_nbytes(ic, st_id) -> int:
+    nf = int(ic.structs[st_id].field_len)
+    if _is_i32_packed_struct(ic, st_id):
+        return ((nf * 4 + 7) // 8) * 8
+    return nf * 8 if nf > 0 else 8
+
+
 def _emit_struct_ctor(src, ctx, ic, dcg, nd, st_id) -> void:
     sd = ic.structs[st_id]
     fs = int(sd.field_start)
     nf = int(sd.field_len)
-    nbytes = nf * 8 if nf > 0 else 8
+    packed = _is_i32_packed_struct(ic, st_id)
+    nbytes = _struct_nbytes(ic, st_id)
     x64_mov_ri(mut(dcg.buf), RDI, nbytes)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small" if nbytes <= 128 else "__rt_alloc")
     x64_push(mut(dcg.buf), RAX)
     ex = int(nd.extra_start)
     for i in range(int(nd.extra_len)):
@@ -1161,7 +1194,10 @@ def _emit_struct_ctor(src, ctx, ic, dcg, nd, st_id) -> void:
                 x64_mov_rr(mut(dcg.buf), RDI, RAX)
                 x64_call_name(mut(dcg.buf), "__rt_str_clone" if ft == TY_VEC_BASE + TY_U8 else "__rt_vec_clone")
             x64_load_mem64(mut(dcg.buf), RDI, 4, 0)
-            x64_store_mem64(mut(dcg.buf), RDI, fidx * 8, RAX)
+            if packed:
+                x64_store_mem32(mut(dcg.buf), RDI, fidx * 4, RAX)
+            else:
+                x64_store_mem64(mut(dcg.buf), RDI, fidx * 8, RAX)
     x64_pop(mut(dcg.buf), RAX)
 
 
@@ -1170,10 +1206,10 @@ def _emit_struct_clone_rax(ic, dcg, st_id) -> void:
     sd = ic.structs[st_id]
     fs = int(sd.field_start)
     nf = int(sd.field_len)
-    nbytes = nf * 8 if nf > 0 else 8
+    nbytes = _struct_nbytes(ic, st_id)
     x64_push(mut(dcg.buf), RAX)
     x64_mov_ri(mut(dcg.buf), RDI, nbytes)
-    x64_call_name(mut(dcg.buf), "__rt_alloc")
+    x64_call_name(mut(dcg.buf), "__rt_alloc_small" if nbytes <= 128 else "__rt_alloc")
     x64_push(mut(dcg.buf), RAX)
     x64_mov_rr(mut(dcg.buf), RDI, RAX)
     x64_load_mem64(mut(dcg.buf), RSI, 4, 8)
@@ -1270,7 +1306,10 @@ def _load_direct_arg(src, ctx, ic, dcg, nid, dst_reg) -> void:
         st_id = int(ic.expr_ty[int(nd.a)]) - TY_STRUCT_BASE
         fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(nd.tok_idx)))
         _load_var(mut(dcg), bnm, dst_reg)
-        x64_load_mem64(mut(dcg.buf), dst_reg, dst_reg, fidx * 8)
+        if _is_i32_packed_struct(ic, st_id):
+            x64_load_mem32s(mut(dcg.buf), dst_reg, dst_reg, fidx * 4)
+        else:
+            x64_load_mem64(mut(dcg.buf), dst_reg, dst_reg, fidx * 8)
         return
     cal = ctx.nodes[int(nd.a)]
     cnm = _ts(src, ctx, int(cal.tok_idx))
@@ -1461,16 +1500,25 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
     if sym_has(ic.struct_map, cnm):
         _emit_struct_ctor(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, st_id=sym_get(ic.struct_map, cnm))
         return
-    fi = sym_get(ic.fn_map, cnm)
-    ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=nd, fi=fi)
-    if _try_emit_simd_stdlib_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm, fi=fi) == 1:
-        return
-    if _try_emit_inline_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, fi=fi) == 1:
-        return
-    if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm) == 1:
-        return
+    _emit_dev_call_user_dispatch(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, cnm=cnm)
+
+
+def _ro_str_free_arg_idx(base) -> int:
+    if base == "sym_has" or base == "sym_get" or base == "sym_get_or" or base == "sb_push":
+        return 1
+    if base == "_has_local" or base == "_var_gpr" or base == "_var_xmm_reg" or base == "_var_type_of" or base == "_var_stack_off":
+        return 1
+    if base == "_load_var" or base == "_store_var" or base == "_load_vec_data_ptr":
+        return 1
+    if base == "lookup_field_idx":
+        return 3
+    if base == "parse_pa_int" or base == "str_parse_f64" or base == "_aug_op_kind" or base == "eval_ord_lit":
+        return 0
+    return -1
+
+
+def _emit_dev_user_call_core(src, ctx, ic, dcg, ordered, cnm, free_sv_arg) -> void:
     nargs = len(ordered)
-    # Push stack args (nargs-1 down to 6), then reg args (0..min(5, nargs-1))
     stk_cnt = nargs - 6 if nargs > 6 else 0
     k = nargs - 1
     while k >= 6:
@@ -1485,9 +1533,31 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
     while k >= 0:
         x64_pop(mut(dcg.buf), x64_arg_reg(k))
         k = k - 1
+    if free_sv_arg >= 0 and stk_cnt == 0:
+        x64_push(mut(dcg.buf), x64_arg_reg(free_sv_arg))
     x64_call_name(mut(dcg.buf), cnm)
+    if free_sv_arg >= 0 and stk_cnt == 0:
+        x64_pop(mut(dcg.buf), RDI)
+        x64_call_name(mut(dcg.buf), "__rt_free_str_view")
     if stk_cnt > 0:
         x64_add_ri(mut(dcg.buf), RSP, stk_cnt * 8)
+
+
+def _emit_dev_call_user_dispatch(src, ctx, ic, dcg, nd, cnm) -> void:
+    fi = sym_get(ic.fn_map, cnm)
+    ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=nd, fi=fi)
+    if _try_emit_simd_stdlib_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm, fi=fi) == 1:
+        return
+    if _try_emit_inline_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, fi=fi) == 1:
+        return
+    free_sv_arg = -1
+    if len(ordered) <= 6:
+        fidx = _ro_str_free_arg_idx(_strip_mod_prefix(cnm))
+        if fidx >= 0 and fidx < len(ordered) and raii_expr_is_fresh_sv(src, ctx, ic, ordered[fidx]):
+            free_sv_arg = fidx
+    if free_sv_arg < 0 and _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm) == 1:
+        return
+    _emit_dev_user_call_core(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm, free_sv_arg=free_sv_arg)
 
 
 def _emit_int_imm_alu_rax(dcg, opk, rc, is_u) -> int:
@@ -1597,6 +1667,12 @@ def _emit_dev_str_binop(src, ctx, ic, dcg, nd, opk, is_cmp) -> void:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
         x64_mov_rr(mut(dcg.buf), RSI, RAX)
         x64_pop(mut(dcg.buf), RDI)
+    fa = 1 if raii_expr_is_fresh_sv(src, ctx, ic, int(nd.a)) else 0
+    fb = 1 if raii_expr_is_fresh_sv(src, ctx, ic, int(nd.b)) else 0
+    if fa == 1:
+        x64_push(mut(dcg.buf), RDI)
+    if fb == 1:
+        x64_push(mut(dcg.buf), RSI)
     if is_cmp:
         if opk == TK_EQEQ or opk == TK_NEQ:
             x64_call_name(mut(dcg.buf), "__rt_str_eq")
@@ -1609,6 +1685,12 @@ def _emit_dev_str_binop(src, ctx, ic, dcg, nd, opk, is_cmp) -> void:
             x64_setcc_rax(mut(dcg.buf), lut_x64_int_cc(opk))
     else:
         x64_call_name(mut(dcg.buf), "__rt_str_concat")
+    if fb == 1:
+        x64_pop(mut(dcg.buf), RDI)
+        x64_call_name(mut(dcg.buf), "__rt_free_str_view")
+    if fa == 1:
+        x64_pop(mut(dcg.buf), RDI)
+        x64_call_name(mut(dcg.buf), "__rt_free_str_view")
 
 
 def _emit_dev_binop_operands(src, ctx, ic, dcg, nd, lt, rt, is_f) -> void:
@@ -1824,14 +1906,21 @@ def _emit_dev_attr_read(src, ctx, ic, dcg, nd) -> void:
     bt = int(ic.expr_ty[int(nd.a)])
     st_id = bt - TY_STRUCT_BASE
     fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(nd.tok_idx)))
+    packed = _is_i32_packed_struct(ic, st_id)
     and0 = ctx.nodes[int(nd.a)]
     if int(and0.tag) == ND_NAME:
         r = _var_gpr(dcg, _ts(src, ctx, int(and0.tok_idx)))
         if r >= 0:
-            x64_load_mem64(mut(dcg.buf), RAX, r, fidx * 8)
+            if packed:
+                x64_load_mem32s(mut(dcg.buf), RAX, r, fidx * 4)
+            else:
+                x64_load_mem64(mut(dcg.buf), RAX, r, fidx * 8)
             return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
-    x64_load_mem64(mut(dcg.buf), RAX, RAX, fidx * 8)
+    if packed:
+        x64_load_mem32s(mut(dcg.buf), RAX, RAX, fidx * 4)
+    else:
+        x64_load_mem64(mut(dcg.buf), RAX, RAX, fidx * 8)
 
 
 def _emit_dev_str_lit_to_reg(src, ctx, dcg, nd, dst_reg) -> void:
@@ -1949,6 +2038,22 @@ def _fn_has_json_param(ic, fi) -> bool:
     return False
 
 
+def _raii_scalar_struct_bytes(ic, el_ty) -> int:
+    if not is_struct_ty(el_ty):
+        return 0
+    st_id = el_ty - TY_STRUCT_BASE
+    sd = ic.structs[st_id]
+    nf = int(sd.field_len)
+    if nf <= 0 or nf > 16:
+        return 0
+    fs = int(sd.field_start)
+    for j in range(nf):
+        ft = int(ic.fields[fs + j].ty)
+        if not (is_int_ty(ft) or is_float_ty(ft) or ft == TY_BOOL):
+            return 0
+    return _struct_nbytes(ic, st_id)
+
+
 def _emit_raii_free_struct_fields(ic, dcg, st_id, ptr_off, depth) -> void:
     sd = ic.structs[st_id]
     fs = int(sd.field_start)
@@ -1957,7 +2062,17 @@ def _emit_raii_free_struct_fields(ic, dcg, st_id, ptr_off, depth) -> void:
         if is_vec_ty(ft):
             x64_load_mem64(mut(dcg.buf), RDI, RBP, ptr_off)
             x64_load_mem64(mut(dcg.buf), RDI, RDI, j * 8)
-            x64_mov_ri(mut(dcg.buf), RSI, 0 if vec_elem_ty(ft) == TY_U8 else 3)
+            eb = _raii_scalar_struct_bytes(ic, vec_elem_ty(ft))
+            if eb > 0:
+                x64_mov_ri(mut(dcg.buf), RSI, eb)
+                x64_call_name(mut(dcg.buf), "__rt_free_vec_structs")
+            else:
+                x64_mov_ri(mut(dcg.buf), RSI, 0 if vec_elem_ty(ft) == TY_U8 else 3)
+                x64_call_name(mut(dcg.buf), "__rt_free_vec")
+        elif ft == TY_SB:
+            x64_load_mem64(mut(dcg.buf), RDI, RBP, ptr_off)
+            x64_load_mem64(mut(dcg.buf), RDI, RDI, j * 8)
+            x64_mov_ri(mut(dcg.buf), RSI, 0)
             x64_call_name(mut(dcg.buf), "__rt_free_vec")
         elif is_map_ty(ft):
             x64_load_mem64(mut(dcg.buf), RDI, RBP, ptr_off)
@@ -1975,7 +2090,13 @@ def _emit_raii_free_struct_fields(ic, dcg, st_id, ptr_off, depth) -> void:
             x64_jcc(mut(dcg.buf), CC_E, lbl_skip)
             sub_off = _alloc_anon_slot(mut(dcg))
             x64_store_mem64(mut(dcg.buf), RBP, sub_off, RDI)
-            _emit_raii_free_struct_fields(ic=ic, dcg=mut(dcg), st_id=ft - TY_STRUCT_BASE, ptr_off=sub_off, depth=1)
+            sub_st = ft - TY_STRUCT_BASE
+            _emit_raii_free_struct_fields(ic=ic, dcg=mut(dcg), st_id=sub_st, ptr_off=sub_off, depth=1)
+            sub_nb = _struct_nbytes(ic, sub_st)
+            if sub_nb <= 128:
+                x64_load_mem64(mut(dcg.buf), RDI, RBP, sub_off)
+                x64_mov_ri(mut(dcg.buf), RSI, sub_nb)
+                x64_call_name(mut(dcg.buf), "__rt_free_small")
             x64_bind_lbl(mut(dcg.buf), lbl_skip)
 
 
@@ -1991,13 +2112,21 @@ def emit_raii_free_rdi(ic, dcg, fk) -> void:
         x64_call_name(mut(dcg.buf), "__rt_free_map")
     elif fk == 4:
         x64_call_name(mut(dcg.buf), "__rt_json_free")
+    elif fk == 5:
+        x64_call_name(mut(dcg.buf), "__rt_free_str_view")
     elif fk >= 1000:
         lbl_done = x64_new_lbl(mut(dcg.buf))
         x64_test_rr(mut(dcg.buf), RDI, RDI)
         x64_jcc(mut(dcg.buf), CC_E, lbl_done)
         sp_off = _alloc_anon_slot(mut(dcg))
         x64_store_mem64(mut(dcg.buf), RBP, sp_off, RDI)
-        _emit_raii_free_struct_fields(ic=ic, dcg=mut(dcg), st_id=fk - 1000, ptr_off=sp_off, depth=0)
+        st_id = fk - 1000
+        _emit_raii_free_struct_fields(ic=ic, dcg=mut(dcg), st_id=st_id, ptr_off=sp_off, depth=0)
+        st_nb = _struct_nbytes(ic, st_id)
+        if st_nb <= 128:
+            x64_load_mem64(mut(dcg.buf), RDI, RBP, sp_off)
+            x64_mov_ri(mut(dcg.buf), RSI, st_nb)
+            x64_call_name(mut(dcg.buf), "__rt_free_small")
         x64_bind_lbl(mut(dcg.buf), lbl_done)
 
 
@@ -2029,17 +2158,24 @@ def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
         st_id = bt - TY_STRUCT_BASE
         fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(tnd.tok_idx)))
         ft = int(ic.fields[int(ic.structs[st_id].field_start) + fidx].ty)
+        packed = _is_i32_packed_struct(ic, st_id)
         if is_float_ty(ft):
             _coerce_rax(mut(dcg.buf), rty, TY_F64)
         base_nd = ctx.nodes[int(tnd.a)]
         if int(base_nd.tag) == ND_NAME and _has_local(dcg, _ts(src, ctx, int(base_nd.tok_idx))):
             _load_var(mut(dcg), _ts(src, ctx, int(base_nd.tok_idx)), RCX)
-            x64_store_mem64(mut(dcg.buf), RCX, fidx * 8, RAX)
+            if packed:
+                x64_store_mem32(mut(dcg.buf), RCX, fidx * 4, RAX)
+            else:
+                x64_store_mem64(mut(dcg.buf), RCX, fidx * 8, RAX)
             return
         x64_push(mut(dcg.buf), RAX)
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(tnd.a))
         x64_pop(mut(dcg.buf), RCX)
-        x64_store_mem64(mut(dcg.buf), RAX, fidx * 8, RCX)
+        if packed:
+            x64_store_mem32(mut(dcg.buf), RAX, fidx * 4, RCX)
+        else:
+            x64_store_mem64(mut(dcg.buf), RAX, fidx * 8, RCX)
         return
     if int(tnd.tag) == ND_SUBSCRIPT:
         if is_map_ty(int(ic.expr_ty[int(tnd.a)])):

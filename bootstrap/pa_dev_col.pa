@@ -12,6 +12,7 @@ All routines validate byte bounds once up front, preserve SysV AMD64 callee-save
 GPRs (RBX, R12..R15), and emit `vzeroupper` before returning.
 """
 
+from pa_dev_col2 import emit_stage21_col_rt
 from pa_tables import sym_set
 from pa_x64_asm import (
     CC_AE,
@@ -1048,9 +1049,10 @@ def _emit_col_write_chunks_loop(b, fd_reg, vec_reg) -> void:
     x64_bind_lbl(mut(b), lbl_cd)
 
 
-def _emit_col_write_i64_chunks_2(b) -> void:
-    # Zero-copy __rt_col_write_i64_chunks_2(path=rdi, chunks_a=rsi, chunks_b=rdx, total_rows=rcx) -> rax (0/-1)
-    sym_set(mut(b.fn_offs), "__rt_col_write_i64_chunks_2", len(b.code))
+def _emit_col_write_chunks_2(b, col1_dtype) -> void:
+    # Zero-copy __rt_col_write_{i64|i64_f64}_chunks_2(path=rdi, chunks_a=rsi, chunks_b=rdx, total_rows=rcx) -> rax (0/-1)
+    fn_nm = "__rt_col_write_i64_f64_chunks" if col1_dtype == 2 else "__rt_col_write_i64_chunks_2"
+    sym_set(mut(b.fn_offs), fn_nm, len(b.code))
     x64_prologue(mut(b), 288)
     x64_save_callee_regs(mut(b), 31)
     x64_mov_rr(mut(b), R12, RDI)
@@ -1095,8 +1097,9 @@ def _emit_col_write_i64_chunks_2(b) -> void:
     x64_mov_ri(mut(b), RAX, 128)
     x64_store_mem64(mut(b), RBP, -136, RAX)
     x64_store_mem64(mut(b), RBP, -128, RBX)
-    x64_mov_ri(mut(b), RAX, 1)
+    x64_mov_ri(mut(b), RAX, col1_dtype)
     x64_store_mem32(mut(b), RBP, -112, RAX)
+    x64_mov_ri(mut(b), RAX, 1)
     x64_store_mem32(mut(b), RBP, -108, RAX)
     x64_mov_rr(mut(b), RAX, RBX)
     x64_add_ri(mut(b), RAX, 191)
@@ -1229,7 +1232,9 @@ def emit_stage17_col_rt(b) -> void:
     _emit_col_groupby_sum_i64(mut(b))
     _emit_col_groupby_sum_f64(mut(b))
     _emit_col_write_i64_2(mut(b))
-    _emit_col_write_i64_chunks_2(mut(b))
+    _emit_col_write_chunks_2(mut(b), 1)
+    _emit_col_write_chunks_2(mut(b), 2)
+    emit_stage21_col_rt(mut(b))
 
 
 def _emit_col_min_or_max_wrap(b) -> void:

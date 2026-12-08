@@ -1,16 +1,17 @@
 # Pa Core Cheatsheet (Static Prefix)
 
 ## Workflow (No Mental Linting)
-Draft natural `.pa`: thin `@export`, split helpers (cap 90L/cx18; never count manually). Run `pac check --fix --ai-diagnostic --compact <file>` (autofix: import math, a[-k], mut; 1 ticket; add `--native` or `PA_NATIVE=1` for the self-hosted backend). Scaffold/test with `pac init` / `pac test <file>`. Repair via SEARCH/REPLACE patches only. Always run `pac sig libpa.<mod>` for stdlib APIs (never guess names); open `skills/rules/<RULE>.md` only if cited.
+Draft natural `.pa`: thin `@export`, split helpers (<90L/cx18). Run `pac check --fix --ai-diagnostic --compact <file>` (autofixes `import math`, `PA_E005`, `a[-k]`, `mut`, `PA_E085`, `PA_E072`; `--native` uses `pac_mini`). Patch via SEARCH/REPLACE. Query APIs via `pac sig libpa.<mod>`; open `skills/rules/<RULE>.md` only if cited.
 
-## Bans, Built-ins & Stdlib
-- NEVER import math (PA_E001). Built-ins: sin cos tan asin acos atan atan2 sinh cosh tanh sqrt exp log log1p hypot fma floor ceil pow abs min max isfinite isnan isinf; SIMD vector reductions: `dot(a, b)`, `l2_sq(a, b)`.
-- Bundled `libpa.*` (zero-Python): bytes string vec map arena compress json csv io path process env cli math stats rand hash time http net.
-- Forbidden: lambda, closures, nested def, try/except, yield, async, *args/**kwargs, dict, set, tuple, third-party imports (use `<tool>.paw`).
+## Built-ins, Stdlib & Bans
+- No `import math`. Built-ins: trig/hyperbolic, sqrt, exp, log, log1p, hypot, fma, floor, ceil, pow, abs, min, max, isfinite/isnan/isinf, SIMD `dot`/`l2_sq`.
+- `libpa.*`: bytes string vec map arena compress json csv table io path process env cli math stats rand hash time http net.
+- Forbidden: lambda, closures, nested def, try/except, yield, async, *args/**kwargs, dict, set, tuple, third-party imports (use `.paw`).
 
-## Types, Memory & @export
-- Scalars: int/i64, uint/u64, float/f64, bool; casts: u8 u32 u64 i32 f32.
-- Containers: homogeneous lists (`[0]*n`, `[0.0]*0`+`append`); `@struct` (annotated fields; keyword ctor `Vec3(x=1, y=2, z=3)`; view `@struct` may hold `span[T]`; RAII `@struct` may own `Vec`/handle fields, non-copyable, move-out `return` or `mut(ctx)`).
-- Views/Borrows: `span(arr, start, len)` (no slices, `+`, `.extend()`, a[-1]); mixed FixedList/Vec/Span callsites auto-lower to `Span`. Read-only default; mutated args need `mut(x)`.
-- Annotations: omit on locals/internal params; add `-> T`; annotate `@export` (u8->span[u8], f32->span[f32], f64->span[float], i64->span[int]; scalar `@struct` return -> Python `tuple`). Build: `pac build --shared --mode prod kernel.pa -o kernel.so`.
-- Traps: `%`/`//` use C remainder on negatives (`r = a % m; if r < 0: r += m`); ternary is scalar-only (if/else for `@struct`).
+## Types, Strings & Memory
+- Scalars: int/i64, uint/u64, float/f64, bool; casts u8/u32/u64/i32/f32.
+- Strings & Methods: f-strings `f"x={v}"` / `sb.push(f"...")`; `.strip()`/`.startswith()`/`.endswith()`/`.find()`/`.rfind()`, `sub in s`; `String` auto-borrows as `str_view`; `StrBuf`/`ProcCmd` methods (`sb.push`/`view`/`to_str`, `cmd.arg`/`run`) omit `mut()`.
+- Containers: homogeneous lists `[0]*n`, `x: Vec[T] = []`+`.append()`; `@struct` (annotated fields, kw ctor; view holds `span[T]`; RAII owns `Vec`/handles, move-out `return`/`mut(x)`).
+- Views/Borrows: `span(arr,start,len)` (no list slice/`+`/`.extend()`/`a[-1]`); read-only default, mutated args need `mut(x)`.
+- Annotations: omit on locals (except `x: Vec[T] = []`) and internal params; add `-> T`; annotate `@export` (`span[u8|f32|float|int]`, scalar `@struct`->tuple). Build: `pac build --shared --mode prod kernel.pa -o kernel.so`.
+- Traps: C `%`/`//` on negatives; ternary is scalar-only.
