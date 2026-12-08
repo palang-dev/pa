@@ -751,3 +751,145 @@ void pa_http_error(PaView *out, void *rp) {
     out->p = r->err;
     out->n = (int64_t)strlen(r->err);
 }
+
+/* ============================================================================
+ * Minimal Raw IPv4 TCP Listener / Stream Primitives (dual-backend parity)
+ * ============================================================================ */
+
+static int pa_parse_ipv4_be(const char *hp, int64_t hn, uint32_t *out_be) {
+    if (hn == 0 || (hn == 7 && memcmp(hp, "0.0.0.0", 7) == 0)) {
+        *out_be = 0;
+        return 0;
+    }
+    if (hn == 9 && memcmp(hp, "localhost", 9) == 0) {
+        *out_be = htonl(0x7F000001u);
+        return 0;
+    }
+    uint32_t parts[4] = {0, 0, 0, 0};
+    int idx = 0;
+    int digits = 0;
+    for (int64_t i = 0; i < hn; i++) {
+        char c = hp[i];
+        if (c >= '0' && c <= '9') {
+            parts[idx] = parts[idx] * 10u + (uint32_t)(c - '0');
+            if (parts[idx] > 255u) return -1;
+            digits++;
+        } else if (c == '.' && idx < 3 && digits > 0) {
+            idx++;
+            digits = 0;
+        } else {
+            return -1;
+        }
+    }
+    if (idx != 3 || digits == 0) return -1;
+    uint32_t host_ip = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+    *out_be = htonl(host_ip);
+    return 0;
+}
+
+int64_t pa_net_listen(const char *hp, int64_t hn, int64_t port, int64_t backlog) {
+    pa_net_wsa_init();
+    if (port <= 0 || port > 65535) return -1;
+    uint32_t ip_be = 0;
+    if (pa_parse_ipv4_be(hp, hn, &ip_be) != 0) return -1;
+    pa_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == PA_INVALID_SOCK) return -1;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = ip_be;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        pa_sock_close_fd(fd);
+        return -1;
+    }
+    int bl = backlog > 0 ? (int)backlog : 64;
+    if (listen(fd, bl) != 0) {
+        pa_sock_close_fd(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+int64_t pa_net_accept(int64_t listen_fd) {
+    if (listen_fd < 0) return -1;
+    pa_sock_t cfd;
+#ifndef _WIN32
+    do { cfd = accept((pa_sock_t)listen_fd, NULL, NULL); } while (cfd < 0 && errno == EINTR);
+#else
+    cfd = accept((pa_sock_t)listen_fd, NULL, NULL);
+#endif
+    if (cfd != PA_INVALID_SOCK) pa_set_sock_timeouts(cfd, 2000);
+    return (cfd == PA_INVALID_SOCK) ? -1 : (int64_t)cfd;
+}
+
+int64_t pa_net_connect_v4(const char *hp, int64_t hn, int64_t port) {
+    pa_net_wsa_init();
+    if (port <= 0 || port > 65535) return -1;
+    uint32_t ip_be = 0;
+    if (pa_parse_ipv4_be(hp, hn, &ip_be) != 0) return -1;
+    pa_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == PA_INVALID_SOCK) return -1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = ip_be;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        pa_sock_close_fd(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+void pa_net_read(PaVec *out, int64_t fd, int64_t max_bytes) {
+    if (fd < 0 || max_bytes <= 0) {
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    if (max_bytes > 64 * 1024 * 1024) max_bytes = 64 * 1024 * 1024;
+    uint8_t *buf = (uint8_t *)pa_alloc_checked(max_bytes + 1, 1, 0, "net_read");
+#ifdef _WIN32
+    int r = recv((pa_sock_t)fd, (char *)buf, (int)max_bytes, 0);
+#else
+    ssize_t r;
+    do { r = recv((pa_sock_t)fd, buf, (size_t)max_bytes, 0); } while (r < 0 && errno == EINTR);
+#endif
+    if (r <= 0) {
+        free(buf);
+        pa_vec_init_copy(out, "", 0);
+        return;
+    }
+    buf[r] = 0;
+    out->p = buf;
+    out->n = (int64_t)r;
+    out->cap = max_bytes;
+}
+
+int64_t pa_net_write(int64_t fd, const uint8_t *p, int64_t n) {
+    if (fd < 0) return -1;
+    int64_t sent = 0;
+    while (sent < n) {
+        int64_t chunk = n - sent;
+        if (chunk > (1 << 20)) chunk = (1 << 20);
+#ifdef _WIN32
+        int r = send((pa_sock_t)fd, (const char *)(p + sent), (int)chunk, 0);
+#else
+        ssize_t r = send((pa_sock_t)fd, p + sent, (size_t)chunk, MSG_NOSIGNAL);
+#endif
+        if (r <= 0) {
+#ifndef _WIN32
+            if (r < 0 && errno == EINTR) continue;
+#endif
+            return -1;
+        }
+        sent += (int64_t)r;
+    }
+    return sent;
+}
+
+void pa_net_close(int64_t fd) {
+    if (fd >= 0) pa_sock_close_fd((pa_sock_t)fd);
+}

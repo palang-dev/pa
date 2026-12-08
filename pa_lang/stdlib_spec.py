@@ -264,6 +264,12 @@ _SPECS: tuple[PrimSpec, ...] = (
         needs_net=True,
     ),
     PrimSpec("__pa_tcp_close", "pa_tcp_close", (("val", TCP_STREAM_T),), VOID, mut_args=(0,), needs_net=True),
+    PrimSpec("__pa_net_listen", "pa_net_listen", (("view", STR_VIEW), ("val", I64), ("val", I64)), I64, needs_net=True),
+    PrimSpec("__pa_net_accept", "pa_net_accept", (("val", I64),), I64, needs_net=True),
+    PrimSpec("__pa_net_connect_v4", "pa_net_connect_v4", (("view", STR_VIEW), ("val", I64)), I64, needs_net=True),
+    PrimSpec("__pa_net_read", "pa_net_read", (("val", I64), ("val", I64)), BYTES_OWNED, needs_net=True),
+    PrimSpec("__pa_net_write", "pa_net_write", (("val", I64), ("view", BYTES_VIEW)), I64, needs_net=True),
+    PrimSpec("__pa_net_close", "pa_net_close", (("val", I64),), VOID, needs_net=True),
     PrimSpec(
         "__pa_http_request",
         "pa_http_request",
