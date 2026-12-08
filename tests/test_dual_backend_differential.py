@@ -12,6 +12,7 @@ Also validates:
 from __future__ import annotations
 
 import json
+import os
 import random
 import stat
 import subprocess
@@ -609,4 +610,213 @@ def main() -> int:
     )
     assert r2.returncode == 0, r2.stderr
     assert "call void @pa_rt_index_fault" in ir_mut.read_text(encoding="utf-8")
+
+
+def test_stage12_simd_avx2_kernels_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for all Stage 12 AVX2+FMA SIMD kernels across short/exact/odd/large lengths."""
+    src = """\
+from libpa.stats import dot
+from libpa.vec import axpy_f64, count_gt_f64, count_gt_i64, find_byte, matmul_f64, sum_f64, sum_i64
+
+def run_len(n) -> void:
+    ai = [0] * n
+    af = [0.0] * n
+    bf = [0.0] * n
+    yf = [0.0] * n
+    for i in range(n):
+        ai[i] = ((i * 37) % 101) - 50
+        af[i] = float(i + 1) * 0.25
+        bf[i] = float((n - i) % 17 + 1) * 0.5
+        yf[i] = float(i % 7) * 0.125
+    print(sum_i64(ai))
+    print(count_gt_i64(ai, 10))
+    print(count_gt_i64(ai, -50))
+    print(int(sum_f64(af) * 100.0 + 0.5))
+    print(count_gt_f64(af, 2.0))
+    print(int(dot(af, bf) * 100.0 + 0.5))
+    print(int(l2_sq(af, bf) * 100.0 + 0.5))
+    axpy_f64(2.5, af, mut(yf))
+    print(int(sum_f64(yf) * 100.0 + 0.5))
+
+def main() -> int:
+    run_len(0)
+    run_len(3)
+    run_len(8)
+    run_len(13)
+    run_len(515)
+
+    # matmul_f64: 13 x 11 * 11 x 19 (tests both AVX2 8-wide & scalar tail)
+    m = 13
+    k = 11
+    n = 19
+    ma = [0.0] * (m * k)
+    mb = [0.0] * (k * n)
+    mc = [9.0] * (m * n)
+    for i in range(m * k):
+        ma[i] = float((i % 9) - 4) * 0.5
+    for i in range(k * n):
+        mb[i] = float((i % 7) - 3) * 0.25
+    matmul_f64(a=ma, b=mb, c=mut(mc), m=m, k=k, n=n)
+    print(int(sum_f64(mc) * 1000.0))
+    print(int(mc[0] * 1000.0))
+    print(int(mc[m * n - 1] * 1000.0))
+
+    # find_byte: 32B/iter AVX2 scan + tail + start offset + not found
+    s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;ccc,end"
+    p1 = find_byte(s, 44, 0)
+    p2 = find_byte(s, 59, p1 + 1)
+    p3 = find_byte(s, 44, p2 + 1)
+    p4 = find_byte(s, 90, 0)
+    p5 = find_byte("short,x", 44, 0)
+    p6 = find_byte("short,x", 44, 6)
+    print(p1)
+    print(p2)
+    print(p3)
+    print(p4)
+    print(p5)
+    print(p6)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage12_simd", src)
+
+
+def test_stage12_unroll4_and_tail_recursion_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for 8x/4-acc loop unrolling, O(1)-stack tail recursion, and additive recursion."""
+    src = """\
+def sum_n(xs, stop) -> int:
+    acc = 0
+    for i in range(stop):
+        acc += xs[i]
+    return acc
+
+def sum_n_binop(xs, stop) -> int:
+    acc = 100
+    for i in range(stop):
+        acc = acc + xs[i]
+    return acc
+
+def gcd(a, b) -> int:
+    if b == 0:
+        return a
+    return gcd(b, a % b)
+
+def countdown_sum(n, acc) -> int:
+    if n <= 0:
+        return acc
+    return countdown_sum(n - 1, acc + (n & 31))
+
+def fib(n) -> int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def main() -> int:
+    xs = [0] * 257
+    for i in range(257):
+        xs[i] = (i * 19 + 7) & 511
+    print(sum_n(xs, 0))
+    print(sum_n(xs, 1))
+    print(sum_n(xs, 7))
+    print(sum_n(xs, 8))
+    print(sum_n(xs, 13))
+    print(sum_n(xs, 257))
+    print(sum_n_binop(xs, 17))
+    print(gcd(1071, 462))
+    print(gcd(999983, 123456))
+    print(countdown_sum(200000, 0))
+    print(fib(26))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage12_unroll_tail", src)
+
+
+def test_stage12_zero_libc_parallel_for_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for zero-libc multi-threaded `for i in parallel(...)` in fast backend vs LLVM."""
+    src = """\
+def main() -> int:
+    n = 65536
+    a = [0] * n
+    b = [0] * n
+    out = [0] * n
+    for i in range(n):
+        a[i] = (i * 13 + 5) & 1023
+        b[i] = (i * 7 + 3) & 511
+    scale = 3
+    for i in parallel(n):
+        out[i] = a[i] * scale + b[i]
+    s1 = 0
+    for i in range(n):
+        s1 += out[i]
+    print(s1)
+
+    # Sub-range parallel(start, stop) + small serial fallback (< 1024)
+    small = [0] * 64
+    for i in parallel(10, 50):
+        small[i] = i * i + scale
+    s2 = 0
+    for i in range(64):
+        s2 += small[i]
+    print(s2)
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage12_parallel_mt", src)
+
+
+def test_stage12_tiered_auto_routing(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Verify `--mode auto` routes regular/SIMD programs to Tier 1 fast and triple-nested scalar compute to Tier 2 LLVM."""
+    pac_mini_bin, ir2obj = pac_mini_env
+    env = dict(os.environ)
+    env["PA_TRACE_ROUTE"] = "1"
+
+    # Case 1: SIMD / regular app -> Tier 1 fast (~4 ms)
+    fast_pa = tmp_path / "auto_fast.pa"
+    fast_pa.write_text(
+        "def main() -> int:\n"
+        "    a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]\n"
+        "    b = [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]\n"
+        "    print(int(dot(a, b)))\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    fast_bin = tmp_path / "auto_fast_bin"
+    r1 = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--mode", "auto",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(fast_bin), str(fast_pa),
+        ],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert r1.returncode == 0, r1.stderr
+    assert "route=tier1_fast" in r1.stderr, f"Expected tier1_fast, got: {r1.stderr}"
+    run1 = subprocess.run([str(fast_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert run1.stdout.strip() == "90"
+
+    # Case 2: Triple-nested scalar compute -> Tier 2 LLVM -O2
+    heavy_pa = tmp_path / "auto_heavy.pa"
+    heavy_pa.write_text(
+        "def main() -> int:\n"
+        "    acc = 0\n"
+        "    for i in range(12):\n"
+        "        for j in range(12):\n"
+        "            for k in range(12):\n"
+        "                acc += (i + j + k)\n"
+        "    print(acc)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    heavy_bin = tmp_path / "auto_heavy_bin"
+    r2 = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--mode", "auto",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(heavy_bin), str(heavy_pa),
+        ],
+        capture_output=True, text=True, env=env, timeout=60,
+    )
+    assert r2.returncode == 0, r2.stderr
+    assert "route=tier2_llvm" in r2.stderr, f"Expected tier2_llvm, got: {r2.stderr}"
+    run2 = subprocess.run([str(heavy_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert run2.stdout.strip() == "28512"
+
 

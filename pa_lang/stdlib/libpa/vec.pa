@@ -118,3 +118,52 @@ def sum_f64(a) -> float:
     for i in range(len(a)):
         acc += a[i]
     return acc
+
+
+def count_gt_i64(a, thresh) -> int:
+    cnt = 0
+    for i in range(len(a)):
+        if a[i] > thresh:
+            cnt += 1
+    return cnt
+
+
+def count_gt_f64(a, thresh) -> int:
+    cnt = 0
+    for i in range(len(a)):
+        if a[i] > thresh:
+            cnt += 1
+    return cnt
+
+
+def axpy_f64(alpha, x, y) -> void:
+    n = len(x)
+    if len(y) < n:
+        n = len(y)
+    for i in range(n):
+        y[i] = y[i] + alpha * x[i]
+
+
+def matmul_f64(a, b, c, m, k, n) -> void:
+    tot = m * n
+    for idx in range(tot):
+        c[idx] = 0.0
+    for i in range(m):
+        c_row = i * n
+        a_row = i * k
+        for p in range(k):
+            av = a[a_row + p]
+            b_row = p * n
+            for j in range(n):
+                c[c_row + j] = c[c_row + j] + av * b[b_row + j]
+
+
+def find_byte(buf, byte_val, start) -> int:
+    n = len(buf)
+    i = start if start >= 0 else 0
+    target = byte_val & 255
+    while i < n:
+        if int(buf[i]) == target:
+            return i
+        i += 1
+    return -1

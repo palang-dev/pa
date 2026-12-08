@@ -549,6 +549,18 @@ def _patch_all_fixups(b, rodata_vaddr, data_vaddr) -> int:
             write_stderr("\n")
             return 1
         x64_patch_u32(mut(b), at, target - (at + 4))
+    for i in range(len(b.fn_addr_fix_at)):
+        at = b.fn_addr_fix_at[i]
+        ns = b.fn_addr_name_s[i]
+        nn = b.fn_addr_name_n[i]
+        nm = span(names_str, ns, nn)
+        target = sym_get_or(b.fn_offs, nm, -1)
+        if target < 0:
+            write_stderr("pa_elf64: undefined symbol: ")
+            write_stderr(nm)
+            write_stderr("\n")
+            return 1
+        x64_patch_u64(mut(b), at, ELF_BASE_VADDR + ELF_CODE_OFF + target)
     return 0
 
 

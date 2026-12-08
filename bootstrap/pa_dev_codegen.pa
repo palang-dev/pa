@@ -5,7 +5,7 @@ Directly lowers `pa_infer.pa`'s typed Flat AST into x86-64 machine code via
 Zero external toolchain (`clang`, `gcc`, `lld`, `llvmlite`, or `libc`) required.
 """
 
-from libpa.string import str_parse_f64
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, str_parse_f64
 from pa_tables import (
     SymTab,
     lut_hex_val,
@@ -79,8 +79,10 @@ from pa_dev_opt import (
 )
 from pa_dev_json import elf64_emit_stage6h_json
 from pa_dev_map import emit_stage6j_map_and_arena_rt
+from pa_dev_mt import emit_stage12_mt_rt
 from pa_dev_proc import emit_stage6j_proc_rt
 from pa_dev_rt import elf64_emit_stage6f_rt
+from pa_dev_simd import emit_stage12_simd_rt
 from pa_dev_sys import elf64_emit_stage6g_sys
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
 from pa_infer import (
@@ -133,14 +135,20 @@ from pa_x64_asm import (
     R9,
     R10,
     R11,
+    R12,
+    R13,
+    R14,
+    R15,
     RAX,
     RBP,
+    RBX,
     RCX,
     RDI,
     RDX,
     RSI,
     RSP,
     X64Buf,
+    x64_add_mem64_reg,
     x64_add_ri,
     x64_add_rodata_raw,
     x64_add_rr,
@@ -161,10 +169,12 @@ from pa_x64_asm import (
     x64_imul_rri,
     x64_jcc,
     x64_jmp,
+    x64_lea_disp,
     x64_load_indexed8z,
     x64_load_indexed64,
     x64_load_mem8z,
     x64_load_mem64,
+    x64_mov_fn_addr,
     x64_mov_ri,
     x64_mov_ro_addr,
     x64_mov_rr,
@@ -230,6 +240,17 @@ class DevCg:
     inl_off: Vec[int]
     inl_ty: Vec[int]
     inl_reg: Vec[int]
+    cur_fn_name: str_view
+    cur_fn_fi: int
+    cur_fn_loop_lbl: int
+    tail_acc_reg: int
+    tail_acc_off: int
+    par_count: int
+    par_q_id: Vec[int]
+    par_q_fi: Vec[int]
+    par_q_vnid: Vec[int]
+    par_q_exs: Vec[int]
+    par_q_exl: Vec[int]
 
 
 def _inl_find(dcg, nm) -> int:
@@ -540,6 +561,8 @@ def _is_fast_builtin(cnm) -> bool:
     if cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut":
         return True
     if cnm == "span" or cnm == "sqrt" or cnm == "floor" or cnm == "ceil" or cnm == "fma":
+        return True
+    if cnm == "dot" or cnm == "l2_sq" or cnm == "parallel":
         return True
     return False
 
@@ -1503,6 +1526,10 @@ def _emit_dev_builtin_call(src, ctx, ic, dcg, nd) -> int:
             x64_neg(mut(dcg.buf), RAX)
             x64_bind_lbl(mut(dcg.buf), lbl_p)
         return 1
+    if (cnm == "dot" or cnm == "l2_sq") and nargs == 2:
+        _emit_call_args_regs(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex=ex, nargs=2)
+        x64_call_name(mut(dcg.buf), "__rt_simd_l2_sq_f64" if cnm == "l2_sq" else "__rt_simd_dot_f64")
+        return 1
     if (cnm == "min" or cnm == "max") and nargs == 2:
         a0 = int(ctx.extra[ex])
         a1 = int(ctx.extra[ex + 1])
@@ -1879,6 +1906,99 @@ def _try_emit_direct_call(src, ctx, ic, dcg, ordered, cnm) -> int:
     return 1
 
 
+def _scan_digits(s, start) -> int:
+    i = start
+    n = len(s)
+    while i < n and int(s[i]) >= 48 and int(s[i]) <= 57:
+        i = i + 1
+    return i
+
+
+def _strip_mod_prefix(cnm) -> str_view:
+    n = len(cnm)
+    if n <= 5 or cnm[0:2] != "__":
+        return cnm
+    if cnm[2:4] == "pm":
+        i = _scan_digits(cnm, 4)
+        if i > 4 and i < n and int(cnm[i]) == 95:
+            return cnm[i + 1:n]
+    if n > 8 and cnm[2:6] == "pa_m":
+        i = _scan_digits(cnm, 6)
+        if i > 6 and i + 1 < n and cnm[i:i + 2] == "__":
+            return cnm[i + 2:n]
+    return cnm
+
+
+def _is_f64_seq(ty) -> bool:
+    return (is_vec_ty(ty) or is_span_ty(ty)) and seq_elem_ty(ty) == TY_F64
+
+
+def _is_i64_seq(ty) -> bool:
+    return (is_vec_ty(ty) or is_span_ty(ty)) and (seq_elem_ty(ty) == TY_I64 or seq_elem_ty(ty) == TY_U64)
+
+
+def _simd_is_matmul_sig(ic, ps) -> bool:
+    if not _is_f64_seq(int(ic.params[ps].ty)) or not _is_f64_seq(int(ic.params[ps + 1].ty)):
+        return False
+    if not _is_f64_seq(int(ic.params[ps + 2].ty)):
+        return False
+    return is_int_ty(int(ic.params[ps + 3].ty)) and is_int_ty(int(ic.params[ps + 4].ty)) and is_int_ty(int(ic.params[ps + 5].ty))
+
+
+def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
+    if base == "dot" and pn == 2 and rt == TY_F64:
+        return "__rt_simd_dot_f64" if (_is_f64_seq(int(ic.params[ps].ty)) and _is_f64_seq(int(ic.params[ps + 1].ty))) else ""
+    if base == "sum_f64" and pn == 1 and rt == TY_F64:
+        return "__rt_simd_sum_f64" if _is_f64_seq(int(ic.params[ps].ty)) else ""
+    if base == "count_gt_f64" and pn == 2 and rt == TY_I64:
+        return "__rt_simd_count_gt_f64" if (_is_f64_seq(int(ic.params[ps].ty)) and int(ic.params[ps + 1].ty) == TY_F64) else ""
+    if base == "axpy_f64" and pn == 3 and rt == TY_VOID:
+        ok = int(ic.params[ps].ty) == TY_F64 and _is_f64_seq(int(ic.params[ps + 1].ty)) and _is_f64_seq(int(ic.params[ps + 2].ty))
+        return "__rt_simd_axpy_f64" if ok else ""
+    if base == "matmul_f64" and pn == 6 and rt == TY_VOID:
+        return "__rt_simd_matmul_f64" if _simd_is_matmul_sig(ic, ps) else ""
+    return ""
+
+
+def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
+    base = _strip_mod_prefix(cnm)
+    if len(base) == 0 or fi < 0 or fi >= len(ic.funcs):
+        return ""
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pn = int(sig.param_len)
+    rt = int(sig.ret_ty)
+    r = _simd_rt_name_f64(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r) > 0:
+        return r
+    if base == "sum_i64" and pn == 1 and (rt == TY_I64 or rt == TY_U64):
+        return "__rt_simd_sum_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if base == "count_gt_i64" and pn == 2 and rt == TY_I64:
+        return "__rt_simd_count_gt_i64" if (_is_i64_seq(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty))) else ""
+    if base == "find_byte" and pn == 3 and rt == TY_I64:
+        ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))
+        return "__rt_simd_find_byte" if ok else ""
+    return ""
+
+
+def _try_emit_simd_stdlib_call(src, ctx, ic, dcg, ordered, cnm, fi) -> int:
+    rt_nm = _simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=fi)
+    if len(rt_nm) == 0:
+        return 0
+    if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=rt_nm) == 1:
+        return 1
+    nargs = len(ordered)
+    for i in range(nargs):
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[i])
+        x64_push(mut(dcg.buf), RAX)
+    k = nargs - 1
+    while k >= 0:
+        x64_pop(mut(dcg.buf), x64_arg_reg(k))
+        k = k - 1
+    x64_call_name(mut(dcg.buf), rt_nm)
+    return 1
+
+
 def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_ATTR:
@@ -1894,6 +2014,8 @@ def _emit_dev_call(src, ctx, ic, dcg, nd) -> void:
         return
     fi = sym_get(ic.fn_map, cnm)
     ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=nd, fi=fi)
+    if _try_emit_simd_stdlib_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm, fi=fi) == 1:
+        return
     if _try_emit_inline_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, fi=fi) == 1:
         return
     if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm) == 1:
@@ -2648,6 +2770,120 @@ def _push_for_range_bce(src, ctx, dcg, vnm, stop_nid, has_cstop, cstop) -> int:
     return 0
 
 
+def _match_unroll4_i64_sum(src, ctx, ic, dcg, nd, vnm, out_sub) -> str_view:
+    if int(nd.extra_len) != 1:
+        return ""
+    st = ctx.nodes[int(ctx.extra[int(nd.extra_start)])]
+    tg = int(st.tag)
+    if tg != ND_AUG_ASSIGN and tg != ND_ASSIGN:
+        return ""
+    lhs = ctx.nodes[int(st.a)]
+    if int(lhs.tag) != ND_NAME:
+        return ""
+    acc = _ts(src, ctx, int(lhs.tok_idx))
+    if acc == vnm or not _has_local(dcg, acc):
+        return ""
+    aty = _var_type_of(dcg, acc)
+    if aty != TY_I64 and aty != TY_U64:
+        return ""
+    sub_nid = -1
+    if tg == ND_AUG_ASSIGN:
+        if int(st.tok_idx) < 0 or _ts(src, ctx, int(st.tok_idx)) != "+=":
+            return ""
+        sub_nid = int(st.b)
+    else:
+        rhs = ctx.nodes[int(st.b)]
+        if int(rhs.tag) != ND_BINOP or int(rhs.tok_idx) < 0 or _ts(src, ctx, int(rhs.tok_idx)) != "+":
+            return ""
+        ra = ctx.nodes[int(rhs.a)]
+        rb = ctx.nodes[int(rhs.b)]
+        if int(ra.tag) == ND_NAME and _ts(src, ctx, int(ra.tok_idx)) == acc:
+            sub_nid = int(rhs.b)
+        elif int(rb.tag) == ND_NAME and _ts(src, ctx, int(rb.tok_idx)) == acc:
+            sub_nid = int(rhs.a)
+        else:
+            return ""
+    sub = ctx.nodes[sub_nid]
+    if int(sub.tag) != ND_SUBSCRIPT:
+        return ""
+    b_nd = ctx.nodes[int(sub.a)]
+    i_nd = ctx.nodes[int(sub.b)]
+    if int(b_nd.tag) != ND_NAME or int(i_nd.tag) != ND_NAME:
+        return ""
+    if _ts(src, ctx, int(i_nd.tok_idx)) != vnm:
+        return ""
+    if _is_bce_safe(src=src, ctx=ctx, ic=ic, dcg=dcg, vec_nid=int(sub.a), idx_nid=int(sub.b)) == 0:
+        return ""
+    vec_nm = _ts(src, ctx, int(b_nd.tok_idx))
+    if not _has_local(dcg, vec_nm) or not _is_i64_seq(_var_type_of(dcg, vec_nm)):
+        return ""
+    out_sub[0] = int(sub.a)
+    return acc
+
+
+def _try_emit_for_range_unroll4(src, ctx, ic, dcg, nd, vnm, has_cstop, cstop, stop_reg, stop_off) -> int:
+    sub_box = [-1]
+    acc = _match_unroll4_i64_sum(src=src, ctx=ctx, ic=ic, dcg=dcg, nd=nd, vnm=vnm, out_sub=mut(sub_box))
+    if len(acc) == 0:
+        return 0
+    vec_nm = _ts(src, ctx, int(ctx.nodes[sub_box[0]].tok_idx))
+    if has_cstop == 1:
+        x64_mov_ri(mut(dcg.buf), RCX, cstop)
+    elif stop_reg >= 0:
+        x64_mov_rr(mut(dcg.buf), RCX, stop_reg)
+    else:
+        x64_load_mem64(mut(dcg.buf), RCX, RBP, stop_off)
+    lbl_done = x64_new_lbl(mut(dcg.buf))
+    x64_cmp_ri(mut(dcg.buf), RCX, 0)
+    x64_jcc(mut(dcg.buf), CC_LE, lbl_done)
+    _store_var(mut(dcg), vnm, RCX)
+    dr = _load_vec_data_ptr(dcg=mut(dcg), vnm=vec_nm, fallback_reg=RDI)
+    if dr != RDI:
+        x64_mov_rr(mut(dcg.buf), RDI, dr)
+    ar = _var_gpr(dcg, acc)
+    acc_r = ar if ar >= 0 else RAX
+    if ar < 0:
+        _load_var(mut(dcg), acc, RAX)
+    else:
+        x64_mov_ri(mut(dcg.buf), RAX, 0)
+    x64_mov_ri(mut(dcg.buf), RDX, 0)
+    x64_mov_ri(mut(dcg.buf), RSI, 0)
+    lbl_tail = x64_new_lbl(mut(dcg.buf))
+    lbl_v8 = x64_new_lbl(mut(dcg.buf))
+    lbl_st = x64_new_lbl(mut(dcg.buf))
+    x64_cmp_ri(mut(dcg.buf), RCX, 8)
+    x64_jcc(mut(dcg.buf), CC_L, lbl_tail)
+    x64_bind_lbl(mut(dcg.buf), lbl_v8)
+    x64_add_mem64_reg(mut(dcg.buf), acc_r, RDI, 0)
+    x64_add_mem64_reg(mut(dcg.buf), RDX, RDI, 8)
+    x64_add_mem64_reg(mut(dcg.buf), RSI, RDI, 16)
+    x64_add_mem64_reg(mut(dcg.buf), RAX if ar >= 0 else acc_r, RDI, 24)
+    x64_add_mem64_reg(mut(dcg.buf), acc_r, RDI, 32)
+    x64_add_mem64_reg(mut(dcg.buf), RDX, RDI, 40)
+    x64_add_mem64_reg(mut(dcg.buf), RSI, RDI, 48)
+    x64_add_mem64_reg(mut(dcg.buf), RAX if ar >= 0 else acc_r, RDI, 56)
+    x64_add_ri(mut(dcg.buf), RDI, 64)
+    x64_sub_ri(mut(dcg.buf), RCX, 8)
+    x64_cmp_ri(mut(dcg.buf), RCX, 8)
+    x64_jcc(mut(dcg.buf), CC_GE, lbl_v8)
+    x64_add_rr(mut(dcg.buf), acc_r, RDX)
+    x64_add_rr(mut(dcg.buf), acc_r, RSI)
+    if ar >= 0:
+        x64_add_rr(mut(dcg.buf), acc_r, RAX)
+    x64_bind_lbl(mut(dcg.buf), lbl_tail)
+    x64_cmp_ri(mut(dcg.buf), RCX, 0)
+    x64_jcc(mut(dcg.buf), CC_LE, lbl_st)
+    x64_add_mem64_reg(mut(dcg.buf), acc_r, RDI, 0)
+    x64_add_ri(mut(dcg.buf), RDI, 8)
+    x64_sub_ri(mut(dcg.buf), RCX, 1)
+    x64_jmp(mut(dcg.buf), lbl_tail)
+    x64_bind_lbl(mut(dcg.buf), lbl_st)
+    if ar < 0:
+        _store_var(mut(dcg), acc, RAX)
+    x64_bind_lbl(mut(dcg.buf), lbl_done)
+    return 1
+
+
 def _emit_for_range_fast(src, ctx, ic, dcg, nd, stop_nid, has_cstop, cstop) -> void:
     """Fast path for positive unit-step `for i in range(0, stop)` with register induction + BCE."""
     vnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
@@ -2670,6 +2906,12 @@ def _emit_for_range_fast(src, ctx, ic, dcg, nd, stop_nid, has_cstop, cstop) -> v
         x64_mov_ri(mut(dcg.buf), RAX, 0)
         _store_var(mut(dcg), vnm, RAX)
     pushed_bce = _push_for_range_bce(src=src, ctx=ctx, dcg=mut(dcg), vnm=vnm, stop_nid=stop_nid, has_cstop=has_cstop, cstop=cstop)
+    if _try_emit_for_range_unroll4(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, vnm=vnm, has_cstop=has_cstop, cstop=cstop, stop_reg=stop_reg, stop_off=stop_off) == 1:
+        if pushed_bce == 1:
+            dcg.bce_var.pop()
+            dcg.bce_vec.pop()
+            dcg.bce_max.pop()
+        return
     lc = x64_new_lbl(mut(dcg.buf))
     ls = x64_new_lbl(mut(dcg.buf))
     le = x64_new_lbl(mut(dcg.buf))
@@ -2860,6 +3102,262 @@ def _emit_dev_while(src, ctx, ic, dcg, nd) -> void:
     x64_bind_lbl(mut(dcg.buf), le)
 
 
+def _is_self_call(src, ctx, nid, fnm) -> bool:
+    if nid < 0:
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    return int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == fnm
+
+
+def _block_has_add_tail_rec(src, ctx, fnm, ex_start, ex_len) -> int:
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_RETURN and int(nd.a) >= 0:
+            rn = ctx.nodes[int(nd.a)]
+            if int(rn.tag) == ND_BINOP and int(rn.tok_idx) >= 0 and _ts(src, ctx, int(rn.tok_idx)) == "+":
+                if _is_self_call(src=src, ctx=ctx, nid=int(rn.a), fnm=fnm) and _is_self_call(src=src, ctx=ctx, nid=int(rn.b), fnm=fnm):
+                    return 1
+        elif tg == ND_IF:
+            if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)) == 1:
+                return 1
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if int(eb.tag) == ND_IF:
+                    if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)) == 1:
+                        return 1
+                elif _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)) == 1:
+                    return 1
+        elif tg == ND_WHILE or tg == ND_FOR:
+            if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)) == 1:
+                return 1
+    return 0
+
+
+def _cs_gpr_of_slot(slot) -> int:
+    if slot == 0:
+        return RBX
+    if slot == 1:
+        return R12
+    if slot == 2:
+        return R13
+    if slot == 3:
+        return R14
+    return R15
+
+
+def _emit_tail_assign_params(src, ctx, ic, dcg, ordered) -> void:
+    sig = ic.funcs[dcg.cur_fn_fi]
+    ps = int(sig.param_start)
+    pcount = len(ordered)
+    if pcount == 1:
+        pr0 = ic.params[ps]
+        pnm0 = src[int(pr0.name_start):int(pr0.name_start) + int(pr0.name_len)]
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[0])
+        _coerce_rax(mut(dcg.buf), int(ic.expr_ty[ordered[0]]), int(pr0.ty))
+        _store_var(mut(dcg), pnm0, RAX)
+    elif pcount > 1:
+        for j in range(pcount):
+            pr = ic.params[ps + j]
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=ordered[j])
+            _coerce_rax(mut(dcg.buf), int(ic.expr_ty[ordered[j]]), int(pr.ty))
+            x64_push(mut(dcg.buf), RAX)
+        k = pcount - 1
+        while k >= 0:
+            pr = ic.params[ps + k]
+            pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+            x64_pop(mut(dcg.buf), RAX)
+            _store_var(mut(dcg), pnm, RAX)
+            k = k - 1
+    x64_jmp(mut(dcg.buf), dcg.cur_fn_loop_lbl)
+
+
+def _try_emit_tail_return(src, ctx, ic, dcg, ret_nid) -> int:
+    if dcg.inl_depth > 0 or dcg.cur_fn_fi < 0 or dcg.cur_fn_loop_lbl < 0 or ret_nid < 0:
+        return 0
+    if int(ic.funcs[dcg.cur_fn_fi].param_len) > 6:
+        return 0
+    if _is_self_call(src=src, ctx=ctx, nid=ret_nid, fnm=dcg.cur_fn_name):
+        ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=ctx.nodes[ret_nid], fi=dcg.cur_fn_fi)
+        _emit_tail_assign_params(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered)
+        return 1
+    if dcg.tail_acc_reg < 0 and dcg.tail_acc_off == 0:
+        return 0
+    rn = ctx.nodes[ret_nid]
+    if int(rn.tag) != ND_BINOP or int(rn.tok_idx) < 0 or _ts(src, ctx, int(rn.tok_idx)) != "+":
+        return 0
+    if not _is_self_call(src=src, ctx=ctx, nid=int(rn.a), fnm=dcg.cur_fn_name):
+        return 0
+    if not _is_self_call(src=src, ctx=ctx, nid=int(rn.b), fnm=dcg.cur_fn_name):
+        return 0
+    emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(rn.a))
+    if dcg.tail_acc_reg >= 0:
+        x64_add_rr(mut(dcg.buf), dcg.tail_acc_reg, RAX)
+    else:
+        x64_load_mem64(mut(dcg.buf), RCX, RBP, dcg.tail_acc_off)
+        x64_add_rr(mut(dcg.buf), RCX, RAX)
+        x64_store_mem64(mut(dcg.buf), RBP, dcg.tail_acc_off, RCX)
+    ordered = _reorder_call_args(src=src, ctx=ctx, ic=ic, nd=ctx.nodes[int(rn.b)], fi=dcg.cur_fn_fi)
+    _emit_tail_assign_params(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered)
+    return 1
+
+
+def _par_worker_name(par_id) -> String:
+    sb = sb_new(24)
+    sb_push(mut(sb), "__pa_dev_par_")
+    sb_push_int(mut(sb), par_id)
+    return sb_to_str(sb)
+
+
+def _emit_dev_for_parallel(src, ctx, ic, dcg, nd) -> void:
+    it_nd = ctx.nodes[int(nd.b)]
+    nargs = int(it_nd.extra_len)
+    ex = int(it_nd.extra_start)
+    s_off = _alloc_anon_slot(mut(dcg))
+    e_off = _alloc_anon_slot(mut(dcg))
+    if nargs == 1:
+        x64_mov_ri(mut(dcg.buf), RAX, 0)
+        x64_store_mem64(mut(dcg.buf), RBP, s_off, RAX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+        x64_store_mem64(mut(dcg.buf), RBP, e_off, RAX)
+    else:
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+        x64_store_mem64(mut(dcg.buf), RBP, s_off, RAX)
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex + 1]))
+        x64_store_mem64(mut(dcg.buf), RBP, e_off, RAX)
+    fi = dcg.cur_fn_fi
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    nvars = pcount
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        nvars = nvars + 1
+        li = int(ic.local_next[li])
+    alloc_sz = nvars * 8 if nvars > 0 else 8
+    dcg.next_off = dcg.next_off + alloc_sz
+    ctx_off = 0 - dcg.next_off
+    idx = 0
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        _load_var(mut(dcg), pnm, RAX)
+        x64_store_mem64(mut(dcg.buf), RBP, ctx_off + idx * 8, RAX)
+        idx = idx + 1
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        _load_var(mut(dcg), lnm, RAX)
+        x64_store_mem64(mut(dcg.buf), RBP, ctx_off + idx * 8, RAX)
+        idx = idx + 1
+        li = int(ic.local_next[li])
+    par_id = dcg.par_count
+    dcg.par_count = par_id + 1
+    wname = _par_worker_name(par_id)
+    x64_load_mem64(mut(dcg.buf), RDI, RBP, s_off)
+    x64_load_mem64(mut(dcg.buf), RSI, RBP, e_off)
+    x64_mov_fn_addr(mut(dcg.buf), RDX, wname)
+    x64_lea_disp(mut(dcg.buf), RCX, RBP, ctx_off)
+    x64_call_name(mut(dcg.buf), "__rt_parallel_for")
+    dcg.par_q_id.append(par_id)
+    dcg.par_q_fi.append(fi)
+    dcg.par_q_vnid.append(int(nd.a))
+    dcg.par_q_exs.append(int(nd.extra_start))
+    dcg.par_q_exl.append(int(nd.extra_len))
+
+
+def _clear_opt_for_worker(dcg) -> void:
+    sym_clear(mut(dcg.var_off))
+    sym_clear(mut(dcg.var_ty))
+    sym_clear(mut(dcg.opt.var_reg))
+    sym_clear(mut(dcg.opt.var_xmm))
+    sym_clear(mut(dcg.opt.vec_data_reg))
+    sym_clear(mut(dcg.opt.vec_mut))
+    sym_clear(mut(dcg.opt.vec_clen))
+    sym_clear(mut(dcg.opt.vec_len_var))
+    sym_clear(mut(dcg.opt.var_reassigned))
+    sym_clear(mut(dcg.opt.struct_ro_var))
+    dcg.bce_var.clear()
+    dcg.bce_vec.clear()
+    dcg.bce_max.clear()
+    dcg.opt.used_mask = 7
+    dcg.opt.is_leaf = 0
+    dcg.opt.all_in_regs = 0
+    dcg.next_off = 40
+    dcg.cur_ret_ty = TY_VOID
+    dcg.cur_fn_name = ""
+    dcg.cur_fn_fi = -1
+    dcg.cur_fn_loop_lbl = -1
+    dcg.tail_acc_reg = -1
+    dcg.tail_acc_off = 0
+
+
+def _emit_par_worker(src, ctx, ic, dcg, par_id, fi, vnid, ex_start, ex_len) -> void:
+    wname = _par_worker_name(par_id)
+    sym_set(mut(dcg.buf.fn_offs), wname, len(dcg.buf.code))
+    _clear_opt_for_worker(mut(dcg))
+    dcg.cur_fn_fi = fi
+    dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        _alloc_slot(mut(dcg), pnm, int(pr.ty))
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        _alloc_slot(mut(dcg), lnm, int(loc.ty))
+        li = int(ic.local_next[li])
+    frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
+    x64_save_callee_regs(mut(dcg.buf), 7)
+    idx = 0
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        x64_load_mem64(mut(dcg.buf), RAX, RDX, idx * 8)
+        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, pnm), RAX)
+        idx = idx + 1
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        x64_load_mem64(mut(dcg.buf), RAX, RDX, idx * 8)
+        x64_store_mem64(mut(dcg.buf), RBP, sym_get(dcg.var_off, lnm), RAX)
+        idx = idx + 1
+        li = int(ic.local_next[li])
+    vnm = _ts(src, ctx, int(ctx.nodes[vnid].tok_idx))
+    sym_set(mut(dcg.opt.var_reg), vnm, R12)
+    x64_mov_rr(mut(dcg.buf), R12, RDI)
+    x64_mov_rr(mut(dcg.buf), R13, RSI)
+    lc = x64_new_lbl(mut(dcg.buf))
+    ls = x64_new_lbl(mut(dcg.buf))
+    le = x64_new_lbl(mut(dcg.buf))
+    x64_bind_lbl(mut(dcg.buf), lc)
+    x64_cmp_rr(mut(dcg.buf), R12, R13)
+    x64_jcc(mut(dcg.buf), CC_GE, le)
+    dcg.loop_cont.append(ls)
+    dcg.loop_end.append(le)
+    emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_start, ex_len=ex_len)
+    dcg.loop_cont.pop()
+    dcg.loop_end.pop()
+    x64_bind_lbl(mut(dcg.buf), ls)
+    x64_add_ri(mut(dcg.buf), R12, 1)
+    x64_jmp(mut(dcg.buf), lc)
+    x64_bind_lbl(mut(dcg.buf), le)
+    x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
+    x64_restore_callee_regs(mut(dcg.buf), 7)
+    x64_epilogue(mut(dcg.buf))
+    aligned_frame = ((dcg.next_off + 15) // 16) * 16
+    x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
+
+
 def _emit_dev_stmt(src, ctx, ic, dcg, nd) -> void:
     tg = int(nd.tag)
     if tg == ND_ASSIGN:
@@ -2870,9 +3368,16 @@ def _emit_dev_stmt(src, ctx, ic, dcg, nd) -> void:
         if int(ctx.nodes[int(nd.a)].tag) != ND_STR:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
     elif tg == ND_RETURN:
+        if _try_emit_tail_return(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ret_nid=int(nd.a)) == 1:
+            return
         if int(nd.a) >= 0 and dcg.cur_ret_ty != TY_VOID:
             emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
             _coerce_rax(mut(dcg.buf), int(ic.expr_ty[int(nd.a)]), dcg.cur_ret_ty)
+            if dcg.inl_depth == 0:
+                if dcg.tail_acc_reg >= 0:
+                    x64_add_rr(mut(dcg.buf), RAX, dcg.tail_acc_reg)
+                elif dcg.tail_acc_off != 0:
+                    x64_add_mem64_reg(mut(dcg.buf), RAX, RBP, dcg.tail_acc_off)
         x64_jmp(mut(dcg.buf), dcg.epilogue_lbl)
     elif tg == ND_IF:
         _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=int(nd.extra_start) * 0)
@@ -2880,8 +3385,14 @@ def _emit_dev_stmt(src, ctx, ic, dcg, nd) -> void:
         _emit_dev_while(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
     elif tg == ND_FOR:
         it_nd = ctx.nodes[int(nd.b)]
-        if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_NAME and _ts(src, ctx, int(ctx.nodes[int(it_nd.a)].tok_idx)) == "range":
-            _emit_dev_for_range(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
+        if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_NAME:
+            it_nm = _ts(src, ctx, int(ctx.nodes[int(it_nd.a)].tok_idx))
+            if it_nm == "range":
+                _emit_dev_for_range(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
+            elif it_nm == "parallel":
+                _emit_dev_for_parallel(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
+            else:
+                _emit_dev_for_vec(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
         else:
             _emit_dev_for_vec(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
     elif tg == ND_BREAK and len(dcg.loop_end) > 0:
@@ -2932,6 +3443,24 @@ def _emit_dev_elif(src, ctx, ic, dcg, if_nid) -> void:
     x64_bind_lbl(mut(dcg.buf), lbl_e)
 
 
+def _setup_tail_rec_acc(src, ctx, ic, dcg, fi, fnm, fnd, pcount) -> void:
+    dcg.cur_fn_name = fnm
+    dcg.cur_fn_fi = fi
+    dcg.cur_fn_loop_lbl = -1
+    dcg.tail_acc_reg = -1
+    dcg.tail_acc_off = 0
+    if pcount > 6 or not is_int_ty(dcg.cur_ret_ty):
+        return
+    if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount) == 0:
+        return
+    for slot in range(5):
+        if (dcg.opt.used_mask & (1 << slot)) == 0:
+            dcg.opt.used_mask = dcg.opt.used_mask | (1 << slot)
+            dcg.tail_acc_reg = _cs_gpr_of_slot(slot)
+            return
+    dcg.tail_acc_off = -1
+
+
 def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sig = ic.funcs[fi]
     fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
@@ -2939,12 +3468,15 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sym_clear(mut(dcg.var_off))
     sym_clear(mut(dcg.var_ty))
     opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fi, opt=mut(dcg.opt))
-    dcg.next_off = 40 if dcg.opt.used_mask != 0 else 0
     dcg.cur_ret_ty = int(sig.ret_ty)
     dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
-
     ps = int(sig.param_start)
     pcount = int(sig.param_len)
+    fnd = ctx.nodes[int(sig.node_id)]
+    _setup_tail_rec_acc(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi, fnm=fnm, fnd=fnd, pcount=pcount)
+    dcg.next_off = 40 if dcg.opt.used_mask != 0 else 0
+    if dcg.tail_acc_off == -1:
+        dcg.tail_acc_off = _alloc_anon_slot(mut(dcg))
     for j in range(pcount):
         pr = ic.params[ps + j]
         pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
@@ -2976,7 +3508,14 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
         else:
             x64_load_mem64(mut(dcg.buf), RAX, RBP, 16 + (j - 6) * 8)
             _store_var(mut(dcg), pnm, RAX)
-    fnd = ctx.nodes[int(sig.node_id)]
+    if dcg.tail_acc_reg >= 0:
+        x64_mov_ri(mut(dcg.buf), dcg.tail_acc_reg, 0)
+    elif dcg.tail_acc_off != 0:
+        x64_mov_ri(mut(dcg.buf), RAX, 0)
+        x64_store_mem64(mut(dcg.buf), RBP, dcg.tail_acc_off, RAX)
+    if pcount <= 6:
+        dcg.cur_fn_loop_lbl = x64_new_lbl(mut(dcg.buf))
+        x64_bind_lbl(mut(dcg.buf), dcg.cur_fn_loop_lbl)
     emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount)
     x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
     if is_frameless:
@@ -2986,10 +3525,29 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
         x64_epilogue(mut(dcg.buf))
         aligned_frame = ((dcg.next_off + 15) // 16) * 16
         x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
+    qi = 0
+    while qi < len(dcg.par_q_id):
+        _emit_par_worker(
+            src=src,
+            ctx=ctx,
+            ic=ic,
+            dcg=mut(dcg),
+            par_id=dcg.par_q_id[qi],
+            fi=dcg.par_q_fi[qi],
+            vnid=dcg.par_q_vnid[qi],
+            ex_start=dcg.par_q_exs[qi],
+            ex_len=dcg.par_q_exl[qi],
+        )
+        qi = qi + 1
+    dcg.par_q_id.clear()
+    dcg.par_q_fi.clear()
+    dcg.par_q_vnid.clear()
+    dcg.par_q_exs.clear()
+    dcg.par_q_exl.clear()
 
 
 def _detect_rt_needs(src, ctx, ic) -> int:
-    """Return bitmask: 1=sys/time/rand, 2=json, 4=map/arena, 8=process."""
+    """Return bitmask: 1=sys/time/rand, 2=json, 4=map/arena, 8=process, 16=simd, 32=mt."""
     mask = 0
     for nid in range(len(ctx.nodes)):
         nd = ctx.nodes[nid]
@@ -3003,6 +3561,12 @@ def _detect_rt_needs(src, ctx, ic) -> int:
                 mask = mask | 4
             elif _is_fast_proc_prim(cnm):
                 mask = mask | 9
+            elif cnm == "dot" or cnm == "l2_sq":
+                mask = mask | 16
+            elif cnm == "parallel":
+                mask = mask | 32
+            elif sym_has(ic.fn_map, cnm) and len(_simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=sym_get(ic.fn_map, cnm))) > 0:
+                mask = mask | 16
     return mask
 
 
@@ -3028,6 +3592,17 @@ def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
         inl_off=[],
         inl_ty=[],
         inl_reg=[],
+        cur_fn_name="",
+        cur_fn_fi=-1,
+        cur_fn_loop_lbl=-1,
+        tail_acc_reg=-1,
+        tail_acc_off=0,
+        par_count=0,
+        par_q_id=[],
+        par_q_fi=[],
+        par_q_vnid=[],
+        par_q_exs=[],
+        par_q_exl=[],
     )
     rt_mask = _detect_rt_needs(src=src, ctx=ctx, ic=ic)
     elf64_emit_runtime_and_start(mut(dcg.buf))
@@ -3040,6 +3615,10 @@ def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
         emit_stage6j_map_and_arena_rt(mut(dcg.buf))
     if (rt_mask & 8) != 0:
         emit_stage6j_proc_rt(mut(dcg.buf))
+    if (rt_mask & 16) != 0:
+        emit_stage12_simd_rt(mut(dcg.buf))
+    if (rt_mask & 32) != 0:
+        emit_stage12_mt_rt(mut(dcg.buf))
     for fi in range(len(ic.funcs)):
         if reach[fi] == 1:
             _emit_dev_func(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi)

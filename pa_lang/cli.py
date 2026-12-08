@@ -124,7 +124,8 @@ def cmd_build(args) -> int:
             return 0
     from .build import BuildError, compile_pa
     try:
-        out = compile_pa(args.file, out=args.output, shared=args.shared, emit_ir=args.emit_ir, mode=args.mode,
+        py_mode = "prod" if args.mode == "auto" else args.mode
+        out = compile_pa(args.file, out=args.output, shared=args.shared, emit_ir=args.emit_ir, mode=py_mode,
                          python_home=args.python_home, python_path=args.python_path or None,
                          relocatable=args.relocatable, include_dirs=args.include or None, abi3=args.abi3,
                          bounds_check=args.bounds_check, allow_unsafe=args.allow_unsafe, strict=args.strict)
@@ -279,8 +280,8 @@ def main(argv=None) -> int:
     b = sub.add_parser("build", help="compile a .pa file")
     b.add_argument("file")
     b.add_argument("-o", "--output")
-    b.add_argument("--mode", choices=("dev", "prod"), default="dev",
-                   help="dev: fast zero-toolchain x86-64 / deep .paw lint + bounds checks; prod: LLVM -O2")
+    b.add_argument("--mode", choices=("dev", "prod", "auto"), default="dev",
+                   help="dev: fast zero-toolchain x86-64 / deep .paw lint + bounds checks; prod: LLVM -O2; auto: tiered fast/LLVM routing")
     b.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
                    help="codegen backend: auto (fast in dev on Linux x86-64, llvm in prod), fast (zero-toolchain x86-64), or llvm")
     b.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
@@ -302,8 +303,8 @@ def main(argv=None) -> int:
     b.set_defaults(fn=cmd_build)
     r = sub.add_parser("run", help="compile a .pa file to a temp dir, execute it, and clean up")
     r.add_argument("file")
-    r.add_argument("--mode", choices=("dev", "prod"), default="dev",
-                   help="dev: fast zero-toolchain x86-64 + bounds checks (default); prod: optimized LLVM -O2")
+    r.add_argument("--mode", choices=("dev", "prod", "auto"), default="dev",
+                   help="dev: fast zero-toolchain x86-64 + bounds checks (default); prod: optimized LLVM -O2; auto: tiered fast/LLVM routing")
     r.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
                    help="codegen backend: auto (fast in dev on Linux x86-64, llvm in prod), fast (zero-toolchain x86-64), or llvm")
     r.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
@@ -349,7 +350,7 @@ def main(argv=None) -> int:
     sg.set_defaults(fn=cmd_sig)
     ts = sub.add_parser("test", help="discover and run `def test_*()` functions in a .pa file")
     ts.add_argument("file", help="path to .pa test file")
-    ts.add_argument("--mode", choices=("dev", "prod"), default="dev")
+    ts.add_argument("--mode", choices=("dev", "prod", "auto"), default="dev")
     ts.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
     ts.set_defaults(fn=cmd_test)
     ini = sub.add_parser("init", help="scaffold a starter Pa project")

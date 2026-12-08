@@ -12,6 +12,7 @@ Full `pac`-compatible CLI subcommands:
 """
 
 from libpa.cli import cli_arg, cli_argc
+from libpa.env import env_get
 from libpa.io import fs_exists, fs_read_text, fs_remove, fs_write_text, write_stderr
 from libpa.json import (
     jw_begin_arr,
@@ -42,6 +43,7 @@ from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
 from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
+from pa_ast import ND_CALL, ND_FOR, ND_IF, ND_NAME, ND_WHILE
 from pa_autofix import autofix_source, autofix_temp_raii
 from pa_borrow import check_borrow_safety, collect_entry_e072_keys
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
@@ -138,7 +140,13 @@ def _parse_flag_b(opts, a, val_idx) -> bool:
         opts.bench_iters = int32(str_parse_i64(cli_arg(val_idx)))
         return True
     if a == "--mode":
-        opts.mode_dev = int32(1) if cli_arg(val_idx) == "dev" else int32(0)
+        mv = cli_arg(val_idx)
+        if mv == "dev":
+            opts.mode_dev = int32(1)
+        elif mv == "auto":
+            opts.mode_dev = int32(2)
+        else:
+            opts.mode_dev = int32(0)
         return True
     if a == "--backend":
         bv = cli_arg(val_idx)
@@ -635,6 +643,68 @@ def _resolve_fast_target(opts) -> int:
     return 0
 
 
+def _has_llvm_toolchain(opts) -> bool:
+    if int(opts.clang_idx) >= 0 or int(opts.ir2obj_idx) >= 0:
+        return True
+    exe_dir = resolve_exe_dir()
+    cbin = find_clang_bin(override_val="", exe_dir=exe_dir)
+    if len(cbin) > 0:
+        return True
+    ibin = find_ir2obj_bin(override_val="", exe_dir=exe_dir)
+    return len(ibin) > 0
+
+
+def _scan_loop_depth_block(src, ctx, ex_start, ex_len, depth, stats) -> void:
+    # stats[0] = max non-parallel loop depth, stats[1] = uses_simd_or_mt
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_FOR:
+            it_nd = ctx.nodes[int(nd.b)]
+            is_par = 0
+            if int(it_nd.tag) == ND_CALL and int(ctx.nodes[int(it_nd.a)].tag) == ND_NAME:
+                t = ctx.toks[int(ctx.nodes[int(it_nd.a)].tok_idx)]
+                if src[int(t.start):int(t.start) + int(t.length)] == "parallel":
+                    is_par = 1
+                    stats[1] = 1
+            ndepth = depth if is_par == 1 else depth + 1
+            if ndepth > stats[0]:
+                stats[0] = ndepth
+            _scan_loop_depth_block(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=ndepth, stats=mut(stats))
+        elif tg == ND_WHILE:
+            ndepth = depth + 1
+            if ndepth > stats[0]:
+                stats[0] = ndepth
+            _scan_loop_depth_block(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=ndepth, stats=mut(stats))
+        elif tg == ND_IF:
+            _scan_loop_depth_block(src=src, ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth, stats=mut(stats))
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                _scan_loop_depth_block(src=src, ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth, stats=mut(stats))
+
+
+def _classify_compute_tier(src, ctx, ic) -> int:
+    """Return 1 for Tier 1 (fast millisecond ELF64) or 2 for Tier 2 (LLVM -O2)."""
+    stats = [0, 0]
+    for fi in range(len(ic.funcs)):
+        sig = ic.funcs[fi]
+        fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+        if len(fnm) >= 4 and int(fnm[0]) == 95 and int(fnm[1]) == 95 and int(fnm[2]) == 112:
+            continue
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        _scan_loop_depth_block(src=src, ctx=ctx, ex_start=int(fnd.extra_start) + pc, ex_len=int(fnd.extra_len) - pc, depth=0, stats=mut(stats))
+    if stats[0] >= 3:
+        return 2
+    return 1
+
+
+def _trace_route(msg) -> void:
+    tr = env_get("PA_TRACE_ROUTE")
+    if tr == "1":
+        write_stderr(msg)
+
+
 def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
     """Attempt zero-toolchain fast backend; return -1 to fall back to LLVM, >=0 as final exit code."""
     if int(opts.emit_ir) != 0 or int(opts.shared_mode) != 0:
@@ -642,9 +712,17 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
     bm = int(opts.backend_mode)
     has_explicit_target = int(opts.target_idx) >= 0
     if bm == 2:
+        _trace_route("pac_mini: route=tier2_llvm (reason=backend_llvm)\n")
         return -1
     if bm == 0 and int(opts.mode_dev) == 0 and not has_explicit_target:
+        _trace_route("pac_mini: route=tier2_llvm (reason=mode_prod)\n")
         return -1
+    if bm == 0 and int(opts.mode_dev) == 2 and not has_explicit_target:
+        tier = _classify_compute_tier(src=loaded.merged_src, ctx=pctx, ic=ic)
+        if tier == 2 and _has_llvm_toolchain(opts):
+            _trace_route("pac_mini: route=tier2_llvm (reason=auto_heavy_scalar_nest)\n")
+            return -1
+        _trace_route("pac_mini: route=tier1_fast (reason=auto_fast_or_simd_mt)\n")
     tgt = _resolve_fast_target(opts)
     if tgt < 0:
         write_stderr("pac_mini: unsupported --target (expected x86_64-linux, aarch64-linux, or aarch64-macos)\n")
@@ -661,6 +739,7 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
     if bm == 1 or has_explicit_target:
         write_stderr("pac_mini: --backend fast does not support this program (use --backend llvm or auto)\n")
         return 2
+    _trace_route("pac_mini: route=tier2_llvm (reason=fast_unsupported_fallback)\n")
     return -1
 
 
@@ -679,7 +758,8 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     if fast_rc >= 0:
         return fast_rc
 
-    ir = emit_llvm_ir_mode(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode), dev_mode=int(opts.mode_dev))
+    ir_dev = 1 if int(opts.mode_dev) == 1 else 0
+    ir = emit_llvm_ir_mode(src=loaded.merged_src, ctx=pctx, ic=ic, shared_mode=int(opts.shared_mode), dev_mode=ir_dev)
     if int(opts.emit_ir) == 1:
         if int(opts.out_idx) >= 0:
             fs_write_text(cli_arg(int(opts.out_idx)), ir)

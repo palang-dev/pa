@@ -816,11 +816,13 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
 def _reach_call_expr(src, ctx, ic, nd, reach, queue) -> void:
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_NAME:
-        cfi = sym_get_or(ic.fn_map, _ots(src, ctx, int(cal.tok_idx)), -1)
-        if cfi >= 0:
-            if reach[cfi] == 0:
-                reach[cfi] = 1
-                queue.append(cfi)
+        cnm = _ots(src, ctx, int(cal.tok_idx))
+        if cnm != "dot" and cnm != "l2_sq":
+            cfi = sym_get_or(ic.fn_map, cnm, -1)
+            if cfi >= 0:
+                if reach[cfi] == 0:
+                    reach[cfi] = 1
+                    queue.append(cfi)
     elif int(cal.tag) == ND_ATTR:
         _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(cal.a), reach=mut(reach), queue=mut(queue))
     ex = int(nd.extra_start)

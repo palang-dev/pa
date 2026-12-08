@@ -48,6 +48,7 @@ RT_IO_ERR = 40
 RT_IO_ERR_PTR = 48
 RT_IO_ERR_LEN = 56
 RT_RAND_STATE = 64
+RT_SIMD_CAPS = 72
 RT_GLOBALS_BASE = 128
 
 
@@ -64,6 +65,9 @@ class X64Buf:
     call_fix_at: Vec[int]
     call_fix_name_s: Vec[int]
     call_fix_name_n: Vec[int]
+    fn_addr_fix_at: Vec[int]
+    fn_addr_name_s: Vec[int]
+    fn_addr_name_n: Vec[int]
     ro_fix_at: Vec[int]
     ro_fix_off: Vec[int]
     ro_ptr_at: Vec[int]
@@ -86,6 +90,9 @@ def x64_new() -> X64Buf:
         call_fix_at=[],
         call_fix_name_s=[],
         call_fix_name_n=[],
+        fn_addr_fix_at=[],
+        fn_addr_name_s=[],
+        fn_addr_name_n=[],
         ro_fix_at=[],
         ro_fix_off=[],
         ro_ptr_at=[],
@@ -259,6 +266,81 @@ def x64_mov_data_addr(b, dst, d_off) -> void:
     b.data_fix_at.append(len(b.code))
     b.data_fix_off.append(d_off)
     x64_u64(mut(b), 0)
+
+
+def x64_mov_fn_addr(b, dst, name) -> void:
+    """Emit `mov dst, imm64` patched at ELF link time to function `name` virtual address."""
+    x64_u8(mut(b), _rex(1, 0, dst))
+    x64_u8(mut(b), 0xB8 + (dst & 7))
+    b.fn_addr_fix_at.append(len(b.code))
+    ns = sym_get_or(b.call_sym_offs, name, -1)
+    if ns < 0:
+        ns = sb_len(b.call_names)
+        sb_push(mut(b.call_names), name)
+        sym_set(mut(b.call_sym_offs), name, ns)
+    b.fn_addr_name_s.append(ns)
+    b.fn_addr_name_n.append(len(name))
+    x64_u64(mut(b), 0)
+
+
+def x64_call_reg(b, reg) -> void:
+    if reg >= 8:
+        x64_u8(mut(b), _rex(0, 0, reg))
+    x64_u8(mut(b), 0xFF)
+    x64_u8(mut(b), _modrm(3, 2, reg))
+
+
+def x64_add_mem64_reg(b, dst, base, disp) -> void:
+    """Emit `add dst, qword ptr [base + disp]` (1-instruction memory-source accumulate)."""
+    x64_u8(mut(b), _rex(1, dst, base))
+    x64_u8(mut(b), 0x03)
+    _emit_mem_disp(mut(b), dst, base, disp)
+
+
+def x64_cpuid(b) -> void:
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xA2)
+
+
+def x64_xgetbv(b) -> void:
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x01)
+    x64_u8(mut(b), 0xD0)
+
+
+def x64_bsf32(b, dst, src) -> void:
+    if dst >= 8 or src >= 8:
+        x64_u8(mut(b), _rex(0, dst, src))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xBC)
+    x64_u8(mut(b), _modrm(3, dst, src))
+
+
+def x64_vzeroupper(b) -> void:
+    x64_u8(mut(b), 0xC5)
+    x64_u8(mut(b), 0xF8)
+    x64_u8(mut(b), 0x77)
+
+
+def x64_vex3(b, m, w, vvvv, l, pp, r, b_reg) -> void:
+    """Emit 3-byte VEX prefix (`0xC4`). Pass vvvv=0 when unused."""
+    r_inv = 0 if r >= 8 else 1
+    b_inv = 0 if b_reg >= 8 else 1
+    x64_u8(mut(b), 0xC4)
+    x64_u8(mut(b), (r_inv << 7) | 0x40 | (b_inv << 5) | (m & 31))
+    x64_u8(mut(b), ((w & 1) << 7) | (((vvvv ^ 15) & 15) << 3) | ((l & 1) << 2) | (pp & 3))
+
+
+def x64_vex_mem(b, m, w, vvvv, l, pp, op, reg, base, disp) -> void:
+    x64_vex3(b=mut(b), m=m, w=w, vvvv=vvvv, l=l, pp=pp, r=reg, b_reg=base)
+    x64_u8(mut(b), op)
+    _emit_mem_disp(mut(b), reg, base, disp)
+
+
+def x64_vex_rr(b, m, w, vvvv, l, pp, op, reg, rm) -> void:
+    x64_vex3(b=mut(b), m=m, w=w, vvvv=vvvv, l=l, pp=pp, r=reg, b_reg=rm)
+    x64_u8(mut(b), op)
+    x64_u8(mut(b), _modrm(3, reg, rm))
 
 
 def x64_load_mem64(b, dst, base, disp) -> void:
