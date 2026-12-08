@@ -425,44 +425,96 @@ def _is_fast_expr_list(src, ctx, ic, nd) -> bool:
     return True
 
 
+def _is_fast_binop(op_s) -> bool:
+    if op_s == "+" or op_s == "-" or op_s == "*" or op_s == "//" or op_s == "/" or op_s == "%":
+        return True
+    return op_s == "&" or op_s == "|" or op_s == "^" or op_s == "<<" or op_s == ">>"
+
+
+def _is_fast_aug_op(op_s) -> bool:
+    if op_s == "+=" or op_s == "-=" or op_s == "*=" or op_s == "//=" or op_s == "/=" or op_s == "%=":
+        return True
+    return op_s == "&=" or op_s == "|=" or op_s == "^=" or op_s == "<<=" or op_s == ">>="
+
+
+def _is_fast_cmp_op(op_s) -> bool:
+    return op_s == "==" or op_s == "!=" or op_s == "<" or op_s == "<=" or op_s == ">" or op_s == ">="
+
+
+def _is_fast_unary_op(op_s) -> bool:
+    return op_s == "-" or op_s == "+" or op_s == "~" or op_s == "not"
+
+
+def _is_fast_leaf_expr(tg) -> bool:
+    return tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES or tg == ND_NAME
+
+
+def _is_fast_pair(src, ctx, ic, a, b) -> bool:
+    if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=a):
+        return False
+    return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=b)
+
+
+def _is_fast_op_expr(src, ctx, ic, nd, tg) -> bool:
+    if int(nd.tok_idx) < 0:
+        return False
+    op_s = _ts(src, ctx, int(nd.tok_idx))
+    if tg == ND_BINOP:
+        return _is_fast_binop(op_s) and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_COMPARE:
+        return _is_fast_cmp_op(op_s) and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    return _is_fast_unary_op(op_s) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+
+
 def _is_fast_expr(src, ctx, ic, nid) -> bool:
     if nid < 0:
         return True
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
+    if _is_fast_leaf_expr(tg):
+        return True
     if tg == ND_CALL:
         return _is_fast_call(src=src, ctx=ctx, ic=ic, nd=nd) and _is_fast_call_args(src=src, ctx=ctx, ic=ic, nd=nd)
     if tg == ND_SUBSCRIPT:
-        return int(ctx.nodes[int(nd.b)].tag) != ND_TUPLE and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
-    if tg == ND_BINOP and int(nd.tok_idx) >= 0 and _ts(src, ctx, int(nd.tok_idx)) == "**":
-        return False
-    if tg == ND_SLICE or tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP:
-        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
-    if tg == ND_UNARY or tg == ND_ATTR:
+        return int(ctx.nodes[int(nd.b)].tag) != ND_TUPLE and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_UNARY:
+        return _is_fast_op_expr(src=src, ctx=ctx, ic=ic, nd=nd, tg=tg)
+    if tg == ND_SLICE or tg == ND_BOOLOP:
+        return _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_ATTR:
         return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
     if tg == ND_IFEXP:
-        ok = _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
-        return ok and (_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) > 0 else True)
+        if not _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b)):
+            return False
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) > 0 else True
     if tg == ND_LIST or tg == ND_TUPLE:
         return _is_fast_expr_list(src=src, ctx=ctx, ic=ic, nd=nd)
-    return True
+    return False
 
 
 def _is_fast_stmt(src, ctx, ic, nd) -> bool:
     tg = int(nd.tag)
-    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
-        if tg == ND_AUG_ASSIGN and int(nd.tok_idx) >= 0 and _ts(src, ctx, int(nd.tok_idx)) == "**=":
+    if tg == ND_PASS or tg == ND_BREAK or tg == ND_CONTINUE:
+        return True
+    if tg == ND_ASSIGN:
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_AUG_ASSIGN:
+        if int(nd.tok_idx) < 0 or not _is_fast_aug_op(_ts(src, ctx, int(nd.tok_idx))):
             return False
         return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
     if tg == ND_EXPR_STMT or tg == ND_RETURN:
         return int(nd.a) < 0 or _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
     if tg == ND_IF:
         return _is_fast_if(src=src, ctx=ctx, ic=ic, nd=nd)
-    if tg == ND_WHILE or tg == ND_FOR:
+    if tg == ND_WHILE:
+        if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)):
+            return False
+        return _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    if tg == ND_FOR:
         if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) or not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b)):
             return False
         return _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
-    return True
+    return False
 
 
 def _is_fast_block(src, ctx, ic, ex_start, ex_len) -> bool:
@@ -1853,19 +1905,32 @@ def _try_emit_reg_aug(src, ctx, ic, dcg, nd, opk) -> int:
     return 1
 
 
-def _emit_dev_aug_assign(src, ctx, ic, dcg, nd) -> void:
-    op_s = _ts(src, ctx, int(nd.tok_idx))
-    opk = TK_PLUS
+def _aug_op_kind(op_s) -> int:
     if op_s == "-=":
-        opk = TK_MINUS
-    elif op_s == "*=":
-        opk = TK_STAR
-    elif op_s == "//=":
-        opk = TK_DSLASH
-    elif op_s == "/=":
-        opk = TK_SLASH
-    elif op_s == "%=":
-        opk = TK_PERCENT
+        return TK_MINUS
+    if op_s == "*=":
+        return TK_STAR
+    if op_s == "//=":
+        return TK_DSLASH
+    if op_s == "/=":
+        return TK_SLASH
+    if op_s == "%=":
+        return TK_PERCENT
+    if op_s == "&=":
+        return TK_AMP
+    if op_s == "|=":
+        return TK_PIPE
+    if op_s == "^=":
+        return TK_CARET
+    if op_s == "<<=":
+        return TK_LSHIFT
+    if op_s == ">>=":
+        return TK_RSHIFT
+    return TK_PLUS
+
+
+def _emit_dev_aug_assign(src, ctx, ic, dcg, nd) -> void:
+    opk = _aug_op_kind(_ts(src, ctx, int(nd.tok_idx)))
     if _try_emit_reg_aug(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, opk=opk) == 1:
         return
     lt = int(ic.expr_ty[int(nd.a)])

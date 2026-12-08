@@ -22,6 +22,7 @@ from libpa.map import map_int_int, map_str_int
 from libpa.path import path_dirname, path_join
 from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign, check_iter_mutation, check_parallel_races
 from pa_ast import (
+    KW_AS,
     ND_ANN_ASSIGN,
     ND_ASSIGN,
     ND_ATTR,
@@ -51,13 +52,17 @@ from pa_ast import (
     ND_PARAM,
     ND_PASS,
     ND_RETURN,
+    ND_SLICE,
     ND_STR,
     ND_STRUCT_DEF,
     ND_SUBSCRIPT,
     ND_TUPLE,
     ND_UNARY,
     ND_WHILE,
+    TK_DOT,
+    TK_IDENT,
     TK_MINUS,
+    TK_STAR,
 )
 
 # Diagnostic IDs
@@ -279,7 +284,7 @@ def push_ab_nodes(ctx, nid, stack) -> void:
 def push_expr_children(ctx, nid, stack) -> void:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
-    if tg == ND_BINOP or tg == ND_BOOLOP or tg == ND_COMPARE or tg == ND_SUBSCRIPT:
+    if tg == ND_BINOP or tg == ND_BOOLOP or tg == ND_COMPARE or tg == ND_SUBSCRIPT or tg == ND_SLICE:
         push_ab_nodes(ctx=ctx, nid=nid, stack=mut(stack))
         return
     if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG:
@@ -565,6 +570,40 @@ def is_guard_if_node(ctx, nid, allow_loop_ctrl) -> bool:
     return allow_loop_ctrl and (only_tg == ND_BREAK or only_tg == ND_CONTINUE)
 
 
+def _is_flat_if_body(ctx, ex_start, ex_len) -> bool:
+    for i in range(ex_len):
+        tg = int(ctx.nodes[int(ctx.extra[ex_start + i])].tag)
+        if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE:
+            return False
+    return True
+
+
+def _cx_nonflat_ifs_list(ctx, ex_start, ex_len, if_depth) -> int:
+    tot = 0
+    for i in range(ex_len):
+        sid = int(ctx.extra[ex_start + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_IF:
+            tot = tot + _cx_nonflat_if_node(ctx=ctx, if_nid=sid, if_depth=if_depth)
+        elif tg == ND_FOR or tg == ND_WHILE:
+            tot = tot + _cx_nonflat_ifs_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), if_depth=if_depth)
+    return tot
+
+
+def _cx_nonflat_if_node(ctx, if_nid, if_depth) -> int:
+    nd = ctx.nodes[if_nid]
+    tot = 1 if (if_depth > 0 or not _is_flat_if_body(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))) else 0
+    tot = tot + _cx_nonflat_ifs_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), if_depth=if_depth + 1)
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            tot = tot + _cx_nonflat_if_node(ctx=ctx, if_nid=int(nd.b), if_depth=if_depth)
+        else:
+            tot = tot + _cx_nonflat_ifs_list(ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), if_depth=if_depth + 1)
+    return tot
+
+
 def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
     """Return NestRes(depth=logical_lines, line=complexity) for a function AST."""
     fn = ctx.nodes[fn_nid]
@@ -572,7 +611,7 @@ def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
     ex = int(fn.extra_start)
     total = int(fn.extra_len)
     lines = 1
-    cx = 1
+    cx = 1 + _cx_nonflat_ifs_list(ctx=ctx, ex_start=ex + pcount, ex_len=total - pcount, if_depth=0)
     guard_discount = 0
     stack = [0] * 0
     for i in range(pcount, total):
@@ -586,7 +625,7 @@ def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
         tg = int(nd.tag)
         if is_stmt_tag(tg):
             lines = lines + 1
-        if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE or tg == ND_IFEXP or tg == ND_BOOLOP:
+        if tg == ND_FOR or tg == ND_WHILE or tg == ND_IFEXP or tg == ND_BOOLOP:
             cx = cx + 1
         if tg == ND_FOR or tg == ND_WHILE:
             lex = int(nd.extra_start)
@@ -889,6 +928,191 @@ def check_struct_node(src, ctx, vctx, sid) -> void:
             emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=cid, code_id=DG_E003, is_err=1, val_a=0)
 
 
+def _is_pa_builtin_a(nm) -> bool:
+    if nm == "print" or nm == "len" or nm == "range" or nm == "parallel" or nm == "mut" or nm == "span":
+        return True
+    if nm == "int" or nm == "int32" or nm == "int64" or nm == "i32" or nm == "i64":
+        return True
+    if nm == "u8" or nm == "u32" or nm == "u64" or nm == "uint" or nm == "uint8" or nm == "uint32" or nm == "uint64":
+        return True
+    if nm == "float" or nm == "float32" or nm == "float64" or nm == "f32" or nm == "f64" or nm == "bool":
+        return True
+    return nm == "abs" or nm == "min" or nm == "max" or nm == "True" or nm == "False" or nm == "None"
+
+
+def _is_pa_builtin_b(nm) -> bool:
+    if nm == "sqrt" or nm == "sin" or nm == "cos" or nm == "tan" or nm == "asin" or nm == "acos":
+        return True
+    if nm == "atan" or nm == "atan2" or nm == "sinh" or nm == "cosh" or nm == "tanh" or nm == "cbrt":
+        return True
+    if nm == "exp" or nm == "expm1" or nm == "log" or nm == "log2" or nm == "log10" or nm == "log1p":
+        return True
+    if nm == "floor" or nm == "ceil" or nm == "round" or nm == "trunc" or nm == "pow" or nm == "fma":
+        return True
+    if nm == "hypot" or nm == "copysign" or nm == "isfinite" or nm == "isnan" or nm == "isinf":
+        return True
+    return nm == "alloc" or nm == "free" or nm == "copy" or nm == "zeroize" or nm == "ct_eq" or nm == "dot" or nm == "l2_sq"
+
+
+def _is_pa_builtin_c(nm) -> bool:
+    if nm == "enumerate" or nm == "py_call" or nm == "dict" or nm == "set" or nm == "tuple" or nm == "Map":
+        return True
+    if nm == "void" or nm == "String" or nm == "Bytes" or nm == "str_view" or nm == "bytes_view" or nm == "Vec" or nm == "list" or nm == "ptr":
+        return True
+    if nm == "Arena" or nm == "DirList" or nm == "File" or nm == "FsDir" or nm == "HttpResponse" or nm == "JsonDoc":
+        return True
+    if nm == "ProcCmd" or nm == "ProcResult" or nm == "StrBuf" or nm == "TcpStream" or nm == "CsvDoc":
+        return True
+    return len(nm) >= 5 and nm[0:5] == "__pa_"
+
+
+def _is_pa_builtin(nm) -> bool:
+    return _is_pa_builtin_a(nm) or _is_pa_builtin_b(nm) or _is_pa_builtin_c(nm)
+
+
+def _collect_plain_import_globals(src, ctx, nd, globals_map) -> void:
+    nt = len(ctx.toks)
+    iex = int(nd.extra_start)
+    for k in range(int(nd.extra_len)):
+        ti0 = int(ctx.extra[iex + k])
+        eti = ti0 + 1
+        while eti + 1 < nt and int(ctx.toks[eti].kind) == TK_DOT and int(ctx.toks[eti + 1].kind) == TK_IDENT:
+            eti = eti + 2
+        if eti + 1 < nt and int(ctx.toks[eti].kind) == KW_AS and int(ctx.toks[eti + 1].kind) == TK_IDENT:
+            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=eti + 1), 1)
+        else:
+            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=ti0), 1)
+
+
+def _collect_from_import_globals(src, ctx, nd, globals_map) -> bool:
+    nt = len(ctx.toks)
+    iex = int(nd.extra_start)
+    for k in range(int(nd.extra_len)):
+        sti = int(ctx.extra[iex + k])
+        if int(ctx.toks[sti].kind) == TK_STAR:
+            return True
+        if sti + 2 < nt and int(ctx.toks[sti + 1].kind) == KW_AS and int(ctx.toks[sti + 2].kind) == TK_IDENT:
+            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=sti + 2), 1)
+        else:
+            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=sti), 1)
+    return False
+
+
+def _collect_mod_globals(src, ctx, mod_nd, globals_map) -> bool:
+    """Populate module-level defined and imported names. Return True if star-import seen."""
+    ex = int(mod_nd.extra_start)
+    for i in range(int(mod_nd.extra_len)):
+        sid = int(ctx.extra[ex + i])
+        nd = ctx.nodes[sid]
+        tg = int(nd.tag)
+        if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
+            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+        elif tg == ND_ASSIGN:
+            tnd = ctx.nodes[int(nd.a)]
+            if int(tnd.tag) == ND_NAME:
+                globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(tnd.tok_idx)), 1)
+        elif tg == ND_IMPORT:
+            _collect_plain_import_globals(src=src, ctx=ctx, nd=nd, globals_map=mut(globals_map))
+        elif tg == ND_IMPORT_FROM:
+            if _collect_from_import_globals(src=src, ctx=ctx, nd=nd, globals_map=mut(globals_map)):
+                return True
+    return False
+
+
+def _bind_target_locals(src, ctx, nid, locals_map) -> void:
+    if nid < 0:
+        return
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+    elif tg == ND_TUPLE or tg == ND_LIST:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            _bind_target_locals(src=src, ctx=ctx, nid=int(ctx.extra[ex + i]), locals_map=mut(locals_map))
+
+
+def _collect_func_locals(src, ctx, fn_nid, locals_map) -> void:
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    for i in range(pcount):
+        pnd = ctx.nodes[int(ctx.extra[ex + i])]
+        locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(pnd.tok_idx)), 1)
+    stack = [0] * 0
+    for i in range(pcount, int(fn.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN or tg == ND_ANN_ASSIGN or tg == ND_FOR:
+            _bind_target_locals(src=src, ctx=ctx, nid=int(nd.a), locals_map=mut(locals_map))
+        elif tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
+            locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+            continue
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
+def _push_assign_target_reads(ctx, tnid, stack) -> void:
+    if tnid < 0:
+        return
+    nd = ctx.nodes[tnid]
+    tg = int(nd.tag)
+    if tg == ND_NAME:
+        return
+    if tg == ND_TUPLE or tg == ND_LIST:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            _push_assign_target_reads(ctx=ctx, tnid=int(ctx.extra[ex + i]), stack=mut(stack))
+        return
+    stack.append(tnid)
+
+
+def check_func_undef_names(src, ctx, vctx, fn_nid, globals_map) -> void:
+    locals_map = map_str_int()
+    _collect_func_locals(src=src, ctx=ctx, fn_nid=fn_nid, locals_map=mut(locals_map))
+    seen = map_str_int()
+    fn = ctx.nodes[fn_nid]
+    pcount = int(fn.a)
+    ex = int(fn.extra_start)
+    stack = [0] * 0
+    for i in range(pcount, int(fn.extra_len)):
+        stack.append(int(ctx.extra[ex + i]))
+    while len(stack) > 0:
+        nid = stack.pop()
+        nd = ctx.nodes[nid]
+        tg = int(nd.tag)
+        if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
+            continue
+        if tg == ND_NAME:
+            nm = tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx))
+            if not locals_map.has(nm) and not globals_map.has(nm) and not _is_pa_builtin(nm) and not seen.has(nm):
+                seen.set(nm, 1)
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E001, is_err=1, val_a=0)
+            continue
+        if tg == ND_ASSIGN:
+            _push_assign_target_reads(ctx=ctx, tnid=int(nd.a), stack=mut(stack))
+            if int(nd.b) >= 0:
+                stack.append(int(nd.b))
+            continue
+        if tg == ND_FOR:
+            if int(nd.b) >= 0:
+                stack.append(int(nd.b))
+            push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
+            continue
+        if tg == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            is_alloc = int(cal.tag) == ND_NAME and tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "alloc"
+            stack.append(int(nd.a))
+            cex = int(nd.extra_start)
+            start_k = 1 if is_alloc else 0
+            for k in range(start_k, int(nd.extra_len)):
+                stack.append(int(ctx.extra[cex + k]))
+            continue
+        push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
+
+
 def validate_ast(src, path, ctx, strict) -> ValCtx:
     """Validate a parsed Flat AST and return an owned RAII ValCtx with all diagnostics."""
     vctx = ValCtx(diags=[], funcs=[], fn_index=map_str_int(), dec_map=map_int_int(), strict=1 if strict else 0)
@@ -901,9 +1125,12 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
     compute_all_mut_masks(src=src, ctx=ctx, vctx=mut(vctx))
 
     file_dir = path_dirname(path)
+    globals_map = map_str_int()
+    has_star = False
     if len(ctx.nodes) > 0:
         mod_nd = ctx.nodes[len(ctx.nodes) - 1]
         if int(mod_nd.tag) == ND_MODULE:
+            has_star = _collect_mod_globals(src=src, ctx=ctx, mod_nd=mod_nd, globals_map=mut(globals_map))
             ex = int(mod_nd.extra_start)
             for i in range(int(mod_nd.extra_len)):
                 sid = int(ctx.extra[ex + i])
@@ -920,4 +1147,6 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
     for fi in range(len(vctx.funcs)):
         fm = vctx.funcs[fi]
         check_one_func(src=src, ctx=ctx, vctx=mut(vctx), fm=fm)
+        if not has_star:
+            check_func_undef_names(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=int(fm.node_id), globals_map=globals_map)
     return vctx

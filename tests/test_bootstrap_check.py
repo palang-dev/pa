@@ -82,7 +82,7 @@ def test_bootstrap_stage1_pac_check_parity_and_rules(tmp_path: Path) -> None:
         assert want.issubset(got), f"{fname}: expected {want}, got {got}"
 
     # 3. --strict promotes PA_W061 warning to error; --max-tickets 1 caps output
-    w_branches = "\n".join(f"    if x == {i}:\n        return {i}" for i in range(11))
+    w_branches = "\n".join(f"    if x == {i}:\n        if x >= 0:\n            return {i}" for i in range(6))
     wf = tmp_path / "warn_only.pa"
     wf.write_text(f"def noisy(x) -> int:\n{w_branches}\n    return 0\n", encoding="utf-8")
     r_warn = subprocess.run([str(exe), str(wf)], capture_output=True, text=True, encoding="utf-8")

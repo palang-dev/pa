@@ -291,8 +291,143 @@ def _a64_is_fast_call(src, ctx, ic, nd) -> bool:
     return False
 
 
+def _a64_is_fast_binop(op_s) -> bool:
+    if op_s == "+" or op_s == "-" or op_s == "*" or op_s == "//" or op_s == "/" or op_s == "%":
+        return True
+    return op_s == "&" or op_s == "|" or op_s == "^" or op_s == "<<" or op_s == ">>"
+
+
+def _a64_is_fast_aug_op(op_s) -> bool:
+    if op_s == "+=" or op_s == "-=" or op_s == "*=" or op_s == "//=" or op_s == "/=" or op_s == "%=":
+        return True
+    return op_s == "&=" or op_s == "|=" or op_s == "^=" or op_s == "<<=" or op_s == ">>="
+
+
+def _a64_is_fast_cmp_op(op_s) -> bool:
+    return op_s == "==" or op_s == "!=" or op_s == "<" or op_s == "<=" or op_s == ">" or op_s == ">="
+
+
+def _a64_is_fast_unary_op(op_s) -> bool:
+    return op_s == "-" or op_s == "+" or op_s == "~" or op_s == "not"
+
+
+def _a64_is_fast_call_args(src, ctx, ic, nd) -> bool:
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_ATTR and not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(cal.a)):
+        return False
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=vid):
+            return False
+    return True
+
+
+def _a64_is_fast_expr_list(src, ctx, ic, nd) -> bool:
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i])):
+            return False
+    return True
+
+
+def _a64_is_fast_leaf(tg) -> bool:
+    return tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_NAME
+
+
+def _a64_is_fast_pair(src, ctx, ic, a, b) -> bool:
+    if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=a):
+        return False
+    return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=b)
+
+
+def _a64_is_fast_op_expr(src, ctx, ic, nd, tg) -> bool:
+    if int(nd.tok_idx) < 0:
+        return False
+    op_s = _a64_ts(src, ctx, int(nd.tok_idx))
+    if tg == ND_BINOP:
+        return _a64_is_fast_binop(op_s) and _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_COMPARE:
+        return _a64_is_fast_cmp_op(op_s) and _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    return _a64_is_fast_unary_op(op_s) and _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+
+
+def _a64_is_fast_expr(src, ctx, ic, nid) -> bool:
+    if nid < 0:
+        return True
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if _a64_is_fast_leaf(tg):
+        return True
+    if tg == ND_CALL:
+        return _a64_is_fast_call(src=src, ctx=ctx, ic=ic, nd=nd) and _a64_is_fast_call_args(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_SUBSCRIPT:
+        if int(ctx.nodes[int(nd.b)].tag) == ND_TUPLE or is_str_ty(int(ic.expr_ty[int(nd.a)])):
+            return False
+        return _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_UNARY:
+        return _a64_is_fast_op_expr(src=src, ctx=ctx, ic=ic, nd=nd, tg=tg)
+    if tg == ND_BOOLOP:
+        return _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_ATTR:
+        return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+    if tg == ND_IFEXP:
+        if not _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b)):
+            return False
+        return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) > 0 else True
+    if tg == ND_LIST or tg == ND_TUPLE:
+        return _a64_is_fast_expr_list(src=src, ctx=ctx, ic=ic, nd=nd)
+    return False
+
+
+def _a64_is_fast_stmt(src, ctx, ic, nd) -> bool:
+    tg = int(nd.tag)
+    if tg == ND_PASS or tg == ND_BREAK or tg == ND_CONTINUE:
+        return True
+    if tg == ND_ASSIGN:
+        return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_AUG_ASSIGN:
+        if int(nd.tok_idx) < 0 or not _a64_is_fast_aug_op(_a64_ts(src, ctx, int(nd.tok_idx))):
+            return False
+        return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_EXPR_STMT or tg == ND_RETURN:
+        return int(nd.a) < 0 or _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+    if tg == ND_IF:
+        return _a64_is_fast_if(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_WHILE:
+        if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)):
+            return False
+        return _a64_is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    if tg == ND_FOR:
+        if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) or not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b)):
+            return False
+        return _a64_is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    return False
+
+
+def _a64_is_fast_block(src, ctx, ic, ex_start, ex_len) -> bool:
+    for i in range(ex_len):
+        if not _a64_is_fast_stmt(src=src, ctx=ctx, ic=ic, nd=ctx.nodes[int(ctx.extra[ex_start + i])]):
+            return False
+    return True
+
+
+def _a64_is_fast_if(src, ctx, ic, nd) -> bool:
+    if not _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)):
+        return False
+    if not _a64_is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
+        return False
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            return _a64_is_fast_if(src=src, ctx=ctx, ic=ic, nd=eb)
+        return _a64_is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
+    return True
+
+
 def can_arm64_fast_compile(src, ctx, ic, uses_stdlib) -> int:
-    """Return 1 if the program is supported by the zero-toolchain AArch64 fast backend."""
+    """Return 1 if every reachable function is supported by the zero-toolchain AArch64 fast backend."""
     if uses_stdlib != 0 or not sym_has(ic.fn_map, "main"):
         return 0
     reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
@@ -305,17 +440,12 @@ def can_arm64_fast_compile(src, ctx, ic, uses_stdlib) -> int:
         for j in range(int(sig.param_len)):
             if not _a64_is_fast_ty(ic, int(ic.params[int(sig.param_start) + j].ty)):
                 return 0
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        if not _a64_is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(fnd.extra_start) + pc, ex_len=int(fnd.extra_len) - pc):
+            return 0
     for loc in ic.locals:
         if reach[int(loc.fn_idx)] == 1 and not _a64_is_fast_ty(ic, int(loc.ty)):
-            return 0
-    for nid in range(len(ctx.nodes)):
-        nd = ctx.nodes[nid]
-        tg = int(nd.tag)
-        if tg == ND_CALL and not _a64_is_fast_call(src=src, ctx=ctx, ic=ic, nd=nd):
-            return 0
-        if tg == ND_SUBSCRIPT and (int(ctx.nodes[int(nd.b)].tag) == ND_TUPLE or is_str_ty(int(ic.expr_ty[int(nd.a)]))):
-            return 0
-        if tg == ND_BINOP and int(nd.tok_idx) >= 0 and _a64_ts(src, ctx, int(nd.tok_idx)) == "**":
             return 0
     return 1
 
@@ -1012,19 +1142,32 @@ def _a64_emit_for_vec(src, ctx, ic, cg, nd) -> void:
     a64_bind_lbl(mut(cg.buf), le)
 
 
-def _a64_emit_aug_assign(src, ctx, ic, cg, nd) -> void:
-    op_s = _a64_ts(src, ctx, int(nd.tok_idx))
-    opk = TK_PLUS
+def _a64_aug_op_kind(op_s) -> int:
     if op_s == "-=":
-        opk = TK_MINUS
-    elif op_s == "*=":
-        opk = TK_STAR
-    elif op_s == "//=":
-        opk = TK_DSLASH
-    elif op_s == "/=":
-        opk = TK_SLASH
-    elif op_s == "%=":
-        opk = TK_PERCENT
+        return TK_MINUS
+    if op_s == "*=":
+        return TK_STAR
+    if op_s == "//=":
+        return TK_DSLASH
+    if op_s == "/=":
+        return TK_SLASH
+    if op_s == "%=":
+        return TK_PERCENT
+    if op_s == "&=":
+        return TK_AMP
+    if op_s == "|=":
+        return TK_PIPE
+    if op_s == "^=":
+        return TK_CARET
+    if op_s == "<<=":
+        return TK_LSHIFT
+    if op_s == ">>=":
+        return TK_RSHIFT
+    return TK_PLUS
+
+
+def _a64_emit_aug_assign(src, ctx, ic, cg, nd) -> void:
+    opk = _a64_aug_op_kind(_a64_ts(src, ctx, int(nd.tok_idx)))
     lt = int(ic.expr_ty[int(nd.a)])
     rt = int(ic.expr_ty[int(nd.b)])
     emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.a))

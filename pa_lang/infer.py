@@ -1368,6 +1368,7 @@ def analyze(tree: ast.Module, sink: Optional[DiagnosticSink] = None, source: str
             filename: str = "<mem>", search_dirs=None, paw_paths=None) -> ModuleInfo:
     """Infer every function. Call-site types propagate to a fixed point; one final pass reports."""
     sink = sink or DiagnosticSink(source, filename)
+    sink.register_sources(getattr(tree, "_pa_sources", None))
     mod = collect_module(tree, sink, search_dirs, paw_paths=paw_paths)
     for fi in mod.funcs.values():
         if fi.node.returns is not None:
@@ -1389,12 +1390,105 @@ def analyze(tree: ast.Module, sink: Optional[DiagnosticSink] = None, source: str
         if nxt == prev:
             break
     run_pass(sink)
+    check_undefined_names(mod, tree, sink)
     check_aliases(mod, sink)
     check_span_invalidation(mod, sink)
     check_temp_strings(mod, sink)
     for fi in mod.funcs.values():
         build_hints(fi)
     return mod
+
+
+def check_undefined_names(mod: ModuleInfo, tree: ast.Module, sink: DiagnosticSink) -> None:
+    """PA_E001: catch undefined identifiers / missing constant imports at `pac check` time."""
+    imported_names: set[str] = set()
+    for st in tree.body:
+        if isinstance(st, ast.Import):
+            for a in st.names:
+                imported_names.add(a.asname or a.name.split(".")[0])
+        elif isinstance(st, ast.ImportFrom):
+            for a in st.names:
+                if a.name == "*":
+                    return
+                imported_names.add(a.asname or a.name)
+
+    known_globals: set[str] = (
+        set(mod.consts)
+        | set(mod.fconsts)
+        | set(mod.funcs)
+        | set(mod.structs)
+        | set(mod.paw)
+        | set(SCALARS)
+        | set(INTRINSICS)
+        | set(STDLIB_PRIMITIVES)
+        | set(FORBIDDEN_CALLS)
+        | set(BUILTINS_OK)
+        | imported_names
+        | {
+            "range", "parallel", "enumerate", "py_call", "dict", "set", "tuple", "Map",
+            "True", "False", "None", "void", "String", "Bytes", "str_view",
+            "bytes_view", "Vec", "span", "list", "ptr",
+        }
+    )
+
+    skip_fields = {"annotation", "returns", "decorator_list"}
+
+    def _walk_expr_code(root: ast.AST):
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            yield cur
+            for fname, val in ast.iter_fields(cur):
+                if fname in skip_fields:
+                    continue
+                for ch in (val if isinstance(val, list) else [val]):
+                    if isinstance(ch, ast.AST):
+                        stack.append(ch)
+
+    for fi in mod.funcs.values():
+        known_locals: set[str] = set(fi.locals)
+        a = fi.node.args
+        for p in a.posonlyargs + a.args + a.kwonlyargs:
+            known_locals.add(p.arg)
+        skip_ids: set[int] = set()
+        for n in _walk_expr_code(fi.node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                known_locals.add(n.id)
+            elif n is not fi.node and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                known_locals.add(n.name)
+            elif isinstance(n, ast.Call):
+                if isinstance(n.func, ast.Name):
+                    skip_ids.add(id(n.func))
+                    if n.func.id == "alloc" and n.args and isinstance(n.args[0], ast.Name):
+                        skip_ids.add(id(n.args[0]))
+        reported: set[tuple[str, int]] = set()
+        candidates = sorted(known_locals | set(mod.consts) | set(mod.fconsts))
+        for n in _walk_expr_code(fi.node):
+            if not (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)):
+                continue
+            if id(n) in skip_ids or n.id in known_locals or n.id in known_globals:
+                continue
+            key = (n.id, getattr(n, "lineno", 0))
+            if key in reported:
+                continue
+            reported.add(key)
+            close = difflib.get_close_matches(n.id, candidates, n=1, cutoff=0.72)
+            if close:
+                cand = close[0]
+                sink.report(
+                    "PA_E001", n,
+                    f"undefined name '{n.id}' — did you mean '{cand}'?",
+                    inferred_context={"name": n.id, "function": fi.name, "suggestion": cand},
+                    strategy=f"Replace `{n.id}` with `{cand}` or import `{n.id}`.",
+                    patches=[{"line": getattr(n, "lineno", 1), "original": n.id, "replacement": cand}],
+                )
+            else:
+                sink.report(
+                    "PA_E001", n,
+                    f"undefined name '{n.id}' (not defined in function '{fi.name}', module constants, or imports)",
+                    inferred_context={"name": n.id, "function": fi.name},
+                    strategy=f"Define `{n.id}` before reading it or import it from its `.pa` module.",
+                )
 
 
 def annotation_str(t: Type) -> str:
@@ -1496,54 +1590,87 @@ def check_aliases(mod: ModuleInfo, sink: DiagnosticSink) -> None:
 
 
 def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
-    """PA_E041: catch reading a span/str_view after its reallocatable Vec/String/Map/Arena owner was mutated."""
-    def _is_reallocatable(fi: FuncInfo, name: str) -> bool:
-        loc = fi.locals.get(name)
+    """PA_E041: catch reading a span/str_view after its reallocatable Vec/String/Map/Arena owner was mutated.
+
+    Tracks borrows at `(root_var, field1, ...)` place granularity so mutating a
+    disjoint struct field (`b.code`) does not falsely invalidate a view over
+    another field (`b.rodata`), while mutating `b.rodata` or whole `mut(b)` does.
+    """
+    def _place_type(fi: FuncInfo, place: tuple[str, ...]) -> Type:
+        loc = fi.locals.get(place[0])
         if loc is None:
-            return False
+            return UNKNOWN
         rt = resolve(loc.type)
+        for fname in place[1:]:
+            if isinstance(rt, StructT):
+                ft = rt.field_type(fname)
+                rt = resolve(ft) if ft is not None else UNKNOWN
+            else:
+                return UNKNOWN
+        return rt
+
+    def _is_reallocatable(fi: FuncInfo, place: tuple[str, ...]) -> bool:
+        rt = _place_type(fi, place)
         return isinstance(rt, (Vec, StackVec)) or (isinstance(rt, HandleT) and rt.reallocatable) or has_owned_field(rt)
+
+    def _place_overlaps(p1: tuple[str, ...], p2: tuple[str, ...]) -> bool:
+        n = min(len(p1), len(p2))
+        return n > 0 and p1[:n] == p2[:n]
+
+    def _place_label(place: tuple[str, ...]) -> str:
+        return ".".join(place)
 
     def _unwrap_mut(expr):
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "mut" and expr.args:
             return expr.args[0]
         return expr
 
-    def _attr_root(expr) -> Optional[str]:
+    def _place_path(expr) -> Optional[tuple[str, ...]]:
         cur = _unwrap_mut(expr)
-        while isinstance(cur, ast.Attribute):
-            cur = cur.value
-        return cur.id if isinstance(cur, ast.Name) else None
+        attrs: list[str] = []
+        while isinstance(cur, (ast.Attribute, ast.Subscript)):
+            if isinstance(cur, ast.Attribute):
+                attrs.append(cur.attr)
+                cur = cur.value
+            else:
+                # Subscripting indexes into a container; collapse inner fields to the container place.
+                attrs.clear()
+                cur = cur.value
+        if isinstance(cur, ast.Name):
+            return (cur.id, *reversed(attrs))
+        return None
 
-    def _span_source(expr, active: dict, fi: FuncInfo) -> Optional[str]:
+    def _resolve_place(place: Optional[tuple[str, ...]], active: dict) -> Optional[tuple[str, ...]]:
+        if place is None:
+            return None
+        if place[0] in active:
+            return active[place[0]][0] + place[1:]
+        return place
+
+    def _span_source(expr, active: dict, fi: FuncInfo) -> Optional[tuple[str, ...]]:
         expr = _unwrap_mut(expr)
         if isinstance(expr, ast.Attribute):
-            r = _attr_root(expr)
-            if r is not None:
-                return active[r][0] if r in active else r
-            return None
+            return _resolve_place(_place_path(expr), active)
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
             fname = expr.func.id
             if fname == "span" and expr.args:
                 base = _span_source(expr.args[0], active, fi)
                 if base is not None:
                     return base
-                a0 = _unwrap_mut(expr.args[0])
-                if isinstance(a0, ast.Name):
-                    return active[a0.id][0] if a0.id in active else a0.id
+                return _resolve_place(_place_path(expr.args[0]), active)
             elif fname in STDLIB_PRIMITIVES and STDLIB_PRIMITIVES[fname].borrows_arg is not None:
                 bi = STDLIB_PRIMITIVES[fname].borrows_arg
                 if bi < len(expr.args):
                     a = _unwrap_mut(expr.args[bi])
                     if isinstance(a, ast.Name):
-                        return active[a.id][0] if a.id in active else a.id
+                        return _resolve_place((a.id,), active)
                     return _span_source(a, active, fi)
             elif fname in mod.funcs and mod.funcs[fname].borrows_param is not None:
                 bi = mod.funcs[fname].borrows_param
                 if bi < len(expr.args):
                     a = _unwrap_mut(expr.args[bi])
                     if isinstance(a, ast.Name):
-                        return active[a.id][0] if a.id in active else a.id
+                        return _resolve_place((a.id,), active)
                     return _span_source(a, active, fi)
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) \
                 and expr.func.attr in ("get", "key_at", "val_at"):
@@ -1551,19 +1678,13 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
             if isinstance(bt, MapT):
                 rt = resolve(mod.expr_types.get(id(expr), UNKNOWN))
                 if rt in (STR_VIEW, BYTES_VIEW):
-                    base = _attr_root(expr.func.value)
-                    if base is not None:
-                        return active[base][0] if base in active else base
+                    return _resolve_place(_place_path(expr.func.value), active)
         if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
-            base = _attr_root(expr.value)
-            if base is not None:
-                return active[base][0] if base in active else base
+            return _resolve_place(_place_path(expr.value), active)
         if isinstance(expr, ast.Subscript) and not isinstance(expr.slice, ast.Tuple):
             bt = resolve(mod.expr_types.get(id(expr.value), UNKNOWN))
             if is_csr(bt) or (isinstance(bt, MapT) and isinstance(bt.val, StrOwned)):
-                base = _attr_root(expr.value)
-                if base is not None:
-                    return base
+                return _resolve_place(_place_path(expr.value), active)
         if isinstance(expr, ast.Name) and expr.id in active:
             return active[expr.id][0]
         return None
@@ -1591,21 +1712,22 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                     if key not in reported:
                         reported.add(key)
                         owner, mut_line = invalid[x.id]
+                        olabel = _place_label(owner)
                         sink.report(
                             "PA_E041", x,
-                            f"span '{x.id}' over '{owner}' is used after '{owner}' was mutated at line {mut_line}",
-                            inferred_context={"span": x.id, "owner": owner, "mutation_line": mut_line},
-                            causal_chain=[f"'{x.id}' borrows memory from '{owner}'",
-                                          f"'{owner}' may reallocate at line {mut_line}",
+                            f"span '{x.id}' over '{olabel}' is used after '{olabel}' was mutated at line {mut_line}",
+                            inferred_context={"span": x.id, "owner": olabel, "mutation_line": mut_line},
+                            causal_chain=[f"'{x.id}' borrows memory from '{olabel}'",
+                                          f"'{olabel}' may reallocate at line {mut_line}",
                                           f"reading '{x.id}' at line {x.lineno} risks use-after-free"],
                         )
 
-        def invalidate_owner(owner: str, line: int, active: dict, invalid: dict) -> None:
+        def invalidate_owner(owner: tuple[str, ...], line: int, active: dict, invalid: dict) -> None:
             if not _is_reallocatable(fi, owner):
                 return
             for sv, (ov, _) in list(active.items()):
-                if ov == owner:
-                    invalid[sv] = (owner, line)
+                if _place_overlaps(ov, owner):
+                    invalid[sv] = (ov, line)
 
         def check_call_muts(expr, active: dict, invalid: dict) -> None:
             if expr is None:
@@ -1619,13 +1741,13 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
             for x in ast.walk(expr):
                 if isinstance(x, ast.Call):
                     if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete"):
-                        r = _attr_root(x.func.value)
-                        if r is not None:
-                            invalidate_owner(r, x.lineno, active, invalid)
+                        p = _place_path(x.func.value)
+                        if p is not None:
+                            invalidate_owner(p, x.lineno, active, invalid)
                     elif isinstance(x.func, ast.Name) and x.func.id == "mut" and id(x) not in skip_mut_ids and x.args:
-                        r = _attr_root(x.args[0])
-                        if r is not None:
-                            invalidate_owner(r, x.lineno, active, invalid)
+                        p = _place_path(x.args[0])
+                        if p is not None:
+                            invalidate_owner(p, x.lineno, active, invalid)
 
         def flow(stmts, active: dict, invalid: dict):
             active = dict(active)
@@ -1650,20 +1772,28 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                                 else:
                                     active.pop(t.id, None)
                                     invalid.pop(t.id, None)
-                                    invalidate_owner(t.id, s.lineno, active, invalid)
+                                    invalidate_owner((t.id,), s.lineno, active, invalid)
                             else:
                                 check_reads(t, invalid)
-                                if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
-                                    loc = fi.locals.get(t.value.id)
-                                    if loc is not None and isinstance(resolve(loc.type), MapT):
-                                        invalidate_owner(t.value.id, s.lineno, active, invalid)
+                                if isinstance(t, ast.Attribute):
+                                    tp = _place_path(t)
+                                    if tp is not None:
+                                        invalidate_owner(tp, s.lineno, active, invalid)
+                                elif isinstance(t, ast.Subscript):
+                                    vp = _place_path(t.value)
+                                    if vp is not None and isinstance(resolve(_place_type(fi, vp)), MapT):
+                                        invalidate_owner(vp, s.lineno, active, invalid)
                 elif isinstance(s, ast.AugAssign):
                     check_reads(s.value, invalid)
                     check_call_muts(s.value, active, invalid)
                     if isinstance(s.target, ast.Name):
-                        invalidate_owner(s.target.id, s.lineno, active, invalid)
+                        invalidate_owner((s.target.id,), s.lineno, active, invalid)
                     else:
                         check_reads(s.target, invalid)
+                        if isinstance(s.target, ast.Attribute):
+                            tp = _place_path(s.target)
+                            if tp is not None:
+                                invalidate_owner(tp, s.lineno, active, invalid)
                 elif isinstance(s, ast.Expr):
                     check_reads(s.value, invalid)
                     check_call_muts(s.value, active, invalid)
@@ -1700,6 +1830,17 @@ def check_temp_strings(mod: ModuleInfo, sink: DiagnosticSink) -> None:
             return True
         if isinstance(par, ast.Assign) and par.value is node and all(isinstance(t, (ast.Name, ast.Attribute)) for t in par.targets):
             return True
+        if isinstance(par, ast.Tuple):
+            gpar = parents.get(id(par))
+            if (
+                isinstance(gpar, ast.Assign)
+                and gpar.value is par
+                and len(gpar.targets) == 1
+                and isinstance(gpar.targets[0], ast.Tuple)
+                and len(gpar.targets[0].elts) == len(par.elts)
+                and all(isinstance(t, (ast.Name, ast.Attribute)) for t in gpar.targets[0].elts)
+            ):
+                return True
         kw_name = None
         if isinstance(par, ast.keyword) and par.value is node:
             kw_name = par.arg

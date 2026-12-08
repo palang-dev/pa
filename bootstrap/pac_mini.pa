@@ -48,7 +48,7 @@ from pa_dev_codegen import try_build_dev_fast_elf64
 from pa_diag_fmt import emit_check_output
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module
-from pa_loader import load_program
+from pa_loader import load_program, sourcemap_file, sourcemap_line
 from pa_parse import parse_source
 from pa_paths import find_asset, find_clang_bin, find_interop_inc, find_ir2obj_bin, resolve_exe_dir
 from pa_tinyc import compile_tinyc_to_elf64
@@ -257,7 +257,7 @@ def parse_opts(argc) -> CliOpts:
     return opts
 
 
-def emit_diag_errors(path, vctx) -> int:
+def emit_diag_errors(path, loaded, vctx) -> int:
     err_cnt = 0
     for d in vctx.diags:
         if int(d.is_error) == 1:
@@ -272,9 +272,11 @@ def emit_diag_errors(path, vctx) -> int:
     jw_begin_arr(mut(jw))
     for d in vctx.diags:
         if int(d.is_error) == 1:
+            mln = int(d.line)
             jw_begin_obj(mut(jw))
+            jw_str_field(mut(jw), "file", sourcemap_file(loaded, mln, path))
             jw_str_field(mut(jw), "code", diag_code_str(int(d.code_id)))
-            jw_int_field(mut(jw), "line", int(d.line))
+            jw_int_field(mut(jw), "line", sourcemap_line(loaded, mln))
             jw_int_field(mut(jw), "col", int(d.col))
             jw_end_obj(mut(jw))
     jw_end_arr(mut(jw))
@@ -618,7 +620,7 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     pctx = parse_source(loaded.merged_src)
     vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=(int(opts.strict_mode) == 1))
-    if emit_diag_errors(in_path, vctx) > 0:
+    if emit_diag_errors(in_path, loaded, vctx) > 0:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)

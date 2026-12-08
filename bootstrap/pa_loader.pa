@@ -4,7 +4,7 @@ from libpa.env import env_get
 from libpa.io import fs_exists, fs_read_text
 from libpa.map import map_str_int, map_str_str
 from libpa.path import path_dirname, path_join
-from libpa.string import sb_new, sb_push, sb_to_str, sb_view
+from libpa.string import sb_len, sb_new, sb_push, sb_to_str, sb_view
 from pa_ast import KW_AS, ND_IMPORT, ND_IMPORT_FROM, TK_DOT, TK_IDENT
 from pa_mangle import emit_rewritten_module, make_mangled_name
 from pa_parse import parse_source
@@ -16,6 +16,11 @@ class LoadedProgram:
     uses_stdlib: int
     uses_dl: int
     mod_count: int
+    map_names: String
+    map_nstart: Vec[int32]
+    map_nlen: Vec[int32]
+    map_mstart: Vec[int32]
+    map_mend: Vec[int32]
 
 
 @struct
@@ -28,6 +33,51 @@ class LoadState:
     uses_stdlib: int
     uses_dl: int
     mod_count: int
+    cur_line: int
+    map_names: StrBuf
+    map_nstart: Vec[int32]
+    map_nlen: Vec[int32]
+    map_mstart: Vec[int32]
+    map_mend: Vec[int32]
+
+
+def _count_newlines_from(s, start) -> int:
+    cnt = 0
+    i = start
+    n = len(s)
+    while i < n:
+        if int(s[i]) == 10:
+            cnt = cnt + 1
+        i = i + 1
+    return cnt
+
+
+def _record_sourcemap(st, file_path, prev_len) -> void:
+    added = _count_newlines_from(sb_view(st.merged), prev_len)
+    start_ln = int(st.cur_line)
+    end_ln = start_ln + (added - 1 if added > 0 else 0)
+    ns = sb_len(st.map_names)
+    sb_push(mut(st.map_names), file_path)
+    st.map_nstart.append(int32(ns))
+    st.map_nlen.append(int32(len(file_path)))
+    st.map_mstart.append(int32(start_ln))
+    st.map_mend.append(int32(end_ln))
+    st.cur_line = start_ln + added
+
+
+def sourcemap_file(loaded, merged_line, fallback) -> str_view:
+    for k in range(len(loaded.map_mstart)):
+        if merged_line >= int(loaded.map_mstart[k]) and merged_line <= int(loaded.map_mend[k]):
+            ns = int(loaded.map_nstart[k])
+            return loaded.map_names[ns:ns + int(loaded.map_nlen[k])]
+    return fallback[0:len(fallback)]
+
+
+def sourcemap_line(loaded, merged_line) -> int:
+    for k in range(len(loaded.map_mstart)):
+        if merged_line >= int(loaded.map_mstart[k]) and merged_line <= int(loaded.map_mend[k]):
+            return merged_line - int(loaded.map_mstart[k]) + 1
+    return merged_line
 
 
 def _tok_text(src, ctx, ti) -> str_view:
@@ -267,6 +317,7 @@ def _load_mod_dfs(file_path, inc_dir, stdlib_dir, is_entry, is_stdlib, st) -> in
             rkey = make_mangled_name(mid, sym_aliases.key_at(ri))
             st.reexports.set(rkey, sym_aliases.val_at(ri))
 
+    prev_len = sb_len(st.merged)
     emit_rewritten_module(
         src=src,
         pctx=pctx,
@@ -276,6 +327,7 @@ def _load_mod_dfs(file_path, inc_dir, stdlib_dir, is_entry, is_stdlib, st) -> in
         reexports=st.reexports,
         out=mut(st.merged),
     )
+    _record_sourcemap(st=mut(st), file_path=file_path, prev_len=prev_len)
     st.mod_count = st.mod_count + 1
     return mid
 
@@ -291,6 +343,12 @@ def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
         uses_stdlib=0,
         uses_dl=0,
         mod_count=0,
+        cur_line=1,
+        map_names=sb_new(512),
+        map_nstart=[int32(0)] * 0,
+        map_nlen=[int32(0)] * 0,
+        map_mstart=[int32(0)] * 0,
+        map_mend=[int32(0)] * 0,
     )
     _load_mod_dfs(file_path=entry_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir, is_entry=1, is_stdlib=0, st=mut(st))
     return LoadedProgram(
@@ -298,4 +356,9 @@ def load_program(entry_path, inc_dir, stdlib_dir) -> LoadedProgram:
         uses_stdlib=st.uses_stdlib,
         uses_dl=st.uses_dl,
         mod_count=st.mod_count,
+        map_names=sb_to_str(st.map_names),
+        map_nstart=st.map_nstart,
+        map_nlen=st.map_nlen,
+        map_mstart=st.map_mstart,
+        map_mend=st.map_mend,
     )

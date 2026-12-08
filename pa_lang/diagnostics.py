@@ -56,7 +56,7 @@ CATALOG = {
     "PA_E060": ("readability", "error", "pa-coder#function-size",
                 "Split the function into smaller helpers (hard cap <= 90 logical lines; soft warning > 50).", []),
     "PA_E061": ("readability", "error", "pa-coder#complexity",
-                "Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity <= 18; soft warning > 10).", []),
+                "Reduce nested branches/loops with guard clauses or helpers (hard cap cyclomatic complexity <= 18; soft warning > 10; flat if/elif/else chains are exempt).", []),
     "PA_E062": ("readability", "error", "pa-coder#nesting",
                 "Flatten nesting to <= 5 levels using early returns (soft warning > 3; flat elif chains stay at the same depth).", []),
     "PA_E070": ("memory-safety", "error", "pa-coder#no-ptr-alias",
@@ -66,8 +66,8 @@ CATALOG = {
                 "Use span(arr, start, len), copy(...) or an explicit loop with append.",
                 ["No arr[1:5] slices", "No a + b list concatenation", "No .extend()"]),
     "PA_E072": ("memory-safety", "error", "pa-coder#string-temporaries",
-                "Bind the String temporary to a local first (tmp = a + b; f(tmp)) so RAII frees it.",
-                ["Do not concatenate or return-by-call a String inside call arguments, comparisons or indexes"]),
+                "Bind the owned temporary to a local first (tmp = expr; use(tmp)) so RAII frees it, or run `pac check --fix` to auto-extract.",
+                ["Do not concatenate or return-by-call an owned String/handle inside call arguments, comparisons or indexes"]),
     "PA_E073": ("memory-safety", "error", "pa-coder#no-negative-index",
                 "Negative indexes are out of range in Pa: write a[len(a) - 1] instead of a[-1].",
                 ["No Python-style negative indexing"]),
@@ -109,7 +109,7 @@ CATALOG = {
     "PA_W060": ("readability", "warning", "pa-coder#function-size",
                 "Consider splitting functions longer than 50 logical lines into smaller helpers (hard cap > 90; error under --strict).", []),
     "PA_W061": ("readability", "warning", "pa-coder#complexity",
-                "Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; error under --strict).", []),
+                "Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; flat if/elif/else chains are exempt; error under --strict).", []),
     "PA_W062": ("readability", "warning", "pa-coder#nesting",
                 "Consider flattening nesting deeper than 3 levels with guard returns (hard cap > 5; error under --strict).", []),
 }
@@ -280,24 +280,53 @@ class DiagnosticSink:
         self.source = source
         self.lines = source.splitlines()
         self.items: list[Diagnostic] = []
+        self._source_cache: dict[str, list[str]] = {}
+        if filename and source:
+            self._source_cache[filename] = self.lines
 
-    def _context(self, line: int) -> list:
-        lo, hi = max(1, line - 3), min(len(self.lines), line + 3)
-        return [{"line": n, "text": self.lines[n - 1], "mark": n == line} for n in range(lo, hi + 1)]
+    def register_sources(self, sources: Optional[dict[str, str]]) -> None:
+        if not sources:
+            return
+        for path, src in sources.items():
+            if path and src and path not in self._source_cache:
+                self._source_cache[path] = src.splitlines()
+
+    def _lines_for(self, file_path: str) -> list[str]:
+        if file_path == self.filename:
+            return self.lines
+        cached = self._source_cache.get(file_path)
+        if cached is not None:
+            return cached
+        if file_path and not file_path.startswith("<") and os.path.isfile(file_path):
+            try:
+                with open(file_path, encoding="utf-8") as f:
+                    cached = f.read().splitlines()
+                self._source_cache[file_path] = cached
+                return cached
+            except OSError:
+                pass
+        return []
+
+    def _context(self, line: int, file_path: Optional[str] = None) -> list:
+        lines = self._lines_for(file_path or self.filename)
+        lo, hi = max(1, line - 3), min(len(lines), line + 3)
+        return [{"line": n, "text": lines[n - 1], "mark": n == line} for n in range(lo, hi + 1)]
 
     def report(self, code: str, node, summary: str, *, inferred_context: Optional[dict] = None,
                causal_chain: Optional[list] = None, strategy: Optional[str] = None,
-               patches: Optional[list] = None, line: Optional[int] = None) -> Diagnostic:
+               patches: Optional[list] = None, line: Optional[int] = None,
+               file_path: Optional[str] = None) -> Diagnostic:
         cat, sev, rule, default_strategy, avoid = CATALOG[code]
         ln = line if line is not None else getattr(node, "lineno", 1)
         col = getattr(node, "col_offset", 0) + 1 if node is not None else 1
+        loc_file = file_path or (getattr(node, "_pa_src_file", None) if node is not None else None) or self.filename
         d = Diagnostic(
             code=code, category=cat, severity=sev, skill_rule_ref=rule,
-            location={"file": self.filename, "line": ln, "col": col},
+            location={"file": loc_file, "line": ln, "col": col},
             summary=summary,
             inferred_context=inferred_context or {},
             causal_chain=causal_chain or [],
-            source_context=self._context(ln),
+            source_context=self._context(ln, loc_file),
             repair_plan={"strategy": strategy or default_strategy,
                          "anti_patterns_to_avoid": list(avoid),
                          "suggested_patches": patches or []},

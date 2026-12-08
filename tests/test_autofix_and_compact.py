@@ -9,6 +9,32 @@ from pa_lang.cli import main as pac_main
 from pa_lang.validator import check_source
 
 
+def test_autofix_extracts_temp_raii_pa_e072():
+    src = (
+        "@struct\n"
+        "class Box:\n"
+        "    nums: Vec[int]\n\n"
+        "def mk() -> Box:\n"
+        "    return Box(nums=[1, 2])\n\n"
+        "def use_box(b) -> int:\n"
+        "    return len(b.nums)\n\n"
+        "def f(x) -> int:\n"
+        "    return len(x)\n\n"
+        "def main() -> int:\n"
+        "    s = \"hi\"\n"
+        "    n = f(\"a\" + s)\n"
+        "    print(\"b\" + s)\n"
+        "    s += \"c\" + \"d\"\n"
+        "    return n + use_box(mk()) + len(s)\n"
+    )
+    before = [d.code for d in check_source(src, "t.pa")]
+    assert before.count("PA_E072") == 4
+    fixed, applied = autofix_source(src, "t.pa")
+    assert sum(1 for fx in applied if fx["code"] == "PA_E072") == 4
+    assert "_pa_tmp_1 =" in fixed
+    assert check_source(fixed, "t.pa") == []
+
+
 def test_autofix_removes_import_math_and_rewrites_calls():
     src = (
         "import math\n\n"
@@ -258,7 +284,7 @@ def test_compact_includes_file_for_cross_module_and_multi_file(tmp_path, capsys)
     assert "file" in t_dep[0] and t_dep[0]["file"].endswith("dep_err.pa")
 
     # 3. Imported module soft readability warning -> suppressed in non-strict, surfaced in --strict with "file"
-    w_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(11))
+    w_branches = "\n".join(f"    if a == {i}:\n        if a >= 0:\n            return {i}" for i in range(6))
     dep_warn = tmp_path / "dep_warn.pa"
     dep_warn.write_text(f"def noisy(a) -> int:\n{w_branches}\n    return 0\n", encoding="utf-8")
     entry_ok = tmp_path / "entry_ok.pa"

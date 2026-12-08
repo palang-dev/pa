@@ -13,8 +13,8 @@ _PAW_TOOL = "def double(x: f64) -> f64:\n    return x * 2.0\n\n\ndef double_all(
 
 _WARN_LONG_BODY = "def f(x) -> int:\n" + "    x = x + 1\n" * 51 + "    return x\n"
 _LONG_BODY = "def f(x) -> int:\n" + "    x = x + 1\n" * 91 + "    return x\n"
-_WARN_BRANCHY = "def f(x) -> int:\n" + "".join(f"    if x == {i}:\n        x = x + 1\n" for i in range(11)) + "    return x\n"
-_BRANCHY = "def f(x) -> int:\n" + "".join(f"    if x == {i}:\n        x = x + 1\n" for i in range(19)) + "    return x\n"
+_WARN_BRANCHY = "def f(x, y) -> int:\n" + "".join(f"    if x == {i}:\n        if y == {i}:\n            x = x + 1\n" for i in range(6)) + "    return x\n"
+_BRANCHY = "def f(x, y) -> int:\n" + "".join(f"    if x == {i}:\n        if y == {i}:\n            x = x + 1\n" for i in range(10)) + "    return x\n"
 
 EXAMPLES: dict[str, dict] = {
     "PA_E000": dict(
@@ -105,10 +105,10 @@ EXAMPLES: dict[str, dict] = {
         fix="def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(9):\n        x = step(x)\n    return x\n",
     ),
     "PA_E061": dict(
-        cause="A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`).",
+        cause="A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`; flat `if`/`elif`/`else` dispatch chains are exempt).",
         bad=_BRANCHY,
-        shown_bad="def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 19 independent `if` branches in total (complexity > 18)\n    return x\n",
-        fix="def f(x) -> int:\n    if x < 0 or x > 18:\n        return x\n    return x + 1  # table / arithmetic instead of a branch ladder\n",
+        shown_bad="def f(x, y) -> int:\n    if x == 0:\n        if y == 0:\n            x = x + 1\n    # ... 10 nested `if` blocks in total (complexity > 18)\n    return x\n",
+        fix="def f(x, y) -> int:\n    if x == y and x >= 0 and x < 10:\n        return x + 1  # flat condition instead of nested branch ladder\n    return x\n",
     ),
     "PA_E062": dict(
         cause="Control flow nests more than 5 levels deep (hard cap; > 3 emits soft warning `PA_W062`). Flat `elif` chains stay at the same depth.",
@@ -228,10 +228,10 @@ EXAMPLES: dict[str, dict] = {
         fix="def step(x) -> int:\n    return x + 10\n\n\ndef f(x) -> int:\n    for i in range(5):\n        x = step(x)\n    return x\n",
     ),
     "PA_W061": dict(
-        cause="A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error).",
+        cause="A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, flat `if`/`elif`/`else` dispatch chains are exempt, and `--strict` promotes this warning to an error).",
         bad=_WARN_BRANCHY,
-        shown_bad="def f(x) -> int:\n    if x == 0:\n        x = x + 1\n    # ... 11 independent `if` branches in total (complexity > 10)\n    return x\n",
-        fix="def f(x) -> int:\n    if x < 0 or x > 10:\n        return x\n    return x + 1\n",
+        shown_bad="def f(x, y) -> int:\n    if x == 0:\n        if y == 0:\n            x = x + 1\n    # ... 6 nested `if` blocks in total (complexity > 10)\n    return x\n",
+        fix="def f(x, y) -> int:\n    if x == y and x >= 0 and x < 6:\n        return x + 1\n    return x\n",
     ),
     "PA_W062": dict(
         cause="Control flow nests 4–5 levels deep (soft readability warning; > 5 becomes hard error `PA_E062`, and `--strict` promotes this warning to an error).",

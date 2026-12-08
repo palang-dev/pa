@@ -1,0 +1,397 @@
+"""Stage 7 Differential Fuzzing & Strict Dual-Backend Hardening Suite.
+
+Verifies bit-for-bit identical stdout and exit codes between:
+  1. Pure-Pa zero-toolchain `--backend fast` (x86-64 ELF64)
+  2. Full optimizing `--backend llvm` (LLVM IR -> clang -O2)
+
+Also validates:
+  - Strict whitelist fallback (`**`, `**=` rejected by `--backend fast`, routed cleanly under `--backend auto`)
+  - All arithmetic & bitwise augmented assignments (`&=`, `|=`, `^=`, `<<=`, `>>=`)
+  - Multi-module SourceMap diagnostics & fast undefined-name checks in `pac_mini`
+"""
+from __future__ import annotations
+
+import json
+import random
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from pa_lang.build import compile_pa
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BOOTSTRAP_DIR = REPO_ROOT / "bootstrap"
+RUNTIME_CORE_C = REPO_ROOT / "pa_lang" / "runtime_core.c"
+RUNTIME_STDLIB_C = REPO_ROOT / "pa_lang" / "runtime_stdlib.c"
+STDLIB_DIR = REPO_ROOT / "pa_lang" / "stdlib"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="x86-64 Linux ELF64 fast backend differential suite",
+)
+
+
+@pytest.fixture(scope="module")
+def pac_mini_env(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    work = tmp_path_factory.mktemp("stage7_diff")
+    ir2obj = work / "ir2obj.py"
+    ir2obj.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, llvmlite.binding as llvm\n"
+        "llvm.initialize_native_target()\n"
+        "llvm.initialize_native_asmprinter()\n"
+        "mod = llvm.parse_assembly(open(sys.argv[1], encoding='utf-8').read())\n"
+        "mod.verify()\n"
+        "tm = llvm.Target.from_default_triple().create_target_machine(opt=2, reloc='pic')\n"
+        "open(sys.argv[2], 'wb').write(tm.emit_object(mod))\n",
+        encoding="utf-8",
+    )
+    ir2obj.chmod(ir2obj.stat().st_mode | stat.S_IXUSR)
+    out = work / "pac_mini"
+    compile_pa(
+        str(BOOTSTRAP_DIR / "pac_mini.pa"),
+        out=str(out),
+        mode="prod",
+        include_dirs=[str(BOOTSTRAP_DIR)],
+    )
+    return out, ir2obj
+
+
+def _build_and_run(
+    pac_mini_env: tuple[Path, Path],
+    src_path: Path,
+    work_dir: Path,
+    backend: str,
+    tag: str,
+) -> tuple[int, str, str]:
+    pac_mini, ir2obj = pac_mini_env
+    bin_path = work_dir / f"bin_{tag}_{backend}"
+    cmd = [
+        str(pac_mini),
+        "build",
+        "--backend",
+        backend,
+        "--stdlib",
+        str(STDLIB_DIR),
+        "-o",
+        str(bin_path),
+        str(src_path),
+    ]
+    if backend != "fast":
+        cmd.extend([
+            "--ir2obj",
+            str(ir2obj),
+            "--runtime",
+            str(RUNTIME_CORE_C),
+            "--stdlib-rt",
+            str(RUNTIME_STDLIB_C),
+        ])
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, f"{backend} build failed for {tag}:\n{res.stderr}\n{res.stdout}"
+    run = subprocess.run([str(bin_path)], capture_output=True, text=True, timeout=15)
+    return run.returncode, run.stdout, run.stderr
+
+
+def _assert_dual_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path, name: str, src: str) -> str:
+    p = tmp_path / f"{name}.pa"
+    p.write_text(src, encoding="utf-8")
+    rc_fast, out_fast, err_fast = _build_and_run(pac_mini_env, p, tmp_path, "fast", name)
+    rc_llvm, out_llvm, err_llvm = _build_and_run(pac_mini_env, p, tmp_path, "llvm", name)
+    assert rc_fast == rc_llvm, f"[{name}] exit code mismatch: fast={rc_fast} llvm={rc_llvm}"
+    assert out_fast == out_llvm, f"[{name}] stdout mismatch:\n--- fast ---\n{out_fast}\n--- llvm ---\n{out_llvm}"
+    assert err_fast == err_llvm, f"[{name}] stderr mismatch: fast={err_fast!r} llvm={err_llvm!r}"
+    return out_fast
+
+
+def test_bitwise_and_arithmetic_aug_assign_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Regression test: `&=`, `|=`, `^=`, `<<=`, `>>=` must match LLVM bit-for-bit."""
+    src = """
+def main() -> int:
+    x = 15
+    x += 10
+    print(x)
+    x -= 3
+    print(x)
+    x *= 4
+    print(x)
+    x //= 3
+    print(x)
+    x %= 13
+    print(x)
+    x |= 0x40
+    print(x)
+    x &= 0x55
+    print(x)
+    x ^= 0x33
+    print(x)
+    x <<= 3
+    print(x)
+    x >>= 2
+    print(x)
+    xs = [12, 7, 3]
+    xs[0] |= 16
+    xs[1] &= 5
+    xs[2] ^= 9
+    print(xs[0])
+    print(xs[1])
+    print(xs[2])
+    return 0
+"""
+    out = _assert_dual_parity(pac_mini_env, tmp_path, "aug_assign", src)
+    assert out.strip().splitlines() == ["25", "22", "88", "29", "3", "67", "65", "114", "912", "228", "28", "5", "10"]
+
+
+def test_structs_containers_and_stdlib_dual_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity across structs, Vec, span, Map, Arena, StrBuf, and JSON."""
+    src = """
+from libpa.arena import arena_copy_str, arena_new, arena_used
+from libpa.json import json_at, json_len, json_ok, json_parse, json_root, json_str, json_val_at
+from libpa.map import map_int_int, map_str_int, map_str_str
+from libpa.string import sb_new, sb_push, sb_push_int, sb_view
+
+@struct
+class Pair:
+    a: int
+    b: int
+
+def bump_pair(p, d) -> void:
+    p.a = p.a + d
+    p.b = p.b * 2
+
+def main() -> int:
+    p = Pair(a=5, b=3)
+    bump_pair(mut(p), 7)
+    print(p.a)
+    print(p.b)
+
+    xs = [0] * 0
+    for i in range(6):
+        xs.append(i * i + 1)
+    sv = span(xs, 1, 4)
+    acc = 0
+    for j in range(len(sv)):
+        acc += sv[j]
+    print(acc)
+
+    m1 = map_str_int()
+    m1.set("alpha", 11)
+    m1.set("beta", 22)
+    m1.set("alpha", 33)
+    print(m1["alpha"] + m1.get("beta", 0) + m1.get("missing", 7))
+
+    m2 = map_int_int()
+    for k in range(8):
+        m2.set(k * 10, k * k)
+    print(m2.get(50, -1))
+    print(m2.has(70))
+
+    m3 = map_str_str()
+    m3.set("k", "val")
+    print(m3.get("k", "none"))
+
+    ar = arena_new(256)
+    s1 = arena_copy_str(mut(ar), "hello")
+    s2 = arena_copy_str(mut(ar), "world")
+    print(s1)
+    print(s2)
+    print(arena_used(ar) > 0)
+
+    sb = sb_new(32)
+    sb_push(mut(sb), "n=")
+    sb_push_int(mut(sb), acc)
+    print(sb_view(sb))
+
+    doc = json_parse("{\\"k\\":[10,20,30]}")
+    print(json_ok(doc))
+    rt = json_root(doc)
+    arr = json_val_at(doc, rt, 0)
+    print(json_len(doc, arr))
+    print(json_str(doc, json_at(doc, arr, 2)))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "containers_stdlib", src)
+
+
+def test_strict_whitelist_rejects_unsupported_and_auto_falls_back(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Unsupported ops (`**`, `**=`) must be rejected by `--backend fast` and work under `--backend auto`."""
+    pac_mini_bin, ir2obj = pac_mini_env
+    src = """
+def main() -> int:
+    a = 2 ** 10
+    b = 3
+    b **= 4
+    print(a + b)
+    return 0
+"""
+    p = tmp_path / "pow_fallback.pa"
+    p.write_text(src, encoding="utf-8")
+
+    # --backend fast must explicitly reject (exit 2), NEVER silently miscompile
+    fast_res = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--backend",
+            "fast",
+            "--stdlib",
+            str(STDLIB_DIR),
+            "-o",
+            str(tmp_path / "pow_fast"),
+            str(p),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert fast_res.returncode == 2
+    assert "does not support" in fast_res.stderr
+
+    # --mode dev --backend auto must cleanly fall back to LLVM and compute 1024 + 81 = 1105
+    auto_bin = tmp_path / "pow_auto"
+    auto_res = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--mode",
+            "dev",
+            "--backend",
+            "auto",
+            "--ir2obj",
+            str(ir2obj),
+            "--runtime",
+            str(RUNTIME_CORE_C),
+            "--stdlib-rt",
+            str(RUNTIME_STDLIB_C),
+            "--stdlib",
+            str(STDLIB_DIR),
+            "-o",
+            str(auto_bin),
+            str(p),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert auto_res.returncode == 0, auto_res.stderr
+    run = subprocess.run([str(auto_bin)], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0
+    assert run.stdout.strip() == "1105"
+
+
+def _gen_fuzz_program(seed: int) -> str:
+    """Deterministically generate a valid Pa program exercising arithmetic, bitwise, branches, loops, Vecs, and calls."""
+    rng = random.Random(seed)
+    int_ops = ["+", "-", "*", "&", "|", "^"]
+    aug_ops = ["+=", "-=", "^=", "|="]
+    cmp_ops = ["<", "<=", ">", ">=", "==", "!="]
+
+    lines = [
+        "def helper(a, b, c) -> int:",
+        f"    t = (a {rng.choice(int_ops)} b) {rng.choice(int_ops)} c",
+        f"    if (a & 3) {rng.choice(cmp_ops)} (b & 3):",
+        "        t = t + ((a << 1) ^ (c >> 1))",
+        "    elif (b & 1) == 0:",
+        "        t = t - (b & 15)",
+        "    else:",
+        "        t = t ^ (c & 31)",
+        "    return t",
+        "",
+        "def main() -> int:",
+        f"    acc = {rng.randint(1, 50)}",
+        f"    x = {rng.randint(5, 40)}",
+        f"    y = {rng.randint(3, 30)}",
+        "    vs = [0] * 0",
+        "    for i in range(12):",
+        "        vs.append(helper(i + x, i * 2 + y, acc & 63))",
+        "    for i in range(len(vs)):",
+        "        v = vs[i]",
+    ]
+    for _ in range(4):
+        op = rng.choice(aug_ops)
+        mask = rng.choice([7, 15, 31, 63])
+        lines.append(f"        acc {op} (v & {mask})")
+    lines.extend([
+        f"        if v {rng.choice(cmp_ops)} {rng.randint(-10, 40)}:",
+        f"            x = (x + (v & 7)) {rng.choice(int_ops)} {rng.randint(1, 9)}",
+        "        else:",
+        "            y = y + (1 if (v & 1) == 0 else -1)",
+        "    s = 0",
+        "    k = 0",
+        "    while k < len(vs):",
+        "        d = (k % 5) + 1",
+        "        s += (vs[k] // d) + (vs[k] % d)",
+        "        k += 1",
+        "    print(acc)",
+        "    print(x)",
+        "    print(y)",
+        "    print(s)",
+        "    return 0",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("seed", list(range(1, 21)))
+def test_seeded_differential_fuzzer_fast_vs_llvm(pac_mini_env: tuple[Path, Path], tmp_path: Path, seed: int) -> None:
+    """20 deterministic randomized programs must yield bit-for-bit identical output under fast & LLVM."""
+    src = _gen_fuzz_program(seed)
+    _assert_dual_parity(pac_mini_env, tmp_path, f"fuzz_{seed}", src)
+
+
+def test_pac_mini_undef_name_and_multimodule_sourcemap(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Verify `pac_mini check` catches undefined identifiers and `pac_mini build` maps sub-module lines."""
+    pac_mini_bin, _ir2obj = pac_mini_env
+    bad_single = tmp_path / "undef.pa"
+    bad_single.write_text("def main() -> int:\n    return MISSING_SYM + 1\n", encoding="utf-8")
+    chk = subprocess.run(
+        [str(pac_mini_bin), "check", str(bad_single)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert chk.returncode == 1
+    payload = json.loads(chk.stdout)
+    assert any(d["code"] == "PA_E001" and d["line"] == 2 for d in payload["diagnostics"])
+
+    sub = tmp_path / "sub_err.pa"
+    sub.write_text(
+        "# comment 1\n"
+        "# comment 2\n"
+        "def sub_fn(x) -> int:\n"
+        "    return x + NOT_IMPORTED_CONST\n",
+        encoding="utf-8",
+    )
+    main_p = tmp_path / "entry_err.pa"
+    main_p.write_text(
+        "from sub_err import sub_fn\n\n"
+        "def main() -> int:\n"
+        "    return sub_fn(1)\n",
+        encoding="utf-8",
+    )
+    bld = subprocess.run(
+        [
+            str(pac_mini_bin),
+            "build",
+            "--backend",
+            "fast",
+            "--stdlib",
+            str(STDLIB_DIR),
+            "-o",
+            str(tmp_path / "should_fail"),
+            str(main_p),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert bld.returncode == 1
+    err_json = json.loads(bld.stderr)
+    diags = err_json["diagnostics"]
+    assert any(
+        d["code"] == "PA_E001"
+        and d["file"].endswith("sub_err.pa")
+        and d["line"] == 4
+        for d in diags
+    ), f"Expected sub_err.pa:4 in diagnostics, got: {diags}"

@@ -206,6 +206,14 @@ def _is_local_import_start(src, pctx, i) -> bool:
     return not _is_libpa_from_tok(src, pctx, i)
 
 
+def _emit_skipped_newlines(src, start, end, out) -> void:
+    k = start
+    while k < end:
+        if int(src[k]) == 10:
+            sb_push(mut(out), "\n")
+        k = k + 1
+
+
 def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, reexports, out) -> void:
     """Emit module source into `out`, rewriting top-level defs and qualified/aliased imports."""
     if mid < 0 and len(mod_aliases) == 0 and len(sym_aliases) == 0:
@@ -227,7 +235,9 @@ def emit_rewritten_module(src, pctx, mid, mod_aliases, sym_aliases, reexports, o
             j = _skip_import_stmt_toks(pctx, i)
             if j > i:
                 last_t = pctx.toks[j - 1]
-                pos = int(last_t.start) + int(last_t.length)
+                end_pos = int(last_t.start) + int(last_t.length)
+                _emit_skipped_newlines(src=src, start=int(t.start), end=end_pos, out=mut(out))
+                pos = end_pos
             i = j
             continue
         if k == TK_LPAREN:
