@@ -2865,3 +2865,161 @@ def test_stage23_columnar_v5_sort_join2k_bitmaps_streaming_csv_parity(
     assert stream_pacol.stat().st_size < 70005 * 7
 
 
+def test_stage23_zone_map_pruning_and_compat_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify 65,536-row Zone Map emission across writers (including Fast __rt_col_write_i64_2
+    and streaming compressed CSV), 3-state PRUNE/MIXED/ALL block pruning across query_minmax_i64,
+    query_range_agg_i64, query_filter_agg_i64, query_pred_bitmap_i64/range_i64, and 100%
+    backwards compatibility with legacy no-Zone-Map .pacol files across all 3 compilers."""
+    from pa_lang.build import compile_pa
+
+    zm_path = tmp_path / "s23_zm.pacol"
+    legacy_path = tmp_path / "s23_legacy.pacol"
+    csv_path = tmp_path / "s23_zm_stream.csv"
+    stream_path = tmp_path / "s23_zm_stream.pacol"
+
+    # Build a 70,005-row CSV (2 Zone Map blocks) with monotonic timestamps
+    lines = ["id,reg,ts\n"]
+    ts_min = 1700000000000
+    cur = ts_min
+    for i in range(70005):
+        cur += (i & 7) + 1
+        lines.append(f"{i},r{i % 4},{cur}\n")
+    ts_max = cur
+    csv_path.write_text("".join(lines), encoding="utf-8")
+
+    src = (
+        "from libpa.io import fs_append_bytes, fs_mmap_ro, fs_munmap_ro, fs_write_bytes\n"
+        "from libpa.string import sb_new, sb_push_byte, sb_view\n"
+        "from libpa.table import (\n"
+        "    PRED_EQ,\n"
+        "    PRED_GE,\n"
+        "    PRED_GT,\n"
+        "    PRED_LE,\n"
+        "    PRED_LT,\n"
+        "    PRED_NE,\n"
+        "    col_bitmap_count,\n"
+        "    col_pred_bitmap_i64,\n"
+        "    col_pred_bitmap_range_i64,\n"
+        "    query_bitmap_agg_i64,\n"
+        "    query_filter_agg_i64,\n"
+        "    query_minmax_i64,\n"
+        "    query_pred_bitmap_i64,\n"
+        "    query_pred_bitmap_range_i64,\n"
+        "    query_range_agg_i64,\n"
+        "    table_from_csv_compressed_dict_i64,\n"
+        "    table_has_zone_map,\n"
+        "    table_read_meta,\n"
+        "    table_write_i64_2,\n"
+        "    table_zone_blocks,\n"
+        "    table_zone_max,\n"
+        "    table_zone_min,\n"
+        "    table_zone_stats_pred,\n"
+        "    table_zone_stats_range,\n"
+        ")\n"
+        "\n"
+        "def _bm_eq(a, b) -> int:\n"
+        "    if len(a) != len(b):\n"
+        "        return 0\n"
+        "    for i in range(len(a)):\n"
+        "        if a[i] != b[i]:\n"
+        "            return 0\n"
+        "    return 1\n"
+        "\n"
+        "def _verify_all_bitmaps(buf, meta, n) -> int:\n"
+        "    off0 = meta.col_offs[0]\n"
+        "    ok = 1\n"
+        "    ops = [PRED_EQ, PRED_NE, PRED_GT, PRED_GE, PRED_LT, PRED_LE]\n"
+        "    tgts = [25, 25, 15, 30, 5, 19]\n"
+        "    for k in range(6):\n"
+        "        zbm = query_pred_bitmap_i64(buf=buf, meta=meta, col_idx=0, op=ops[k], target=tgts[k])\n"
+        "        rbm = col_pred_bitmap_i64(buf=buf, byte_off=off0, n=n, op=ops[k], target=tgts[k])\n"
+        "        if _bm_eq(zbm, rbm) == 0:\n"
+        "            ok = 0\n"
+        "    zrg = query_pred_bitmap_range_i64(buf=buf, meta=meta, col_idx=0, lo=15, hi=39)\n"
+        "    rrg = col_pred_bitmap_range_i64(buf=buf, byte_off=off0, n=n, lo=15, hi=39)\n"
+        "    if _bm_eq(zrg, rrg) == 0:\n"
+        "        ok = 0\n"
+        "    zempty = query_pred_bitmap_range_i64(buf=buf, meta=meta, col_idx=0, lo=100, hi=200)\n"
+        "    if col_bitmap_count(zempty, n) != 0:\n"
+        "        ok = 0\n"
+        "    return ok\n"
+        "\n"
+        "def _write_legacy_copy(src_p, dst_p) -> void:\n"
+        "    raw = fs_mmap_ro(src_p)\n"
+        "    hdr = sb_new(128)\n"
+        "    for i in range(128):\n"
+        "        z = (i >= 56 and i < 64) or (i >= 88 and i < 96)\n"
+        "        sb_push_byte(mut(hdr), u8(0) if z else raw[i])\n"
+        "    fs_write_bytes(dst_p, sb_view(hdr))\n"
+        "    fs_append_bytes(dst_p, span(raw, 128, len(raw) - 128))\n"
+        "    fs_munmap_ro(raw)\n"
+        "\n"
+        "def main() -> int:\n"
+        "    # 4 Zone Map blocks: 65536 + 65536 + 65536 + 3397 = 200005 rows\n"
+        "    n = 200005\n"
+        "    c0 = [0] * n\n"
+        "    c1 = [0] * n\n"
+        "    for i in range(65536):\n"
+        "        c0[i] = i % 10\n"
+        "        c1[i] = 1000 + (i % 500)\n"
+        "    for i in range(65536, 131072):\n"
+        "        c0[i] = 10 + (i % 10)\n"
+        "        c1[i] = 2000 + (i % 500)\n"
+        "    for i in range(131072, 196608):\n"
+        "        c0[i] = 25\n"
+        "        c1[i] = 3000 + (i % 500)\n"
+        "    for i in range(196608, n):\n"
+        "        c0[i] = 30 + (i % 10)\n"
+        "        c1[i] = 4000 + (i % 500)\n"
+        f"    table_write_i64_2(\"{zm_path}\", c0, c1)\n"
+        f"    _write_legacy_copy(\"{zm_path}\", \"{legacy_path}\")\n"
+        f"    bz = fs_mmap_ro(\"{zm_path}\")\n"
+        "    mz = table_read_meta(bz)\n"
+        f"    bl = fs_mmap_ro(\"{legacy_path}\")\n"
+        "    ml = table_read_meta(bl)\n"
+        "    has_z = 1 if (table_has_zone_map(bz, mz, 0) and not table_has_zone_map(bl, ml, 0)) else 0\n"
+        "    nb = table_zone_blocks(mz)\n"
+        "    st_eq = table_zone_stats_pred(buf=bz, meta=mz, col_idx=0, op=PRED_EQ, target=25)\n"
+        "    st_rg = table_zone_stats_range(buf=bz, meta=mz, col_idx=0, lo=15, hi=39)\n"
+        "    mm_z = query_minmax_i64(bz, mz, 1)\n"
+        "    mm_l = query_minmax_i64(bl, ml, 1)\n"
+        "    rg_z = query_range_agg_i64(buf=bz, meta=mz, col_v=0, lo=15, hi=39)\n"
+        "    rg_l = query_range_agg_i64(buf=bl, meta=ml, col_v=0, lo=15, hi=39)\n"
+        "    rg_0 = query_range_agg_i64(buf=bz, meta=mz, col_v=0, lo=100, hi=200)\n"
+        "    fa_z = query_filter_agg_i64(buf=bz, meta=mz, col_k=0, eq_k=25, col_v=1, gt_v=2500)\n"
+        "    fa_l = query_filter_agg_i64(buf=bl, meta=ml, col_k=0, eq_k=25, col_v=1, gt_v=2500)\n"
+        "    bm_ok = _verify_all_bitmaps(bz, mz, n)\n"
+        "    eq_ok = 1 if (mm_z.min_val == mm_l.min_val and mm_z.max_val == mm_l.max_val and rg_z.count == rg_l.count and rg_z.total == rg_l.total and fa_z.count == fa_l.count and fa_z.total == fa_l.total and rg_0.count == 0) else 0\n"
+        "    fs_munmap_ro(bz)\n"
+        "    fs_munmap_ro(bl)\n"
+        f"    table_from_csv_compressed_dict_i64(csv_path=\"{csv_path}\", out_path=\"{stream_path}\", col_str=1, col_i64=2, delim=44)\n"
+        f"    bs = fs_mmap_ro(\"{stream_path}\")\n"
+        "    ms = table_read_meta(bs)\n"
+        "    s_has = 1 if table_has_zone_map(bs, ms, 1) else 0\n"
+        "    s_mm = query_minmax_i64(bs, ms, 1)\n"
+        "    fs_munmap_ro(bs)\n"
+        "    print(f\"{has_z} {nb} {st_eq.pruned_blocks} {st_eq.all_pass_blocks} {st_rg.pruned_blocks} {st_rg.all_pass_blocks} {st_rg.scanned_blocks} {bm_ok} {eq_ok} {mm_z.min_val} {mm_z.max_val} {fa_z.count} {s_has} {s_mm.min_val} {s_mm.max_val}\")\n"
+        "    return 0\n"
+    )
+
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage23_zm", src)
+    py_bin = tmp_path / "bin_s23_zm_py"
+    compile_pa(str(tmp_path / "stage23_zm.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == out_fast, f"Fast vs Python mismatch:\nFast: {out_fast}\nPy: {r_py.stdout}"
+    parts = out_fast.strip().split()
+    assert int(parts[0]) == 1 and int(parts[1]) == 4
+    # PRED_EQ 25: blocks 0,1,3 pruned (3), block 2 all-pass (1)
+    assert int(parts[2]) == 3 and int(parts[3]) == 1
+    # RANGE [15, 39]: block 0 pruned (1), blocks 2 & 3 all-pass (2), block 1 scanned (1)
+    assert int(parts[4]) == 1 and int(parts[5]) == 2 and int(parts[6]) == 1
+    assert int(parts[7]) == 1 and int(parts[8]) == 1
+    assert int(parts[9]) == 1000 and int(parts[10]) == 4499
+    assert int(parts[11]) == 65536
+    assert int(parts[12]) == 1
+    assert int(parts[13]) == ts_min + 1 and int(parts[14]) == ts_max
+
+
+

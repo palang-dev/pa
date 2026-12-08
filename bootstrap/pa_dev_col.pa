@@ -68,6 +68,7 @@ from pa_x64_asm import (
     x64_ret,
     x64_save_callee_regs,
     x64_shl_imm,
+    x64_shr_imm,
     x64_sse_cmp,
     x64_sse_op_rr,
     x64_store_indexed64,
@@ -693,10 +694,134 @@ def _emit_col_write_all_loop(b, fd_reg) -> void:
     x64_bind_lbl(mut(b), lbl_wd)
 
 
+def _emit_col_build_zm_i64(b) -> void:
+    # Zero-frame leaf __rt_col_build_zm_i64(data_ptr=rdi, n=rsi, out_zm=rdx) -> void
+    # Computes 65,536-row block (min, max) int64 pairs into out_zm.
+    sym_set(mut(b.fn_offs), "__rt_col_build_zm_i64", len(b.code))
+    lbl_blk = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_blk)
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_LE, lbl_dn)
+    x64_mov_ri(mut(b), RCX, 65536)
+    lbl_cok = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RSI, RCX)
+    x64_jcc(mut(b), CC_GE, lbl_cok)
+    x64_mov_rr(mut(b), RCX, RSI)
+    x64_bind_lbl(mut(b), lbl_cok)
+    x64_sub_rr(mut(b), RSI, RCX)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_mov_rr(mut(b), R9, R8)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RCX, 1)
+    lbl_il = x64_new_lbl(mut(b))
+    lbl_id = x64_new_lbl(mut(b))
+    lbl_nmin = x64_new_lbl(mut(b))
+    lbl_nmax = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 16)
+    x64_bind_lbl(mut(b), lbl_il)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_id)
+    x64_load_mem64(mut(b), RAX, RDI, 0)
+    x64_cmp_rr(mut(b), RAX, R8)
+    x64_jcc(mut(b), CC_GE, lbl_nmin)
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_bind_lbl(mut(b), lbl_nmin)
+    x64_cmp_rr(mut(b), RAX, R9)
+    x64_jcc(mut(b), CC_LE, lbl_nmax)
+    x64_mov_rr(mut(b), R9, RAX)
+    x64_bind_lbl(mut(b), lbl_nmax)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jmp(mut(b), lbl_il)
+    x64_bind_lbl(mut(b), lbl_id)
+    x64_store_mem64(mut(b), RDX, 0, R8)
+    x64_store_mem64(mut(b), RDX, 8, R9)
+    x64_add_ri(mut(b), RDX, 16)
+    x64_jmp(mut(b), lbl_blk)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_ret(mut(b))
+
+
+def _emit_col_write_i64_2_zm_tail(b) -> void:
+    # Writes col0 & col1 Zone Maps when [rbp-264] (zm_len) > 0; expects R12=fd, R13=col0, R14=col1
+    lbl_nozm = x64_new_lbl(mut(b))
+    x64_load_mem64(mut(b), RDI, RBP, -264)
+    x64_cmp_ri(mut(b), RDI, 0)
+    x64_jcc(mut(b), CC_LE, lbl_nozm)
+    x64_call_name(mut(b), "__rt_alloc_pow2_buf")
+    x64_store_mem64(mut(b), RBP, -288, RAX)
+    x64_store_mem64(mut(b), RBP, -296, RDX)
+    # Pad after col1 data + write col0 Zone Map
+    x64_lea_disp(mut(b), RSI, RBP, -240)
+    x64_load_mem64(mut(b), RDX, RBP, -272)
+    _emit_col_write_all_loop(mut(b), R12)
+    x64_load_mem64(mut(b), RDI, R13, 0)
+    x64_load_mem64(mut(b), RSI, RBP, -256)
+    x64_load_mem64(mut(b), RDX, RBP, -288)
+    x64_call_name(mut(b), "__rt_col_build_zm_i64")
+    x64_load_mem64(mut(b), RSI, RBP, -288)
+    x64_load_mem64(mut(b), RDX, RBP, -264)
+    _emit_col_write_all_loop(mut(b), R12)
+    # Pad between zm0 & zm1 + write col1 Zone Map
+    x64_lea_disp(mut(b), RSI, RBP, -240)
+    x64_load_mem64(mut(b), RDX, RBP, -280)
+    _emit_col_write_all_loop(mut(b), R12)
+    x64_load_mem64(mut(b), RDI, R14, 0)
+    x64_load_mem64(mut(b), RSI, RBP, -256)
+    x64_load_mem64(mut(b), RDX, RBP, -288)
+    x64_call_name(mut(b), "__rt_col_build_zm_i64")
+    x64_load_mem64(mut(b), RSI, RBP, -288)
+    x64_load_mem64(mut(b), RDX, RBP, -264)
+    _emit_col_write_all_loop(mut(b), R12)
+    x64_load_mem64(mut(b), RDI, RBP, -288)
+    x64_load_mem64(mut(b), RSI, RBP, -296)
+    x64_call_name(mut(b), "__rt_free_buf")
+    x64_bind_lbl(mut(b), lbl_nozm)
+
+
+def _emit_col_write_i64_2_zm_hdr(b) -> void:
+    # Computes zm_len ([rbp-264]), zm0 ([rbp-120]), zm1 ([rbp-88]), pad1z ([rbp-272]), padz01 ([rbp-280])
+    # Expects R15=n, RBX=len0, RAX=off1
+    x64_store_mem64(mut(b), RBP, -256, R15)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_store_mem64(mut(b), RBP, -264, RDX)
+    lbl_z0 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), R15, 0)
+    x64_jcc(mut(b), CC_LE, lbl_z0)
+    x64_mov_rr(mut(b), RCX, R15)
+    x64_add_ri(mut(b), RCX, 65535)
+    x64_shr_imm(mut(b), RCX, 16)
+    x64_shl_imm(mut(b), RCX, 4)
+    x64_store_mem64(mut(b), RBP, -264, RCX)
+    # end1 = off1 + len0 -> R8; zm0 = align64(end1) -> R9; pad1z = zm0 - end1
+    x64_mov_rr(mut(b), R8, RAX)
+    x64_add_rr(mut(b), R8, RBX)
+    x64_mov_rr(mut(b), R9, R8)
+    x64_add_ri(mut(b), R9, 63)
+    x64_and_ri(mut(b), R9, -64)
+    x64_store_mem64(mut(b), RBP, -120, R9)
+    x64_mov_rr(mut(b), R10, R9)
+    x64_sub_rr(mut(b), R10, R8)
+    x64_store_mem64(mut(b), RBP, -272, R10)
+    # endz0 = zm0 + zm_len -> R8; zm1 = align64(endz0) -> R9; padz01 = zm1 - endz0
+    x64_mov_rr(mut(b), R8, R9)
+    x64_add_rr(mut(b), R8, RCX)
+    x64_mov_rr(mut(b), R9, R8)
+    x64_add_ri(mut(b), R9, 63)
+    x64_and_ri(mut(b), R9, -64)
+    x64_store_mem64(mut(b), RBP, -88, R9)
+    x64_mov_rr(mut(b), R10, R9)
+    x64_sub_rr(mut(b), R10, R8)
+    x64_store_mem64(mut(b), RBP, -280, R10)
+    x64_bind_lbl(mut(b), lbl_z0)
+
+
 def _emit_col_write_i64_2(b) -> void:
-    # Zero-copy 3-syscall writer __rt_col_write_i64_2(path=rdi, col0=rsi, col1=rdx) -> rax (0 ok, -1 err)
+    # Zero-copy syscall writer __rt_col_write_i64_2(path=rdi, col0=rsi, col1=rdx) -> rax (with Zone Maps)
+    _emit_col_build_zm_i64(mut(b))
     sym_set(mut(b.fn_offs), "__rt_col_write_i64_2", len(b.code))
-    x64_prologue(mut(b), 256)
+    x64_prologue(mut(b), 304)
     x64_save_callee_regs(mut(b), 31)
     x64_mov_rr(mut(b), R13, RSI)
     x64_mov_rr(mut(b), R14, RDX)
@@ -759,6 +884,7 @@ def _emit_col_write_i64_2(b) -> void:
     x64_and_ri(mut(b), RAX, -64)
     x64_store_mem64(mut(b), RBP, -104, RAX)
     x64_store_mem64(mut(b), RBP, -96, RBX)
+    _emit_col_write_i64_2_zm_hdr(mut(b))
     # pad = off1 - (128 + RBX) -> R15
     x64_mov_rr(mut(b), R15, RAX)
     x64_sub_rr(mut(b), R15, RBX)
@@ -776,6 +902,7 @@ def _emit_col_write_i64_2(b) -> void:
     x64_load_mem64(mut(b), RSI, R14, 0)
     x64_mov_rr(mut(b), RDX, RBX)
     _emit_col_write_all_loop(mut(b), R12)
+    _emit_col_write_i64_2_zm_tail(mut(b))
     x64_mov_rr(mut(b), RDI, R12)
     x64_mov_ri(mut(b), RAX, 3)
     x64_syscall(mut(b))

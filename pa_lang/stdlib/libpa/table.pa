@@ -33,6 +33,26 @@ COL_DICT_STR = 6
 COL_I64_DELTA = 7
 COL_I32_RLE = 8
 
+ZONE_BLOCK_ROWS = 65536
+ZONE_PRUNE = 0
+ZONE_MIXED = 1
+ZONE_ALL = 2
+
+PRED_EQ = 0
+PRED_NE = 1
+PRED_GT = 2
+PRED_GE = 3
+PRED_LT = 4
+PRED_LE = 5
+
+
+@struct
+class ZonePruneStats:
+    total_blocks: int
+    pruned_blocks: int
+    all_pass_blocks: int
+    scanned_blocks: int
+
 
 @struct
 class TableMeta:
@@ -42,10 +62,15 @@ class TableMeta:
     col_types: Vec[int]
     col_offs: Vec[int]
     col_lens: Vec[int]
+    col_zm_offs: Vec[int]
 
 
 def _align64(x) -> int:
     return ((x + 63) // 64) * 64
+
+
+def _zone_num_blocks(n) -> int:
+    return (n + ZONE_BLOCK_ROWS - 1) // ZONE_BLOCK_ROWS if n > 0 else 0
 
 
 def _push_le32(sb, v) -> void:
@@ -66,36 +91,171 @@ def _push_le64(sb, v) -> void:
     sb_push_byte(mut(sb), u8((v >> 56) & 255))
 
 
+def _push_zone_map_slice_i64(sb, vals, base, n) -> void:
+    """Append 65,536-row block `(min, max)` Zone Map pairs for `vals[base..base+n)`."""
+    nb = _zone_num_blocks(n)
+    for b in range(nb):
+        s = b * ZONE_BLOCK_ROWS
+        e = s + ZONE_BLOCK_ROWS
+        if e > n:
+            e = n
+        bmin = vals[base + s]
+        bmax = bmin
+        for i in range(s + 1, e):
+            v = vals[base + i]
+            if v < bmin:
+                bmin = v
+            if v > bmax:
+                bmax = v
+        _push_le64(mut(sb), bmin)
+        _push_le64(mut(sb), bmax)
+
+
+def _append_pad_zeros(path, pad_len) -> int:
+    if pad_len <= 0:
+        return 0
+    psb = sb_new(64)
+    for _ in range(pad_len):
+        sb_push_byte(mut(psb), u8(0))
+    return fs_append_bytes(path, sb_view(psb))
+
+
 def table_read_meta(buf) -> TableMeta:
     """Parse a `.pacol` file header directly from an mmap `bytes_view` in O(n_cols)."""
     empty_t = [0] * 0
     empty_o = [0] * 0
     empty_l = [0] * 0
+    empty_z = [0] * 0
     n = len(buf)
     if n < 32:
-        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l, col_zm_offs=empty_z)
     # Check ASCII magic "PACOL001"
     if int(buf[0]) != 80 or int(buf[1]) != 65 or int(buf[2]) != 67 or int(buf[3]) != 79:
-        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l, col_zm_offs=empty_z)
     if int(buf[4]) != 76 or int(buf[5]) != 48 or int(buf[6]) != 48 or int(buf[7]) != 49:
-        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l, col_zm_offs=empty_z)
     n_rows = bytes_i64_at(buf, 8)
     n_cols = bytes_i64_at(buf, 16)
     if n_rows < 0 or n_cols < 0 or 32 + n_cols * 32 > n:
-        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l, col_zm_offs=empty_z)
     ctypes = [0] * n_cols
     coffs = [0] * n_cols
     clens = [0] * n_cols
+    czms = [0] * n_cols
     for c in range(n_cols):
         base = 32 + c * 32
         ctypes[c] = bytes_i32_at(buf, base)
         coffs[c] = bytes_i64_at(buf, base + 8)
         clens[c] = bytes_i64_at(buf, base + 16)
-    return TableMeta(valid=1, n_rows=n_rows, n_cols=n_cols, col_types=ctypes, col_offs=coffs, col_lens=clens)
+        czms[c] = bytes_i64_at(buf, base + 24)
+    return TableMeta(valid=1, n_rows=n_rows, n_cols=n_cols, col_types=ctypes, col_offs=coffs, col_lens=clens, col_zm_offs=czms)
+
+
+def table_has_zone_map(buf, meta, col_idx) -> bool:
+    """Return True if column `col_idx` carries a valid 65,536-row `(min, max)` Zone Map."""
+    if meta.valid == 0 or meta.n_rows <= 0 or col_idx < 0 or col_idx >= meta.n_cols:
+        return False
+    zm = meta.col_zm_offs[col_idx]
+    if zm <= 0:
+        return False
+    nb = _zone_num_blocks(meta.n_rows)
+    return zm + nb * 16 <= len(buf)
+
+
+def table_zone_blocks(meta) -> int:
+    """Return number of 65,536-row Zone Map blocks in `meta`."""
+    return _zone_num_blocks(meta.n_rows) if meta.valid != 0 else 0
+
+
+def table_zone_min(buf, meta, col_idx, blk) -> int:
+    """O(1) zero-copy mmap read of block `blk`'s minimum int64 value."""
+    return bytes_i64_at(buf, meta.col_zm_offs[col_idx] + blk * 16)
+
+
+def table_zone_max(buf, meta, col_idx, blk) -> int:
+    """O(1) zero-copy mmap read of block `blk`'s maximum int64 value."""
+    return bytes_i64_at(buf, meta.col_zm_offs[col_idx] + blk * 16 + 8)
+
+
+def _zone_eq(bmin, bmax, t) -> int:
+    if t < bmin or t > bmax:
+        return ZONE_PRUNE
+    return ZONE_ALL if (bmin == t and bmax == t) else ZONE_MIXED
+
+
+def _zone_ne(bmin, bmax, t) -> int:
+    if bmin == t and bmax == t:
+        return ZONE_PRUNE
+    return ZONE_ALL if (t < bmin or t > bmax) else ZONE_MIXED
+
+
+def zone_classify_pred_i64(bmin, bmax, op, target) -> int:
+    """3-state Zone Map block pruning classifier: `ZONE_PRUNE` (0), `ZONE_MIXED` (1), or `ZONE_ALL` (2)."""
+    if op == PRED_EQ:
+        return _zone_eq(bmin, bmax, target)
+    elif op == PRED_NE:
+        return _zone_ne(bmin, bmax, target)
+    elif op == PRED_GT:
+        return ZONE_PRUNE if bmax <= target else (ZONE_ALL if bmin > target else ZONE_MIXED)
+    elif op == PRED_GE:
+        return ZONE_PRUNE if bmax < target else (ZONE_ALL if bmin >= target else ZONE_MIXED)
+    elif op == PRED_LT:
+        return ZONE_PRUNE if bmin >= target else (ZONE_ALL if bmax < target else ZONE_MIXED)
+    else:
+        return ZONE_PRUNE if bmin > target else (ZONE_ALL if bmax <= target else ZONE_MIXED)
+
+
+def zone_classify_range_i64(bmin, bmax, lo, hi) -> int:
+    """3-state Zone Map range classifier for `lo <= v <= hi`."""
+    if lo > hi or bmax < lo or bmin > hi:
+        return ZONE_PRUNE
+    if bmin >= lo and bmax <= hi:
+        return ZONE_ALL
+    return ZONE_MIXED
+
+
+def table_zone_stats_pred(buf, meta, col_idx, op, target) -> ZonePruneStats:
+    """Audit how many 65,536-row blocks are pruned / all-pass / scanned for `col_idx <op> target`."""
+    if not table_has_zone_map(buf, meta, col_idx):
+        return ZonePruneStats(total_blocks=0, pruned_blocks=0, all_pass_blocks=0, scanned_blocks=0)
+    nb = _zone_num_blocks(meta.n_rows)
+    zm = meta.col_zm_offs[col_idx]
+    pruned = 0
+    allp = 0
+    scanned = 0
+    for b in range(nb):
+        st = zone_classify_pred_i64(bmin=bytes_i64_at(buf, zm + b * 16), bmax=bytes_i64_at(buf, zm + b * 16 + 8), op=op, target=target)
+        if st == ZONE_PRUNE:
+            pruned += 1
+        elif st == ZONE_ALL:
+            allp += 1
+        else:
+            scanned += 1
+    return ZonePruneStats(total_blocks=nb, pruned_blocks=pruned, all_pass_blocks=allp, scanned_blocks=scanned)
+
+
+def table_zone_stats_range(buf, meta, col_idx, lo, hi) -> ZonePruneStats:
+    """Audit how many 65,536-row blocks are pruned / all-pass / scanned for `lo <= col_idx <= hi`."""
+    if not table_has_zone_map(buf, meta, col_idx):
+        return ZonePruneStats(total_blocks=0, pruned_blocks=0, all_pass_blocks=0, scanned_blocks=0)
+    nb = _zone_num_blocks(meta.n_rows)
+    zm = meta.col_zm_offs[col_idx]
+    pruned = 0
+    allp = 0
+    scanned = 0
+    for b in range(nb):
+        st = zone_classify_range_i64(bmin=bytes_i64_at(buf, zm + b * 16), bmax=bytes_i64_at(buf, zm + b * 16 + 8), lo=lo, hi=hi)
+        if st == ZONE_PRUNE:
+            pruned += 1
+        elif st == ZONE_ALL:
+            allp += 1
+        else:
+            scanned += 1
+    return ZonePruneStats(total_blocks=nb, pruned_blocks=pruned, all_pass_blocks=allp, scanned_blocks=scanned)
 
 
 def table_write_i64_2(path, col0, col1) -> int:
-    """Write a 2-column 64-byte-aligned `.pacol` file of int64 columns."""
+    """Write a 2-column 64-byte-aligned `.pacol` file of int64 columns with 65,536-row Zone Maps."""
     n = len(col0)
     if len(col1) < n:
         n = len(col1)
@@ -103,7 +263,10 @@ def table_write_i64_2(path, col0, col1) -> int:
     len0 = n * 8
     off1 = _align64(off0 + len0)
     len1 = n * 8
-    total = off1 + len1
+    zm_len = _zone_num_blocks(n) * 16
+    zm0 = _align64(off1 + len1) if zm_len > 0 else 0
+    zm1 = _align64(zm0 + zm_len) if zm_len > 0 else 0
+    total = (zm1 + zm_len) if zm_len > 0 else (off1 + len1)
     sb = sb_new(total)
     sb_push(mut(sb), "PACOL001")
     _push_le64(mut(sb), n)
@@ -114,13 +277,13 @@ def table_write_i64_2(path, col0, col1) -> int:
     _push_le32(mut(sb), 0)
     _push_le64(mut(sb), off0)
     _push_le64(mut(sb), len0)
-    _push_le64(mut(sb), 0)
+    _push_le64(mut(sb), zm0)
     # Column 1 directory entry
     _push_le32(mut(sb), COL_I64)
     _push_le32(mut(sb), 1)
     _push_le64(mut(sb), off1)
     _push_le64(mut(sb), len1)
-    _push_le64(mut(sb), 0)
+    _push_le64(mut(sb), zm1)
     for _ in range(off0 - 96):
         sb_push_byte(mut(sb), u8(0))
     for i in range(n):
@@ -129,6 +292,13 @@ def table_write_i64_2(path, col0, col1) -> int:
         sb_push_byte(mut(sb), u8(0))
     for i in range(n):
         _push_le64(mut(sb), col1[i])
+    if zm_len > 0:
+        for _ in range(zm0 - (off1 + len1)):
+            sb_push_byte(mut(sb), u8(0))
+        _push_zone_map_slice_i64(sb=mut(sb), vals=col0, base=0, n=n)
+        for _ in range(zm1 - (zm0 + zm_len)):
+            sb_push_byte(mut(sb), u8(0))
+        _push_zone_map_slice_i64(sb=mut(sb), vals=col1, base=0, n=n)
     view = sb_view(sb)
     return fs_write_bytes(path, view)
 
@@ -236,11 +406,53 @@ class GroupAggI64:
     counts: Vec[int]
 
 
+def _query_filter_agg_zm(buf, meta, col_k, eq_k, col_v, gt_v) -> QueryAggI64:
+    n = meta.n_rows
+    nb = _zone_num_blocks(n)
+    has_k = table_has_zone_map(buf, meta, col_k)
+    has_v = table_has_zone_map(buf, meta, col_v)
+    zmk = meta.col_zm_offs[col_k] if has_k else 0
+    zmv = meta.col_zm_offs[col_v] if has_v else 0
+    blks: Vec[int] = []
+    modes: Vec[int] = []
+    for b in range(nb):
+        sk = zone_classify_pred_i64(bmin=bytes_i64_at(buf, zmk + b * 16), bmax=bytes_i64_at(buf, zmk + b * 16 + 8), op=PRED_EQ, target=eq_k) if has_k else ZONE_MIXED
+        sv = zone_classify_pred_i64(bmin=bytes_i64_at(buf, zmv + b * 16), bmax=bytes_i64_at(buf, zmv + b * 16 + 8), op=PRED_GT, target=gt_v) if has_v else ZONE_MIXED
+        if sk == ZONE_PRUNE or sv == ZONE_PRUNE:
+            continue
+        blks.append(b)
+        modes.append(ZONE_ALL if (sk == ZONE_ALL and sv == ZONE_ALL) else ZONE_MIXED)
+    m = len(blks)
+    if m == 0:
+        return QueryAggI64(count=0, total=0)
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    p_cnt = [0] * m
+    p_sum = [0] * m
+    for idx in parallel(m):
+        blk = blks[idx]
+        s = blk * ZONE_BLOCK_ROWS
+        e = s + ZONE_BLOCK_ROWS
+        if e > n:
+            e = n
+        bn = e - s
+        if modes[idx] == ZONE_ALL:
+            p_cnt[idx] = bn
+            p_sum[idx] = col_sum_i64(buf=buf, byte_off=off_v + s * 8, n=bn)
+        else:
+            p_cnt[idx] = col_filter_count_i64(buf=buf, off_a=off_k + s * 8, off_b=off_v + s * 8, eq_a=eq_k, gt_b=gt_v, n=bn)
+            p_sum[idx] = col_filter_sum_i64(buf=buf, off_a=off_k + s * 8, off_b=off_v + s * 8, eq_a=eq_k, gt_b=gt_v, n=bn)
+    return QueryAggI64(count=sum_i64(p_cnt), total=sum_i64(p_sum))
+
+
 def query_filter_agg_i64(buf, meta, col_k, eq_k, col_v, gt_v) -> QueryAggI64:
-    """Parallel SQL-style `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v`."""
+    """Parallel SQL-style `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v`
+    with automatic 65,536-row Zone Map block pruning."""
     n = meta.n_rows
     if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
         return QueryAggI64(count=0, total=0)
+    if table_has_zone_map(buf, meta, col_k) or table_has_zone_map(buf, meta, col_v):
+        return _query_filter_agg_zm(buf=buf, meta=meta, col_k=col_k, eq_k=eq_k, col_v=col_v, gt_v=gt_v)
     off_k = meta.col_offs[col_k]
     off_v = meta.col_offs[col_v]
     chunks = 64 if n >= 4096 else 1
@@ -441,15 +653,21 @@ def table_from_csv_i64_2(csv_path, out_path, delim, col_a, col_b) -> int:
 # ---- Stage 19 Multi-Column Writers, Typed/Range Filters & String Dictionary ----
 
 def table_write_i64_cols(path, flat_cols, n_rows, n_cols) -> int:
-    """Write `n_cols` contiguous 64-byte-aligned `COL_I64` columns from flat row-major-per-col `flat_cols`."""
+    """Write `n_cols` contiguous 64-byte-aligned `COL_I64` columns with 65,536-row Zone Maps."""
     if n_rows < 0 or n_cols <= 0 or len(flat_cols) < n_rows * n_cols:
         return -1
     col_len = n_rows * 8
+    zm_len = _zone_num_blocks(n_rows) * 16
     cur_off = _align64(32 + n_cols * 32)
     offs = [0] * n_cols
+    zms = [0] * n_cols
     for c in range(n_cols):
         offs[c] = cur_off
         cur_off = _align64(cur_off + col_len)
+    if zm_len > 0:
+        for c in range(n_cols):
+            zms[c] = cur_off
+            cur_off = _align64(cur_off + zm_len)
     sb = sb_new(cur_off)
     sb_push(mut(sb), "PACOL001")
     _push_le64(mut(sb), n_rows)
@@ -460,13 +678,18 @@ def table_write_i64_cols(path, flat_cols, n_rows, n_cols) -> int:
         _push_le32(mut(sb), c)
         _push_le64(mut(sb), offs[c])
         _push_le64(mut(sb), col_len)
-        _push_le64(mut(sb), 0)
+        _push_le64(mut(sb), zms[c])
     for c in range(n_cols):
         while len(sb_view(sb)) < offs[c]:
             sb_push_byte(mut(sb), u8(0))
         base = c * n_rows
         for i in range(n_rows):
             _push_le64(mut(sb), flat_cols[base + i])
+    if zm_len > 0:
+        for c in range(n_cols):
+            while len(sb_view(sb)) < zms[c]:
+                sb_push_byte(mut(sb), u8(0))
+            _push_zone_map_slice_i64(sb=mut(sb), vals=flat_cols, base=c * n_rows, n=n_rows)
     return fs_write_bytes(path, sb_view(sb))
 
 
@@ -576,11 +799,47 @@ def query_filter_sum_f32(buf, meta, col_k, eq_k, col_v, gt_v) -> float:
     return sum_f64(p_sum)
 
 
+def _query_range_agg_zm(buf, meta, col_v, lo, hi) -> QueryAggI64:
+    n = meta.n_rows
+    nb = _zone_num_blocks(n)
+    zm = meta.col_zm_offs[col_v]
+    blks: Vec[int] = []
+    modes: Vec[int] = []
+    for b in range(nb):
+        st = zone_classify_range_i64(bmin=bytes_i64_at(buf, zm + b * 16), bmax=bytes_i64_at(buf, zm + b * 16 + 8), lo=lo, hi=hi)
+        if st != ZONE_PRUNE:
+            blks.append(b)
+            modes.append(st)
+    m = len(blks)
+    if m == 0:
+        return QueryAggI64(count=0, total=0)
+    off_v = meta.col_offs[col_v]
+    p_cnt = [0] * m
+    p_sum = [0] * m
+    for idx in parallel(m):
+        blk = blks[idx]
+        s = blk * ZONE_BLOCK_ROWS
+        e = s + ZONE_BLOCK_ROWS
+        if e > n:
+            e = n
+        bn = e - s
+        if modes[idx] == ZONE_ALL:
+            p_cnt[idx] = bn
+            p_sum[idx] = col_sum_i64(buf=buf, byte_off=off_v + s * 8, n=bn)
+        else:
+            p_cnt[idx] = col_range_count_i64(buf=buf, off_v=off_v + s * 8, lo=lo, hi=hi, n=bn)
+            p_sum[idx] = col_range_sum_i64(buf=buf, off_v=off_v + s * 8, lo=lo, hi=hi, n=bn)
+    return QueryAggI64(count=sum_i64(p_cnt), total=sum_i64(p_sum))
+
+
 def query_range_agg_i64(buf, meta, col_v, lo, hi) -> QueryAggI64:
-    """Parallel SQL `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_v BETWEEN lo AND hi`."""
+    """Parallel SQL `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_v BETWEEN lo AND hi`
+    with automatic 65,536-row Zone Map block pruning."""
     n = meta.n_rows
     if n <= 0 or col_v < 0 or col_v >= meta.n_cols:
         return QueryAggI64(count=0, total=0)
+    if table_has_zone_map(buf, meta, col_v):
+        return _query_range_agg_zm(buf=buf, meta=meta, col_v=col_v, lo=lo, hi=hi)
     off_v = meta.col_offs[col_v]
     chunks = 64 if n >= 4096 else 1
     p_cnt = [0] * chunks
@@ -678,10 +937,24 @@ def col_max_i64(buf, off_v, n) -> int:
 
 
 def query_minmax_i64(buf, meta, col_v) -> MinMaxI64:
-    """Parallel SQL `SELECT MIN(col_v), MAX(col_v) FROM tbl` over zero-copy mmap column."""
+    """Parallel SQL `SELECT MIN(col_v), MAX(col_v) FROM tbl` over zero-copy mmap column.
+    Uses O(N/65536) Zone Map fast path when present (also works on compressed `COL_I64_DELTA`)."""
     n = meta.n_rows
     if n <= 0 or col_v < 0 or col_v >= meta.n_cols:
         return MinMaxI64(valid=0, min_val=0, max_val=0)
+    if table_has_zone_map(buf, meta, col_v):
+        nb = _zone_num_blocks(n)
+        zm = meta.col_zm_offs[col_v]
+        gmin = bytes_i64_at(buf, zm)
+        gmax = bytes_i64_at(buf, zm + 8)
+        for b in range(1, nb):
+            bmin = bytes_i64_at(buf, zm + b * 16)
+            bmax = bytes_i64_at(buf, zm + b * 16 + 8)
+            if bmin < gmin:
+                gmin = bmin
+            if bmax > gmax:
+                gmax = bmax
+        return MinMaxI64(valid=1, min_val=gmin, max_val=gmax)
     off_v = meta.col_offs[col_v]
     chunks = 64 if n >= 4096 else 1
     p_min = [0] * chunks
@@ -1240,7 +1513,7 @@ def _build_dict_payload(str_col, out_sb) -> void:
 
 
 def table_write_dict_i64(path, str_col, val_col) -> int:
-    """Write a 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64`."""
+    """Write a 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64` (with Zone Map)."""
     n = len(str_col)
     if len(val_col) < n:
         n = len(val_col)
@@ -1250,6 +1523,8 @@ def table_write_dict_i64(path, str_col, val_col) -> int:
     off0 = _align64(32 + 2 * 32)
     off1 = _align64(off0 + len0)
     len1 = n * 8
+    zm_len = _zone_num_blocks(n) * 16
+    zm1 = _align64(off1 + len1) if zm_len > 0 else 0
     hdr = sb_new(off0 + 16)
     sb_push(mut(hdr), "PACOL001")
     _push_le64(mut(hdr), n)
@@ -1264,14 +1539,18 @@ def table_write_dict_i64(path, str_col, val_col) -> int:
     _push_le32(mut(hdr), 1)
     _push_le64(mut(hdr), off1)
     _push_le64(mut(hdr), len1)
-    _push_le64(mut(hdr), 0)
+    _push_le64(mut(hdr), zm1)
     for _ in range(off0 - 96):
         sb_push_byte(mut(hdr), u8(0))
     for _ in range(off1 - (off0 + len0)):
         sb_push_byte(mut(dict_sb), u8(0))
-    val_sb = sb_new(len1 + 16)
+    val_sb = sb_new(len1 + zm_len + 80)
     for i in range(n):
         _push_le64(mut(val_sb), val_col[i])
+    if zm_len > 0:
+        for _ in range(zm1 - (off1 + len1)):
+            sb_push_byte(mut(val_sb), u8(0))
+        _push_zone_map_slice_i64(sb=mut(val_sb), vals=val_col, base=0, n=n)
     rc = fs_write_bytes(path, sb_view(hdr))
     if rc != 0:
         return rc
@@ -1618,7 +1897,7 @@ def col_rle_count_eq(buf, byte_off, byte_len, target) -> int:
 
 
 def table_write_compressed_dict_i64(path, str_col, val_col) -> int:
-    """Write a compressed 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64_DELTA`."""
+    """Write a compressed 2-column `.pacol` file: col 0 = `COL_DICT_STR`, col 1 = `COL_I64_DELTA` (with Zone Map)."""
     n = len(str_col)
     if len(val_col) < n:
         n = len(val_col)
@@ -1629,6 +1908,8 @@ def table_write_compressed_dict_i64(path, str_col, val_col) -> int:
     off0 = _align64(32 + 2 * 32)
     off1 = _align64(off0 + len0)
     len1 = len(enc)
+    zm_len = _zone_num_blocks(n) * 16
+    zm1 = _align64(off1 + len1) if zm_len > 0 else 0
     hdr = sb_new(off0 + 16)
     sb_push(mut(hdr), "PACOL001")
     _push_le64(mut(hdr), n)
@@ -1643,7 +1924,7 @@ def table_write_compressed_dict_i64(path, str_col, val_col) -> int:
     _push_le32(mut(hdr), 1)
     _push_le64(mut(hdr), off1)
     _push_le64(mut(hdr), len1)
-    _push_le64(mut(hdr), 0)
+    _push_le64(mut(hdr), zm1)
     for _ in range(off0 - 96):
         sb_push_byte(mut(hdr), u8(0))
     for _ in range(off1 - (off0 + len0)):
@@ -1654,7 +1935,15 @@ def table_write_compressed_dict_i64(path, str_col, val_col) -> int:
     rc = fs_append_bytes(path, sb_view(dict_sb))
     if rc != 0:
         return rc
-    return fs_append_bytes(path, span(enc, 0, len1))
+    rc = fs_append_bytes(path, span(enc, 0, len1))
+    if rc != 0 or zm_len <= 0:
+        return rc
+    rc = _append_pad_zeros(path, zm1 - (off1 + len1))
+    if rc != 0:
+        return rc
+    zsb = sb_new(zm_len + 16)
+    _push_zone_map_slice_i64(sb=mut(zsb), vals=val_col, base=0, n=n)
+    return fs_append_bytes(path, sb_view(zsb))
 
 
 def table_read_col_i64(buf, meta, col_idx) -> Vec[int]:
@@ -1676,13 +1965,6 @@ def table_read_col_i64(buf, meta, col_idx) -> Vec[int]:
 
 
 # ---- Stage 23 Columnar Engine v5: Radix Sort ORDER BY, Multi-Key Join, Predicate Bitmaps & Streaming Compressed CSV ----
-
-PRED_EQ = 0
-PRED_NE = 1
-PRED_GT = 2
-PRED_GE = 3
-PRED_LT = 4
-PRED_LE = 5
 
 
 @struct
@@ -1712,7 +1994,7 @@ class CsvStreamSpec:
 
 
 def table_write_i64_3(path, col0, col1, col2) -> int:
-    """Write a 3-column 64-byte-aligned `COL_I64` `.pacol` file with minimal peak memory."""
+    """Write a 3-column 64-byte-aligned `COL_I64` `.pacol` file with 65,536-row Zone Maps."""
     n = len(col0)
     if len(col1) < n:
         n = len(col1)
@@ -1722,18 +2004,23 @@ def table_write_i64_3(path, col0, col1, col2) -> int:
     len0 = n * 8
     off1 = _align64(off0 + len0)
     off2 = _align64(off1 + len0)
+    zm_len = _zone_num_blocks(n) * 16
+    zm0 = _align64(off2 + len0) if zm_len > 0 else 0
+    zm1 = _align64(zm0 + zm_len) if zm_len > 0 else 0
+    zm2 = _align64(zm1 + zm_len) if zm_len > 0 else 0
     hdr = sb_new(off0 + 16)
     sb_push(mut(hdr), "PACOL001")
     _push_le64(mut(hdr), n)
     _push_le64(mut(hdr), 3)
     _push_le64(mut(hdr), 0)
     offs = [off0, off1, off2]
+    zms = [zm0, zm1, zm2]
     for c in range(3):
         _push_le32(mut(hdr), COL_I64)
         _push_le32(mut(hdr), c)
         _push_le64(mut(hdr), offs[c])
         _push_le64(mut(hdr), len0)
-        _push_le64(mut(hdr), 0)
+        _push_le64(mut(hdr), zms[c])
     while sb_len(hdr) < off0:
         sb_push_byte(mut(hdr), u8(0))
     rc = fs_write_bytes(path, sb_view(hdr))
@@ -1745,13 +2032,24 @@ def table_write_i64_3(path, col0, col1, col2) -> int:
         for i in range(n):
             v = col0[i] if c == 0 else (col1[i] if c == 1 else col2[i])
             _push_le64(mut(csb), v)
-        if c < 2:
+        if c < 2 or zm_len > 0:
             for _ in range(pad_len):
                 sb_push_byte(mut(csb), u8(0))
         rc = fs_append_bytes(path, sb_view(csb))
         if rc != 0:
             return rc
-    return 0
+    if zm_len <= 0:
+        return 0
+    zpad = zm1 - (zm0 + zm_len)
+    zsb = sb_new((zm_len + 64) * 3)
+    _push_zone_map_slice_i64(sb=mut(zsb), vals=col0, base=0, n=n)
+    for _ in range(zpad):
+        sb_push_byte(mut(zsb), u8(0))
+    _push_zone_map_slice_i64(sb=mut(zsb), vals=col1, base=0, n=n)
+    for _ in range(zpad):
+        sb_push_byte(mut(zsb), u8(0))
+    _push_zone_map_slice_i64(sb=mut(zsb), vals=col2, base=0, n=n)
+    return fs_append_bytes(path, sb_view(zsb))
 
 
 def _radix_scatter_pass(src, dst, hist, base, sh, n) -> void:
@@ -2185,18 +2483,93 @@ def col_bitmap_sum_i64(buf, byte_off, n, bm) -> int:
     return col_bitmap_sum_range_i64(buf=buf, byte_off=byte_off, bm=bm, word_start=0, n=n)
 
 
+def _fill_bitmap_all_ones(out, w_base, b_rows) -> void:
+    bw = (b_rows + 63) // 64
+    for j in range(bw):
+        out[w_base + j] = -1
+    rem = b_rows & 63
+    if rem > 0:
+        out[w_base + bw - 1] = int((u64(1) << u64(rem)) - u64(1))
+
+
 def query_pred_bitmap_i64(buf, meta, col_idx, op, target) -> Vec[int]:
-    """Evaluate `col_idx <op> target` on a `.pacol` `COL_I64` column as a packed bitmap."""
+    """Evaluate `col_idx <op> target` on a `.pacol` `COL_I64` column as a packed bitmap,
+    automatically skipping pruned / all-pass 65,536-row blocks when a Zone Map is present."""
     if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols or meta.n_rows <= 0:
         return [0] * 0
-    return col_pred_bitmap_i64(buf=buf, byte_off=meta.col_offs[col_idx], n=meta.n_rows, op=op, target=target)
+    n = meta.n_rows
+    off = meta.col_offs[col_idx]
+    if not table_has_zone_map(buf, meta, col_idx):
+        return col_pred_bitmap_i64(buf=buf, byte_off=off, n=n, op=op, target=target)
+    nb = _zone_num_blocks(n)
+    zm = meta.col_zm_offs[col_idx]
+    states = [0] * nb
+    n_mixed = 0
+    for b in range(nb):
+        st = zone_classify_pred_i64(bmin=bytes_i64_at(buf, zm + b * 16), bmax=bytes_i64_at(buf, zm + b * 16 + 8), op=op, target=target)
+        states[b] = st
+        if st == ZONE_MIXED:
+            n_mixed += 1
+    if n_mixed == nb:
+        return col_pred_bitmap_i64(buf=buf, byte_off=off, n=n, op=op, target=target)
+    out = [0] * ((n + 63) // 64)
+    for b in range(nb):
+        st = states[b]
+        if st == ZONE_PRUNE:
+            continue
+        s = b * ZONE_BLOCK_ROWS
+        e = s + ZONE_BLOCK_ROWS
+        if e > n:
+            e = n
+        b_rows = e - s
+        w_base = b * 1024
+        if st == ZONE_ALL:
+            _fill_bitmap_all_ones(mut(out), w_base, b_rows)
+        else:
+            sub = col_pred_bitmap_i64(buf=buf, byte_off=off + s * 8, n=b_rows, op=op, target=target)
+            for j in range(len(sub)):
+                out[w_base + j] = sub[j]
+    return out
 
 
 def query_pred_bitmap_range_i64(buf, meta, col_idx, lo, hi) -> Vec[int]:
-    """Evaluate `lo <= col_idx <= hi` on a `.pacol` `COL_I64` column as a packed bitmap."""
+    """Evaluate `lo <= col_idx <= hi` on a `.pacol` `COL_I64` column as a packed bitmap,
+    automatically skipping pruned / all-pass 65,536-row blocks when a Zone Map is present."""
     if meta.valid == 0 or col_idx < 0 or col_idx >= meta.n_cols or meta.n_rows <= 0:
         return [0] * 0
-    return col_pred_bitmap_range_i64(buf=buf, byte_off=meta.col_offs[col_idx], n=meta.n_rows, lo=lo, hi=hi)
+    n = meta.n_rows
+    off = meta.col_offs[col_idx]
+    if not table_has_zone_map(buf, meta, col_idx):
+        return col_pred_bitmap_range_i64(buf=buf, byte_off=off, n=n, lo=lo, hi=hi)
+    nb = _zone_num_blocks(n)
+    zm = meta.col_zm_offs[col_idx]
+    states = [0] * nb
+    n_mixed = 0
+    for b in range(nb):
+        st = zone_classify_range_i64(bmin=bytes_i64_at(buf, zm + b * 16), bmax=bytes_i64_at(buf, zm + b * 16 + 8), lo=lo, hi=hi)
+        states[b] = st
+        if st == ZONE_MIXED:
+            n_mixed += 1
+    if n_mixed == nb:
+        return col_pred_bitmap_range_i64(buf=buf, byte_off=off, n=n, lo=lo, hi=hi)
+    out = [0] * ((n + 63) // 64)
+    for b in range(nb):
+        st = states[b]
+        if st == ZONE_PRUNE:
+            continue
+        s = b * ZONE_BLOCK_ROWS
+        e = s + ZONE_BLOCK_ROWS
+        if e > n:
+            e = n
+        b_rows = e - s
+        w_base = b * 1024
+        if st == ZONE_ALL:
+            _fill_bitmap_all_ones(mut(out), w_base, b_rows)
+        else:
+            sub = col_pred_bitmap_range_i64(buf=buf, byte_off=off + s * 8, n=b_rows, lo=lo, hi=hi)
+            for j in range(len(sub)):
+                out[w_base + j] = sub[j]
+    return out
 
 
 def query_dict_bitmap(buf, meta, col_d, target) -> Vec[int]:
@@ -2299,7 +2672,7 @@ def col_encode_delta_i64_chunk(vals, n, prev_box, out_bytes) -> void:
     prev_box[0] = prev
 
 
-def _write_pacol2_hdr(path, total_rows, dt0, off0, len0, dt1, off1, len1) -> int:
+def _write_pacol2_hdr(path, total_rows, dt0, off0, len0, dt1, off1, len1, zm1) -> int:
     hdr = sb_new(off0 + 16)
     sb_push(mut(hdr), "PACOL001")
     _push_le64(mut(hdr), total_rows)
@@ -2314,13 +2687,13 @@ def _write_pacol2_hdr(path, total_rows, dt0, off0, len0, dt1, off1, len1) -> int
     _push_le32(mut(hdr), 1)
     _push_le64(mut(hdr), off1)
     _push_le64(mut(hdr), len1)
-    _push_le64(mut(hdr), 0)
+    _push_le64(mut(hdr), zm1)
     while sb_len(hdr) < off0:
         sb_push_byte(mut(hdr), u8(0))
     return fs_write_bytes(path, sb_view(hdr))
 
 
-def _write_streaming_compressed_pacol(path, total_rows, dict_vals, codes_bytes, delta_bytes) -> int:
+def _write_streaming_compressed_pacol(path, total_rows, dict_vals, codes_bytes, delta_bytes, zm_sb) -> int:
     n_dict = len(dict_vals)
     blob_len = 0
     for i in range(n_dict):
@@ -2332,8 +2705,10 @@ def _write_streaming_compressed_pacol(path, total_rows, dict_vals, codes_bytes, 
     off0 = _align64(32 + 2 * 32)
     off1 = _align64(off0 + len0)
     len1 = len(delta_bytes)
+    zm_len = sb_len(zm_sb)
+    zm1 = _align64(off1 + len1) if zm_len > 0 else 0
     rc = _write_pacol2_hdr(
-        path=path, total_rows=total_rows, dt0=COL_DICT_STR, off0=off0, len0=len0, dt1=COL_I64_DELTA, off1=off1, len1=len1
+        path=path, total_rows=total_rows, dt0=COL_DICT_STR, off0=off0, len0=len0, dt1=COL_I64_DELTA, off1=off1, len1=len1, zm1=zm1
     )
     if rc != 0:
         return rc
@@ -2355,15 +2730,16 @@ def _write_streaming_compressed_pacol(path, total_rows, dict_vals, codes_bytes, 
     rc = fs_append_bytes(path, span(codes_bytes, 0, len(codes_bytes)))
     if rc != 0:
         return rc
-    pad64 = off1 - (off0 + len0)
-    if pad64 > 0:
-        psb = sb_new(64)
-        for _ in range(pad64):
-            sb_push_byte(mut(psb), u8(0))
-        rc = fs_append_bytes(path, sb_view(psb))
-        if rc != 0:
-            return rc
-    return fs_append_bytes(path, span(delta_bytes, 0, len1))
+    rc = _append_pad_zeros(path, off1 - (off0 + len0))
+    if rc != 0:
+        return rc
+    rc = fs_append_bytes(path, span(delta_bytes, 0, len1))
+    if rc != 0 or zm_len <= 0:
+        return rc
+    rc = _append_pad_zeros(path, zm1 - (off1 + len1))
+    if rc != 0:
+        return rc
+    return fs_append_bytes(path, sb_view(zm_sb))
 
 
 @struct
@@ -2480,6 +2856,7 @@ def table_from_csv_compressed_dict_i64(csv_path, out_path, col_str, col_i64, del
     col_reserve_u8(mut(codes_bytes), est_rows * 4)
     col_reserve_u8(mut(delta_bytes), est_rows * 2)
     prev_box = [0]
+    zm_sb = sb_new(1024)
     spec = CsvStreamSpec(pos=base_pos, end=rn, delim=delim, col_s=col_str, col_i=col_i64)
     total_rows = 0
     while spec.pos < spec.end:
@@ -2490,6 +2867,16 @@ def table_from_csv_compressed_dict_i64(csv_path, out_path, col_str, col_i64, del
             sd = _stream_dict_grow(raw, sd)
         col_pack_i32_chunk(codes=b_codes, n=nr, out_bytes=mut(codes_bytes))
         col_encode_delta_i64_chunk(vals=b_i, n=nr, prev_box=mut(prev_box), out_bytes=mut(delta_bytes))
+        bmin = b_i[0]
+        bmax = bmin
+        for i in range(1, nr):
+            v = b_i[i]
+            if v < bmin:
+                bmin = v
+            if v > bmax:
+                bmax = v
+        _push_le64(mut(zm_sb), bmin)
+        _push_le64(mut(zm_sb), bmax)
         total_rows += nr
     dict_vals: Vec[str_view] = []
     for c in range(sd.n_dict):
@@ -2500,6 +2887,7 @@ def table_from_csv_compressed_dict_i64(csv_path, out_path, col_str, col_i64, del
         dict_vals=dict_vals,
         codes_bytes=codes_bytes,
         delta_bytes=delta_bytes,
+        zm_sb=zm_sb,
     )
     fs_munmap_ro(raw)
     return total_rows if rc == 0 else -1
