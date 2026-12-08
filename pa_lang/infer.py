@@ -128,6 +128,17 @@ def const_value(node, consts: dict):
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         v = const_value(node.operand, consts)
         return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "ord"
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, (str, bytes))
+        and len(node.args[0].value) == 1
+    ):
+        return ord(node.args[0].value)
     if isinstance(node, ast.BinOp):
         a, b = const_value(node.left, consts), const_value(node.right, consts)
         if a is None or b is None:
@@ -609,6 +620,12 @@ class FuncInferer:
             return BYTES_VIEW
         return UNKNOWN
 
+    def e_JoinedStr(self, e: ast.JoinedStr) -> Type:
+        for v in e.values:
+            if isinstance(v, ast.FormattedValue):
+                self.expr(v.value)
+        return STR_OWNED
+
     def e_Name(self, e) -> Type:
         if e.id in self.env:
             return self.env[e.id]
@@ -915,7 +932,7 @@ class FuncInferer:
             return Span(getattr(base_t, "elem", UNKNOWN))
         if n == "mut" and arg_ts:
             return arg_ts[0]
-        if n == "len":
+        if n == "len" or n == "ord":
             return I64
         if n == "print":
             return VOID

@@ -992,7 +992,8 @@ class FnGen:
         if isinstance(t, (Vec, StackVec)):
             fresh = (isinstance(val, ast.Call) and not (isinstance(val.func, ast.Name) and val.func.id == "mut")) \
                 or (isinstance(val, ast.BinOp) and isinstance(t, Vec)) \
-                or (isinstance(val, ast.List) and is_csr(t))
+                or (isinstance(val, ast.List) and is_csr(t)) \
+                or isinstance(val, ast.JoinedStr)
             if is_csr(t):
                 if fresh and fresh_ok:
                     self.free_csr(ptr)
@@ -1689,6 +1690,12 @@ class FnGen:
     def compare_one(self, op, a, bnode, e):
         from .types import promote
         at, bt = self.ty(a), self.ty(bnode)
+        if isinstance(op, (ast.In, ast.NotIn)) and isinstance(bt, MapT):
+            mv = self.value(bnode)
+            kargs, ktys, ksuf = self._map_key_args(bt, a)
+            fn = self.mg.get_map_fn(f"pa_map_has_{ksuf}", I32T, [PTR, *ktys])
+            r = self.b.call(fn, [mv, *kargs])
+            return self.b.icmp_signed("==" if isinstance(op, ast.NotIn) else "!=", r, ci(0, I32T))
         if is_str(at) and is_str(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
             return self.str_equal(a, bnode, isinstance(op, ast.NotEq))
         if is_bytes(at) and is_bytes(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
@@ -2063,6 +2070,18 @@ class FnGen:
         _, n, _ = self.seq_view(e.args[0])
         return n
 
+    def i_ord(self, e):
+        if len(e.args) != 1 or e.keywords:
+            self.err("ord() expects 1 positional argument", e)
+        a0 = e.args[0]
+        if isinstance(a0, ast.Constant) and isinstance(a0.value, (str, bytes)) and len(a0.value) == 1:
+            return ci(ord(a0.value), I64T)
+        p, n, _ = self.seq_view(a0)
+        b = self.b
+        self.guard(b.icmp_signed(">", n, ci(0, I64T)), "ValueError", "ord() expected a non-empty character", e)
+        ch = b.load(p, typ=I8)
+        return b.zext(ch, I64T)
+
     def _emit_vec_reduce(self, e, kind: str):
         """Emit SIMD-vectorizable (reassoc nsz contract) dot or squared-L2 reduction over f32/f64 sequences."""
         if len(e.args) != 2 or e.keywords:
@@ -2384,6 +2403,41 @@ class FnGen:
 
     def a_Subscript(self, e): return self.addr_of(e)
     def a_Attribute(self, e): return self.addr_of(e)
+
+    def a_JoinedStr(self, e: ast.JoinedStr):
+        b = self.b
+        fn_new = self.mg.get_map_fn("pa_sb_new", PTR, [I64T])
+        fn_push = self.mg.get_map_fn("pa_sb_push", VOIDT, [PTR, PTR, I64T])
+        fn_i64 = self.mg.get_map_fn("pa_sb_push_i64", VOIDT, [PTR, I64T])
+        fn_f64 = self.mg.get_map_fn("pa_sb_push_f64", VOIDT, [PTR, F64T])
+        fn_bool = self.mg.get_map_fn("pa_sb_push_bool", VOIDT, [PTR, I32T])
+        fn_to_str = self.mg.get_map_fn("pa_sb_to_str", VOIDT, [PTR, PTR])
+        fn_free = self.mg.get_map_fn("pa_sb_free", VOIDT, [PTR])
+        sb = b.call(fn_new, [ci(32, I64T)])
+        for part in e.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                if part.value:
+                    raw = part.value.encode("utf-8")
+                    gp = self.mg.cbytes(raw)
+                    b.call(fn_push, [sb, gp, ci(len(raw), I64T)])
+            elif isinstance(part, ast.FormattedValue):
+                vt = self.ty(part.value)
+                if is_str(vt):
+                    sv = self.view_of(part.value)
+                    b.call(fn_push, [sb, b.extract_value(sv, 0), b.extract_value(sv, 1)])
+                elif vt == BOOL:
+                    b.call(fn_bool, [sb, b.zext(self.cond(part.value), I32T)])
+                elif vt in (F32, F64):
+                    b.call(fn_f64, [sb, self.coerce(self.value(part.value), vt, F64)])
+                else:
+                    b.call(fn_i64, [sb, self.coerce(self.value(part.value), vt, I64)])
+        out = self.alloca(VEC, "fstr")
+        b.call(fn_to_str, [out, sb])
+        b.call(fn_free, [sb])
+        return out
+
+    def v_JoinedStr(self, e: ast.JoinedStr):
+        return self.b.load(self.a_JoinedStr(e), typ=VEC)
 
     def a_Call(self, e):
         f = e.func

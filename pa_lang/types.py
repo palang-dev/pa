@@ -469,7 +469,7 @@ LLVM_MATH_INTRINSICS = {
     "fma": "llvm.fma.f64",
 }
 BUILTINS_OK = {
-    "range", "len", "min", "max", "abs", "print", "bool",
+    "range", "len", "min", "max", "abs", "print", "bool", "ord",
     "int", "uint", "float",
     "int32", "int64", "uint8", "uint32", "uint64", "float32", "float64",
     "i32", "i64", "u8", "u32", "u64", "f32", "f64",
