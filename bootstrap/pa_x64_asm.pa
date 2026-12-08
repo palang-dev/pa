@@ -749,6 +749,21 @@ def x64_load_indexed8z(b, dst, base, idx) -> void:
         x64_u8(mut(b), sib)
 
 
+def x64_load_indexed64_s1(b, dst, base, idx) -> void:
+    """Emit `mov dst, [base + idx*1]` (1-instruction byte-offset 64-bit load; idx must not be RSP)."""
+    rex = 0x48 | (((dst >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)
+    sib = ((idx & 7) << 3) | (base & 7)
+    x64_u8(mut(b), rex)
+    x64_u8(mut(b), 0x8B)
+    if (base & 7) == 5:
+        x64_u8(mut(b), _modrm(1, dst, 4))
+        x64_u8(mut(b), sib)
+        x64_u8(mut(b), 0)
+    else:
+        x64_u8(mut(b), _modrm(0, dst, 4))
+        x64_u8(mut(b), sib)
+
+
 def x64_load_indexed64(b, dst, base, idx) -> void:
     """Emit `mov dst, [base + idx*8]` (1-instruction indexed load; idx must not be RSP)."""
     rex = 0x48 | (((dst >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)

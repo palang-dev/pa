@@ -73,6 +73,7 @@ class DevOptFunc:
     var_reassigned: SymTab
     var_id: SymTab
     loop_var_mut: SymTab
+    struct_ro_var: SymTab
 
 
 @struct
@@ -80,11 +81,18 @@ class _ScanState:
     names: Vec[str_view]
     id_map: SymTab
     assigned_once: SymTab
+    root_mutated: SymTab
     first_pos: Vec[int]
     last_pos: Vec[int]
     weight: Vec[int]
     is_elig: Vec[int]
     is_f64: Vec[int]
+    is_struct: Vec[int]
+    struct_bad: Vec[int]
+    struct_src_vid: Vec[int]
+    struct_src_root: Vec[str_view]
+    clone_pos: Vec[int]
+    clone_lhs_vid: Vec[int]
     call_pos: Vec[int]
     pos: int
 
@@ -259,42 +267,84 @@ def _record_call(st, opt) -> void:
     st.pos = st.pos + 1
 
 
-def _scan_call_expr(src, ctx, ic, st, opt, nd, depth) -> void:
+def _expr_root_name(src, ctx, nid) -> str_view:
+    cur = nid
+    while cur >= 0:
+        nd = ctx.nodes[cur]
+        tg = int(nd.tag)
+        if tg == ND_NAME:
+            return _ots(src, ctx, int(nd.tok_idx))
+        if tg == ND_ATTR or tg == ND_SUBSCRIPT:
+            cur = int(nd.a)
+        else:
+            return ""
+    return ""
+
+
+def _mark_root_mut(src, ctx, st, nid) -> void:
+    rnm = _expr_root_name(src, ctx, nid)
+    if len(rnm) > 0:
+        sym_set(mut(st.root_mutated), rnm, 1)
+
+
+def _is_mut_method(meth) -> bool:
+    if meth == "append" or meth == "pop" or meth == "clear":
+        return True
+    return meth == "set" or meth == "delete" or meth == "reserve"
+
+
+def _classify_call_name(src, ctx, ic, st, call_nid, nd, cnm) -> int:
+    """Return bitmask: 1=pure_vec_bi, 2=no_call, 4=pre_call, 8=arg_allow_ro."""
+    flags = 0
+    if _is_pure_vec_builtin(cnm):
+        flags = flags | 1
+    if _is_no_call_builtin(cnm):
+        flags = flags | 2
+    if cnm == "mut" and int(nd.extra_len) == 1:
+        _mark_root_mut(src=src, ctx=ctx, st=mut(st), nid=int(ctx.extra[int(nd.extra_start)]))
+    elif (cnm == "zeroize" or cnm == "copy") and int(nd.extra_len) >= 1:
+        _mark_root_mut(src=src, ctx=ctx, st=mut(st), nid=int(ctx.extra[int(nd.extra_start)]))
+    elif sym_has(ic.struct_map, cnm):
+        flags = flags | 4
+    else:
+        cty = int(ic.expr_ty[call_nid])
+        if not is_struct_ty(cty) and not is_vec_ty(cty):
+            flags = flags | 8
+    return flags
+
+
+def _scan_call_expr(src, ctx, ic, st, opt, call_nid, nd, depth) -> void:
     cal = ctx.nodes[int(nd.a)]
-    is_pure_bi = 0
-    makes_call = 1
-    pre_call = 0
+    flags = 0
     if int(cal.tag) == ND_ATTR:
         meth = _ots(src, ctx, int(cal.tok_idx))
+        if _is_mut_method(meth):
+            _mark_root_mut(src=src, ctx=ctx, st=mut(st), nid=int(cal.a))
         if (meth == "append" or meth == "pop" or meth == "clear") and int(ctx.nodes[int(cal.a)].tag) == ND_NAME:
             sym_set(mut(opt.vec_mut), _ots(src, ctx, int(ctx.nodes[int(cal.a)].tok_idx)), 1)
         if (meth == "pop" or meth == "clear") and not is_map_ty(int(ic.expr_ty[int(cal.a)])):
-            makes_call = 0
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(cal.a), depth=depth)
+            flags = flags | 2
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(cal.a), depth=depth, allow_ro=1)
     elif int(cal.tag) == ND_NAME:
-        cnm = _ots(src, ctx, int(cal.tok_idx))
-        if _is_pure_vec_builtin(cnm):
-            is_pure_bi = 1
-        if _is_no_call_builtin(cnm):
-            makes_call = 0
-        if sym_has(ic.struct_map, cnm):
-            pre_call = 1
-    if makes_call == 1 and (pre_call == 1 or int(nd.extra_len) > 1):
+        flags = _classify_call_name(src=src, ctx=ctx, ic=ic, st=mut(st), call_nid=call_nid, nd=nd, cnm=_ots(src, ctx, int(cal.tok_idx)))
+    makes_call = 1 if (flags & 2) == 0 else 0
+    if makes_call == 1 and ((flags & 4) != 0 or int(nd.extra_len) > 1):
         _record_call(mut(st), mut(opt))
+    arg_allow_ro = 1 if (flags & 8) != 0 else 0
     ex = int(nd.extra_start)
     for i in range(int(nd.extra_len)):
         aid = int(ctx.extra[ex + i])
         vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
-        if is_pure_bi == 0:
+        if (flags & 1) == 0:
             _mark_call_arg_mut(src=src, ctx=ctx, opt=mut(opt), vid=vid)
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=vid, depth=depth)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=vid, depth=depth, allow_ro=arg_allow_ro)
     if makes_call == 1:
         _record_call(mut(st), mut(opt))
 
 
 def _scan_bin_or_sub(src, ctx, ic, st, opt, nd, tg, depth) -> void:
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth, allow_ro=0)
     if tg == ND_BINOP or tg == ND_COMPARE:
         if is_str_ty(int(ic.expr_ty[int(nd.a)])) or is_str_ty(int(ic.expr_ty[int(nd.b)])):
             _record_call(mut(st), mut(opt))
@@ -306,39 +356,47 @@ def _scan_bin_or_sub(src, ctx, ic, st, opt, nd, tg, depth) -> void:
 
 def _scan_expr_list_or_ifexp(src, ctx, ic, st, opt, nd, tg, depth) -> void:
     if tg == ND_IFEXP:
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth, allow_ro=0)
         if int(nd.extra_len) > 0:
-            _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[int(nd.extra_start)]), depth=depth)
+            _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[int(nd.extra_start)]), depth=depth, allow_ro=0)
         return
     if tg == ND_LIST:
         _record_call(mut(st), mut(opt))
     ex = int(nd.extra_start)
     for i in range(int(nd.extra_len)):
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[ex + i]), depth=depth)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[ex + i]), depth=depth, allow_ro=0)
     if tg == ND_LIST:
         _record_call(mut(st), mut(opt))
 
 
-def _scan_expr(src, ctx, ic, st, opt, nid, depth) -> void:
+def _scan_expr(src, ctx, ic, st, opt, nid, depth, allow_ro) -> void:
     if nid < 0:
         return
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
     if tg == ND_NAME:
-        _touch_var(mut(st), _ots(src, ctx, int(nd.tok_idx)), depth)
+        nm = _ots(src, ctx, int(nd.tok_idx))
+        _touch_var(mut(st), nm, depth)
+        if allow_ro == 0:
+            vid = sym_get_or(st.id_map, nm, -1)
+            if vid >= 0 and st.is_struct[vid] == 1:
+                st.struct_bad[vid] = 1
         return
     if tg == ND_STR or tg == ND_BYTES:
         return
     if tg == ND_CALL:
-        _scan_call_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, depth=depth)
+        _scan_call_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), call_nid=nid, nd=nd, depth=depth)
         return
-    if tg == ND_UNARY or tg == ND_ATTR:
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+    if tg == ND_UNARY:
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
+        return
+    if tg == ND_ATTR:
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=1)
         return
     if tg == ND_SLICE:
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth, allow_ro=0)
         _record_call(mut(st), mut(opt))
         return
     if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
@@ -410,22 +468,47 @@ def _track_var_reassigned(src, ctx, st, opt, lhs_nid, tg, depth) -> void:
                 sym_set(mut(opt.var_reassigned), _ots(src, ctx, int(en.tok_idx)), 1)
 
 
+def _record_struct_assign_clone(src, ctx, st, opt, nd) -> void:
+    lnd = ctx.nodes[int(nd.a)]
+    if int(lnd.tag) == ND_NAME:
+        lvid = sym_get_or(st.id_map, _ots(src, ctx, int(lnd.tok_idx)), -1)
+        rnm = _expr_root_name(src, ctx, int(nd.b))
+        if lvid >= 0 and len(rnm) > 0:
+            st.struct_src_vid.append(lvid)
+            st.struct_src_root.append(rnm)
+            st.pos = st.pos + 1
+            st.clone_pos.append(st.pos)
+            st.clone_lhs_vid.append(lvid)
+            st.pos = st.pos + 1
+            return
+        if lvid >= 0:
+            st.struct_bad[lvid] = 1
+    _record_call(mut(st), mut(opt))
+
+
 def _scan_assign_stmt(src, ctx, ic, st, opt, nd, tg, depth) -> void:
     _track_var_reassigned(src=src, ctx=ctx, st=mut(st), opt=mut(opt), lhs_nid=int(nd.a), tg=tg, depth=depth)
     if depth > 0:
         _mark_lhs_mut(src=src, ctx=ctx, opt=mut(opt), lhs_nid=int(nd.a), mark_vec=1 if tg == ND_ASSIGN else 0)
     if tg == ND_ASSIGN:
         _record_assign_vec_info(src=src, ctx=ctx, ic=ic, st=st, opt=mut(opt), nd=nd, depth=depth)
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth)
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=depth, allow_ro=0)
     if tg == ND_ASSIGN:
         rty = int(ic.expr_ty[int(nd.b)])
         rtg = int(ctx.nodes[int(nd.b)].tag)
-        if (rtg == ND_NAME or rtg == ND_ATTR or rtg == ND_SUBSCRIPT) and (is_vec_ty(rty) or is_struct_ty(rty) or rty == TY_BYTES):
-            _record_call(mut(st), mut(opt))
+        if rtg == ND_NAME or rtg == ND_ATTR or rtg == ND_SUBSCRIPT:
+            if is_struct_ty(rty):
+                _record_struct_assign_clone(src=src, ctx=ctx, st=mut(st), opt=mut(opt), nd=nd)
+            elif is_vec_ty(rty) or rty == TY_BYTES:
+                _record_call(mut(st), mut(opt))
     elif is_str_ty(int(ic.expr_ty[int(nd.a)])):
         _record_call(mut(st), mut(opt))
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
     lnd = ctx.nodes[int(nd.a)]
+    if int(lnd.tag) == ND_NAME:
+        _touch_var(mut(st), _ots(src, ctx, int(lnd.tok_idx)), depth)
+        return
+    _mark_root_mut(src=src, ctx=ctx, st=mut(st), nid=int(nd.a))
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
     if int(lnd.tag) == ND_SUBSCRIPT and int(ic.expr_ty[int(lnd.a)]) == TY_VEC_BASE + TY_U8:
         _record_call(mut(st), mut(opt))
 
@@ -439,7 +522,7 @@ def _scan_block(src, ctx, ic, st, opt, ex_start, ex_len, depth) -> void:
             _scan_assign_stmt(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, tg=tg, depth=depth)
         elif tg == ND_EXPR_STMT or tg == ND_RETURN:
             if int(nd.a) >= 0:
-                _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+                _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
         elif tg == ND_IF:
             _scan_if(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, depth=depth)
         elif tg == ND_WHILE or tg == ND_FOR:
@@ -449,7 +532,7 @@ def _scan_block(src, ctx, ic, st, opt, ex_start, ex_len, depth) -> void:
 
 
 def _scan_if(src, ctx, ic, st, opt, nd, depth) -> void:
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth)
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=depth, allow_ro=0)
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth)
     if int(nd.b) >= 0:
         eb = ctx.nodes[int(nd.b)]
@@ -462,9 +545,9 @@ def _scan_if(src, ctx, ic, st, opt, nd, depth) -> void:
 def _scan_loop(src, ctx, ic, st, opt, nd, depth) -> void:
     nd_depth = depth + 1
     lstart = st.pos
-    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=nd_depth)
+    _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.a), depth=nd_depth, allow_ro=0)
     if int(nd.b) >= 0 and int(nd.tag) == ND_FOR:
-        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=nd_depth)
+        _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(nd.b), depth=nd_depth, allow_ro=0)
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=nd_depth)
     lend = st.pos
     # Extend any variable live across this loop to cover the full loop back-edge
@@ -577,6 +660,21 @@ def _assign_lsra_regs(st, opt, pcount) -> void:
     opt.all_in_regs = all_reg
 
 
+def _finalize_struct_ro(st, opt) -> void:
+    for k in range(len(st.struct_src_vid)):
+        v = st.struct_src_vid[k]
+        if sym_has(st.root_mutated, st.struct_src_root[k]):
+            st.struct_bad[v] = 1
+    for v in range(len(st.names)):
+        if st.is_struct[v] == 1 and st.struct_bad[v] == 0 and not sym_has(st.root_mutated, st.names[v]):
+            sym_set(mut(opt.struct_ro_var), st.names[v], 1)
+    for k in range(len(st.clone_pos)):
+        lv = st.clone_lhs_vid[k]
+        if lv < 0 or not sym_has(opt.struct_ro_var, st.names[lv]):
+            opt.is_leaf = 0
+            st.call_pos.append(st.clone_pos[k])
+
+
 def opt_new() -> DevOptFunc:
     return DevOptFunc(
         var_reg=sym_new(32),
@@ -591,11 +689,12 @@ def opt_new() -> DevOptFunc:
         var_reassigned=sym_new(32),
         var_id=sym_new(32),
         loop_var_mut=sym_new(32),
+        struct_ro_var=sym_new(16),
     )
 
 
 def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
-    """Run LSRA (GPR + XMM) + Leaf + Vec BCE safety analysis for function `fi` into reusable `opt`."""
+    """Run LSRA (GPR + XMM) + Leaf + Vec BCE + Zero-Copy Struct RO analysis for function `fi`."""
     sym_clear(mut(opt.var_reg))
     sym_clear(mut(opt.var_xmm))
     sym_clear(mut(opt.vec_mut))
@@ -604,6 +703,7 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
     sym_clear(mut(opt.var_reassigned))
     sym_clear(mut(opt.var_id))
     sym_clear(mut(opt.loop_var_mut))
+    sym_clear(mut(opt.struct_ro_var))
     opt.used_mask = 0
     opt.is_leaf = 1
     opt.all_in_regs = 0
@@ -612,11 +712,18 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
         names=[],
         id_map=sym_new(32),
         assigned_once=sym_new(32),
+        root_mutated=sym_new(32),
         first_pos=[],
         last_pos=[],
         weight=[],
         is_elig=[],
         is_f64=[],
+        is_struct=[],
+        struct_bad=[],
+        struct_src_vid=[],
+        struct_src_root=[],
+        clone_pos=[],
+        clone_lhs_vid=[],
         call_pos=[],
         pos=0,
     )
@@ -637,6 +744,8 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.weight.append(2)
             st.is_elig.append(1)
             st.is_f64.append(1 if int(pr.ty) == TY_F64 else 0)
+            st.is_struct.append(0)
+            st.struct_bad.append(1)
     li = int(ic.fn_local_head[fi])
     while li >= 0:
         loc = ic.locals[li]
@@ -651,9 +760,12 @@ def opt_analyze_func_into(src, ctx, ic, fi, opt) -> void:
             st.weight.append(0)
             st.is_elig.append(1)
             st.is_f64.append(1 if int(loc.ty) == TY_F64 else 0)
+            st.is_struct.append(1 if is_struct_ty(int(loc.ty)) else 0)
+            st.struct_bad.append(0)
         li = int(ic.local_next[li])
     fnd = ctx.nodes[int(sig.node_id)]
     _scan_block(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount, depth=0)
+    _finalize_struct_ro(st=mut(st), opt=mut(opt))
     _assign_lsra_regs(st=st, opt=mut(opt), pcount=pcount)
 
 

@@ -21,6 +21,7 @@ from libpa.io import fs_exists
 from libpa.map import map_int_int, map_str_int
 from libpa.path import path_dirname, path_join
 from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign, check_iter_mutation, check_parallel_races
+from pa_tables import sym_clear, sym_has, sym_new, sym_set
 from pa_ast import (
     KW_AS,
     ND_ANN_ASSIGN,
@@ -991,9 +992,9 @@ def _collect_plain_import_globals(src, ctx, nd, globals_map) -> void:
         while eti + 1 < nt and int(ctx.toks[eti].kind) == TK_DOT and int(ctx.toks[eti + 1].kind) == TK_IDENT:
             eti = eti + 2
         if eti + 1 < nt and int(ctx.toks[eti].kind) == KW_AS and int(ctx.toks[eti + 1].kind) == TK_IDENT:
-            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=eti + 1), 1)
+            sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=eti + 1), 1)
         else:
-            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=ti0), 1)
+            sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=ti0), 1)
 
 
 def _collect_from_import_globals(src, ctx, nd, globals_map) -> bool:
@@ -1004,9 +1005,9 @@ def _collect_from_import_globals(src, ctx, nd, globals_map) -> bool:
         if int(ctx.toks[sti].kind) == TK_STAR:
             return True
         if sti + 2 < nt and int(ctx.toks[sti + 1].kind) == KW_AS and int(ctx.toks[sti + 2].kind) == TK_IDENT:
-            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=sti + 2), 1)
+            sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=sti + 2), 1)
         else:
-            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=sti), 1)
+            sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=sti), 1)
     return False
 
 
@@ -1018,11 +1019,11 @@ def _collect_mod_globals(src, ctx, mod_nd, globals_map) -> bool:
         nd = ctx.nodes[sid]
         tg = int(nd.tag)
         if tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
-            globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+            sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
         elif tg == ND_ASSIGN:
             tnd = ctx.nodes[int(nd.a)]
             if int(tnd.tag) == ND_NAME:
-                globals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(tnd.tok_idx)), 1)
+                sym_set(mut(globals_map), tok_text(src=src, ctx=ctx, tok_idx=int(tnd.tok_idx)), 1)
         elif tg == ND_IMPORT:
             _collect_plain_import_globals(src=src, ctx=ctx, nd=nd, globals_map=mut(globals_map))
         elif tg == ND_IMPORT_FROM:
@@ -1037,21 +1038,21 @@ def _bind_target_locals(src, ctx, nid, locals_map) -> void:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
     if tg == ND_NAME:
-        locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+        sym_set(mut(locals_map), tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
     elif tg == ND_TUPLE or tg == ND_LIST:
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
             _bind_target_locals(src=src, ctx=ctx, nid=int(ctx.extra[ex + i]), locals_map=mut(locals_map))
 
 
-def _collect_func_locals(src, ctx, fn_nid, locals_map) -> void:
+def _collect_func_locals(src, ctx, fn_nid, locals_map, stack) -> void:
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
     for i in range(pcount):
         pnd = ctx.nodes[int(ctx.extra[ex + i])]
-        locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(pnd.tok_idx)), 1)
-    stack = [0] * 0
+        sym_set(mut(locals_map), tok_text(src=src, ctx=ctx, tok_idx=int(pnd.tok_idx)), 1)
+    stack.clear()
     for i in range(pcount, int(fn.extra_len)):
         stack.append(int(ctx.extra[ex + i]))
     while len(stack) > 0:
@@ -1061,7 +1062,7 @@ def _collect_func_locals(src, ctx, fn_nid, locals_map) -> void:
         if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN or tg == ND_ANN_ASSIGN or tg == ND_FOR:
             _bind_target_locals(src=src, ctx=ctx, nid=int(nd.a), locals_map=mut(locals_map))
         elif tg == ND_FUNC_DEF or tg == ND_STRUCT_DEF:
-            locals_map.set(tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
+            sym_set(mut(locals_map), tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
             continue
         push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
 
@@ -1081,14 +1082,14 @@ def _push_assign_target_reads(ctx, tnid, stack) -> void:
     stack.append(tnid)
 
 
-def check_func_undef_names(src, ctx, vctx, fn_nid, globals_map) -> void:
-    locals_map = map_str_int()
-    _collect_func_locals(src=src, ctx=ctx, fn_nid=fn_nid, locals_map=mut(locals_map))
-    seen = map_str_int()
+def check_func_undef_names(src, ctx, vctx, fn_nid, globals_map, locals_map, seen, stack) -> void:
+    sym_clear(mut(locals_map))
+    sym_clear(mut(seen))
+    _collect_func_locals(src=src, ctx=ctx, fn_nid=fn_nid, locals_map=mut(locals_map), stack=mut(stack))
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
-    stack = [0] * 0
+    stack.clear()
     for i in range(pcount, int(fn.extra_len)):
         stack.append(int(ctx.extra[ex + i]))
     while len(stack) > 0:
@@ -1099,8 +1100,8 @@ def check_func_undef_names(src, ctx, vctx, fn_nid, globals_map) -> void:
             continue
         if tg == ND_NAME:
             nm = tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx))
-            if not locals_map.has(nm) and not globals_map.has(nm) and not _is_pa_builtin(nm) and not seen.has(nm):
-                seen.set(nm, 1)
+            if not sym_has(locals_map, nm) and not sym_has(globals_map, nm) and not _is_pa_builtin(nm) and not sym_has(seen, nm):
+                sym_set(mut(seen), nm, 1)
                 emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E001, is_err=1, val_a=0)
             continue
         if tg == ND_ASSIGN:
@@ -1137,7 +1138,7 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
     compute_all_mut_masks(src=src, ctx=ctx, vctx=mut(vctx))
 
     file_dir = path_dirname(path)
-    globals_map = map_str_int()
+    globals_map = sym_new(1024)
     has_star = False
     if len(ctx.nodes) > 0:
         mod_nd = ctx.nodes[len(ctx.nodes) - 1]
@@ -1156,9 +1157,21 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
                 elif tg == ND_DICT_SET:
                     emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=sid, code_id=DG_E031, is_err=1, val_a=0)
 
+    locals_map = sym_new(64)
+    seen = sym_new(16)
+    work_stack = [0] * 0
     for fi in range(len(vctx.funcs)):
         fm = vctx.funcs[fi]
         check_one_func(src=src, ctx=ctx, vctx=mut(vctx), fm=fm)
         if not has_star:
-            check_func_undef_names(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=int(fm.node_id), globals_map=globals_map)
+            check_func_undef_names(
+                src=src,
+                ctx=ctx,
+                vctx=mut(vctx),
+                fn_nid=int(fm.node_id),
+                globals_map=globals_map,
+                locals_map=mut(locals_map),
+                seen=mut(seen),
+                stack=mut(work_stack),
+            )
     return vctx

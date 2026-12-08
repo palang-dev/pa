@@ -454,3 +454,73 @@ def main() -> int:
 """
     _assert_dual_parity(pac_mini_env, tmp_path, "stage9_opt", src)
 
+
+def test_stage10_struct_copy_elision_and_fast_map_parity(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Differential parity for Stage 10 zero-copy read-only @struct elision (with alias/mut safety) & fast Map/str_eq."""
+    src = """\
+from libpa.map import map_int_int, map_str_int
+
+@struct
+class Box:
+    a: int
+    b: int
+
+def sum_ro_boxes(arr) -> int:
+    tot = 0
+    for i in range(len(arr)):
+        bx = arr[i]
+        tot = tot + bx.a + bx.b
+    return tot
+
+def mutate_first(arr) -> void:
+    arr[0].a = 999
+
+def main() -> int:
+    # 1. Pure read-only struct borrow (zero-copy eligible)
+    arr = [Box(a=10, b=20), Box(a=30, b=40), Box(a=50, b=60)]
+    print(sum_ro_boxes(arr))
+
+    # 2. Source mutated directly after copy -> MUST preserve value semantics (clone NOT elided)
+    snap1 = arr[0]
+    arr[0].a = 777
+    print(snap1.a)
+    print(arr[0].a)
+
+    # 3. Source mutated via mut(arr) helper -> MUST preserve value semantics
+    snap2 = arr[0]
+    mutate_first(mut(arr))
+    print(snap2.a)
+    print(arr[0].a)
+
+    # 4. Copy mutated locally -> independent value copy
+    c1 = Box(a=5, b=6)
+    c2 = c1
+    c2.b = 88
+    print(c1.b)
+    print(c2.b)
+
+    # 5. Fast leaf Map[int, int] (empty lookup, insert, overwrite, delete + tombstone probe)
+    mi = map_int_int()
+    print(mi.get(42, -1))
+    for k in range(32):
+        mi.set(k * 7, k * k + 1)
+    mi.delete(14)
+    mi.set(14, 1234)
+    s_i = 0
+    for k in range(32):
+        s_i = s_i + mi.get(k * 7, 0)
+    print(s_i)
+
+    # 6. Fast Map[str, int] + __rt_str_eq (ptr-eq, short, long >=16B keys)
+    ms = map_str_int()
+    print(ms.has("absent"))
+    k1 = "short"
+    k2 = "a_longer_key_over_sixteen_bytes_12345"
+    ms.set(k1, 11)
+    ms.set(k2, 22)
+    ms.set("short", 33)
+    print(ms.get(k1, 0) + ms.get(k2, 0) + ms.get("a_longer_key_over_sixteen_bytes_12345", 0))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage10_ro_map", src)
+

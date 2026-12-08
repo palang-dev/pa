@@ -1437,7 +1437,14 @@ def _emit_dev_builtin_call(src, ctx, ic, dcg, nd) -> int:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
         return 1
     if cnm == "len":
-        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(ctx.extra[ex]))
+        a0 = int(ctx.extra[ex])
+        a0nd = ctx.nodes[a0]
+        if int(a0nd.tag) == ND_NAME:
+            r = _var_gpr(dcg, _ts(src, ctx, int(a0nd.tok_idx)))
+            if r >= 0:
+                x64_load_mem64(mut(dcg.buf), RAX, r, 8)
+                return 1
+        emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=a0)
         x64_load_mem64(mut(dcg.buf), RAX, RAX, 8)
         return 1
     if _emit_dev_cast_or_math(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), cnm=cnm, ex=ex, nargs=nargs) == 1:
@@ -2125,6 +2132,12 @@ def _emit_dev_attr_read(src, ctx, ic, dcg, nd) -> void:
     bt = int(ic.expr_ty[int(nd.a)])
     st_id = bt - TY_STRUCT_BASE
     fidx = lookup_field_idx(src=src, ic=ic, st_id=st_id, fname=_ts(src, ctx, int(nd.tok_idx)))
+    and0 = ctx.nodes[int(nd.a)]
+    if int(and0.tag) == ND_NAME:
+        r = _var_gpr(dcg, _ts(src, ctx, int(and0.tok_idx)))
+        if r >= 0:
+            x64_load_mem64(mut(dcg.buf), RAX, r, fidx * 8)
+            return
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
     x64_load_mem64(mut(dcg.buf), RAX, RAX, fidx * 8)
 
@@ -2426,7 +2439,9 @@ def _emit_dev_assign(src, ctx, ic, dcg, nd) -> void:
             x64_mov_rr(mut(dcg.buf), RDI, RAX)
             x64_call_name(mut(dcg.buf), "__rt_vec_clone")
         elif is_struct_ty(rty):
-            _emit_struct_clone_rax(ic=ic, dcg=mut(dcg), st_id=rty - TY_STRUCT_BASE)
+            skip_clone = dcg.inl_depth == 0 and int(lnd.tag) == ND_NAME and sym_has(dcg.opt.struct_ro_var, _ts(src, ctx, int(lnd.tok_idx)))
+            if not skip_clone:
+                _emit_struct_clone_rax(ic=ic, dcg=mut(dcg), st_id=rty - TY_STRUCT_BASE)
     _store_target_from_rax(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), tnid=int(nd.a), rty=rty)
 
 
