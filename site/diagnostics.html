@@ -217,7 +217,7 @@
               "name": "What does Pa Programming Language (palang) compiler PA_E061 (Cyclomatic complexity above 18 (hard cap)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`). Fix: Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity <= 18; soft warning > 10)."
+                "text": "A function exceeds the hard cap of cyclomatic complexity 18 (> 10 emits soft warning `PA_W061`; flat `if`/`elif`/`else` dispatch chains are exempt). Fix: Reduce nested branches/loops with guard clauses or helpers (hard cap cyclomatic complexity <= 18; soft warning > 10; flat if/elif/else chains are exempt)."
               }
             },
             {
@@ -253,7 +253,7 @@
               "name": "What does Pa Programming Language (palang) compiler PA_E072 (String temporary in an expression) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A String temporary (concatenation or String-returning call) is used directly as a call argument, operand or index, so nothing owns and frees it. Fix: Bind the String temporary to a local first (tmp = a + b; f(tmp)) so RAII frees it."
+                "text": "A String temporary (concatenation or String-returning call) is used directly as a call argument, operand or index, so nothing owns and frees it. Fix: Bind the owned temporary to a local first (tmp = expr; use(tmp)) so RAII frees it, or run `pac check --fix` to auto-extract."
               }
             },
             {
@@ -415,7 +415,7 @@
               "name": "What does Pa Programming Language (palang) compiler PA_W061 (Cyclomatic complexity above 10 (soft warning)) mean and how do I fix it?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error). Fix: Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; error under --strict)."
+                "text": "A function has cyclomatic complexity 11–18 (soft readability warning; > 18 becomes hard error `PA_E061`, flat `if`/`elif`/`else` dispatch chains are exempt, and `--strict` promotes this warning to an error). Fix: Consider simplifying functions with cyclomatic complexity > 10 (hard cap > 18; flat if/elif/else chains are exempt; error under --strict)."
               }
             },
             {
@@ -1324,7 +1324,7 @@ def f(x) -&gt; int:
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#function-size</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_E061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E061" data-severity="error" data-category="readability" data-search="pa_e061 cyclomatic complexity above 18 (hard cap) readability a function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `pa_w061`).">
+        <section id="PA_E061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_E061" data-severity="error" data-category="readability" data-search="pa_e061 cyclomatic complexity above 18 (hard cap) readability a function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `pa_w061`; flat `if`/`elif`/`else` dispatch chains are exempt).">
           <div class="flex flex-wrap items-center gap-3">
             <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_E061" class="hover:text-accent"><span class="font-mono text-accent">PA_E061</span> — Cyclomatic complexity above 18 (hard cap)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-red-400 border-red-400/30 bg-red-400/10 px-1.5 py-0.5 rounded">error</span>
@@ -1332,31 +1332,32 @@ def f(x) -&gt; int:
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">A function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `PA_W061`).</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function exceeds the hard cap of cyclomatic complexity 18 (&gt; 10 emits soft warning `PA_W061`; flat `if`/`elif`/`else` dispatch chains are exempt).</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Reduce branches with guard clauses / helpers (hard cap cyclomatic complexity &lt;= 18; soft warning &gt; 10).</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Reduce nested branches/loops with guard clauses or helpers (hard cap cyclomatic complexity &lt;= 18; soft warning &gt; 10; flat if/elif/else chains are exempt).</p>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-red-400 font-semibold">Triggers PA_E061</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x, y) -&gt; int:
     if x == 0:
-        x = x + 1
-    # ... 19 independent `if` branches in total (complexity &gt; 18)
+        if y == 0:
+            x = x + 1
+    # ... 10 nested `if` blocks in total (complexity &gt; 18)
     return x</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
-    if x &lt; 0 or x &gt; 18:
-        return x
-    return x + 1  # table / arithmetic instead of a branch ladder</code></pre>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x, y) -&gt; int:
+    if x == y and x &gt;= 0 and x &lt; 10:
+        return x + 1  # flat condition instead of nested branch ladder
+    return x</code></pre>
             </div>
           </div>
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#complexity</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
@@ -1499,11 +1500,11 @@ def f(x) -&gt; int:
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Bind the String temporary to a local first (tmp = a + b; f(tmp)) so RAII frees it.</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Bind the owned temporary to a local first (tmp = expr; use(tmp)) so RAII frees it, or run `pac check --fix` to auto-extract.</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Avoid</div>
-            <ul class="text-xs leading-relaxed text-ink-secondary list-disc pl-5 space-y-1"><li>Do not concatenate or return-by-call a String inside call arguments, comparisons or indexes</li></ul>
+            <ul class="text-xs leading-relaxed text-ink-secondary list-disc pl-5 space-y-1"><li>Do not concatenate or return-by-call an owned String/handle inside call arguments, comparisons or indexes</li></ul>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
@@ -2191,7 +2192,7 @@ def f(x) -&gt; int:
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#function-size</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>
         </section>
 
-        <section id="PA_W061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W061" data-severity="warning" data-category="readability" data-search="pa_w061 cyclomatic complexity above 10 (soft warning) readability a function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `pa_e061`, and `--strict` promotes this warning to an error).">
+        <section id="PA_W061" class="diag-entry scroll-mt-20 space-y-4 pt-8 border-t hairline" data-code="PA_W061" data-severity="warning" data-category="readability" data-search="pa_w061 cyclomatic complexity above 10 (soft warning) readability a function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `pa_e061`, flat `if`/`elif`/`else` dispatch chains are exempt, and `--strict` promotes this warning to an error).">
           <div class="flex flex-wrap items-center gap-3">
             <h2 class="text-xl font-semibold tracking-tight text-ink-primary"><a href="#PA_W061" class="hover:text-accent"><span class="font-mono text-accent">PA_W061</span> — Cyclomatic complexity above 10 (soft warning)</a></h2>
             <span class="font-mono text-[10px] uppercase border text-amber-300 border-amber-300/30 bg-amber-300/10 px-1.5 py-0.5 rounded">warning</span>
@@ -2199,31 +2200,32 @@ def f(x) -&gt; int:
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">Why it happens</div>
-            <p class="text-sm leading-relaxed text-ink-secondary">A function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `PA_E061`, and `--strict` promotes this warning to an error).</p>
+            <p class="text-sm leading-relaxed text-ink-secondary">A function has cyclomatic complexity 11–18 (soft readability warning; &gt; 18 becomes hard error `PA_E061`, flat `if`/`elif`/`else` dispatch chains are exempt, and `--strict` promotes this warning to an error).</p>
           </div>
           <div>
             <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted mb-1">How to fix</div>
-            <p class="text-sm leading-relaxed text-ink-primary">Consider simplifying functions with cyclomatic complexity &gt; 10 (hard cap &gt; 18; error under --strict).</p>
+            <p class="text-sm leading-relaxed text-ink-primary">Consider simplifying functions with cyclomatic complexity &gt; 10 (hard cap &gt; 18; flat if/elif/else chains are exempt; error under --strict).</p>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-red-400 font-semibold">Triggers PA_W061</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x, y) -&gt; int:
     if x == 0:
-        x = x + 1
-    # ... 11 independent `if` branches in total (complexity &gt; 10)
+        if y == 0:
+            x = x + 1
+    # ... 6 nested `if` blocks in total (complexity &gt; 10)
     return x</code></pre>
             </div>
             <div class="bg-canvas border hairline rounded-md overflow-hidden">
               <div class="px-3.5 py-2 border-b hairline flex items-center justify-between font-mono text-[11px] text-ink-muted">
                 <span class="text-[#5EEAD4] font-semibold">Fixed</span><span>main.pa</span>
               </div>
-              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x) -&gt; int:
-    if x &lt; 0 or x &gt; 10:
-        return x
-    return x + 1</code></pre>
+              <pre class="p-3.5 font-mono text-xs leading-relaxed overflow-x-auto"><code>def f(x, y) -&gt; int:
+    if x == y and x &gt;= 0 and x &lt; 6:
+        return x + 1
+    return x</code></pre>
             </div>
           </div>
           <p class="text-[11px] text-ink-muted font-mono">skill rule: <a href="https://github.com/palang-dev/pa/blob/main/skills/pa-coder/SKILL.md" class="hover:text-ink-primary underline" target="_blank" rel="noopener noreferrer">pa-coder#complexity</a> · <code>pac check --ai-diagnostic file.pa</code> returns this code with a repair ticket</p>

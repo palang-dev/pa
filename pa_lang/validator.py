@@ -89,7 +89,18 @@ def _is_guard_stmt(stmt: ast.AST, allow_loop_ctrl: bool = False) -> bool:
     )
 
 
+def _is_flat_if_body(stmts: list[ast.stmt]) -> bool:
+    """True when a branch body contains no nested control-flow statements."""
+    return not any(isinstance(s, (ast.If, ast.For, ast.While)) for s in stmts)
+
+
 def complexity(fn: ast.FunctionDef) -> int:
+    """Compute cyclomatic complexity, exempting flat `if/elif/else` dispatch branches.
+
+    Flat `if`/`elif` branches (not nested inside another `if`/`else` and containing
+    no nested `if`/`for`/`while`) do not increase structural complexity and add +0.
+    Nested branches, loops, ternaries, comprehensions, and non-guard boolean ops still count.
+    """
     c = 1
     guard_boolops: set[int] = set()
     for stmt in fn.body:
@@ -104,8 +115,28 @@ def complexity(fn: ast.FunctionDef) -> int:
                     for sub in ast.walk(stmt.test):
                         if isinstance(sub, ast.BoolOp):
                             guard_boolops.add(id(sub))
+
+    def _walk_stmts(stmts: list[ast.stmt], if_depth: int) -> None:
+        nonlocal c
+        for s in stmts:
+            if isinstance(s, ast.If):
+                if if_depth > 0 or not _is_flat_if_body(s.body):
+                    c += 1
+                _walk_stmts(s.body, if_depth + 1)
+                if s.orelse:
+                    if len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If):
+                        _walk_stmts(s.orelse, if_depth)
+                    else:
+                        _walk_stmts(s.orelse, if_depth + 1)
+            elif isinstance(s, (ast.For, ast.While)):
+                c += 1
+                _walk_stmts(s.body, if_depth)
+                if s.orelse:
+                    _walk_stmts(s.orelse, if_depth)
+
+    _walk_stmts(fn.body, 0)
     for n in walk_code(fn):
-        if isinstance(n, (ast.If, ast.For, ast.While, ast.IfExp, ast.comprehension)):
+        if isinstance(n, (ast.IfExp, ast.comprehension)):
             c += 1
         elif isinstance(n, ast.BoolOp) and id(n) not in guard_boolops:
             c += len(n.values) - 1

@@ -133,11 +133,22 @@ def test_readability_limits_two_tier_and_elif_nesting():
     hard_body = "\n".join(f"    x{i} = {i}" for i in range(92))
     d_e60 = check_source(f"def f():\n{hard_body}\n    return 0\n", "t.pa")
     assert any(d.code == "PA_E060" and d.severity == "error" for d in d_e60)
-    # Cyclomatic complexity: >10 warning, >18 hard error
-    w_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(11))
-    assert any(d.code == "PA_W061" and d.severity == "warning" for d in check_source(f"def f(a):\n{w_branches}\n    return 0\n", "t.pa"))
-    e_branches = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(19))
-    assert any(d.code == "PA_E061" and d.severity == "error" for d in check_source(f"def f(a):\n{e_branches}\n    return 0\n", "t.pa"))
+    # Flat if / elif / else chains do NOT inflate cyclomatic complexity (user rule)
+    flat_ifs = "\n".join(f"    if a == {i}:\n        return {i}" for i in range(25))
+    assert not any(d.code in ("PA_W061", "PA_E061") for d in check_source(f"def f(a):\n{flat_ifs}\n    return 0\n", "t.pa"))
+    flat_elif_25 = "    if a == 0:\n        return 0\n" + "\n".join(
+        f"    elif a == {i}:\n        return {i}" for i in range(1, 25)
+    ) + "\n    else:\n        return -1\n"
+    assert not any(d.code in ("PA_W061", "PA_E061") for d in check_source(f"def f(a):\n{flat_elif_25}", "t.pa"))
+    flat_in_loop = "def f(xs):\n    s = 0\n    for i in range(len(xs)):\n        v = xs[i]\n        if v == 0:\n            s += 1\n" + "\n".join(
+        f"        elif v == {k}:\n            s += {k}" for k in range(1, 22)
+    ) + "\n        else:\n            s -= 1\n    return s\n"
+    assert not any(d.code in ("PA_W061", "PA_E061") for d in check_source(flat_in_loop, "t.pa"))
+    # Nested branches DO count toward cyclomatic complexity: >10 warning, >18 hard error
+    w_branches = "\n".join(f"    if a == {i}:\n        if b == {i}:\n            return {i}" for i in range(6))
+    assert any(d.code == "PA_W061" and d.severity == "warning" for d in check_source(f"def f(a, b):\n{w_branches}\n    return 0\n", "t.pa"))
+    e_branches = "\n".join(f"    if a == {i}:\n        if b == {i}:\n            return {i}" for i in range(10))
+    assert any(d.code == "PA_E061" and d.severity == "error" for d in check_source(f"def f(a, b):\n{e_branches}\n    return 0\n", "t.pa"))
     # Flat elif chain stays at depth 1 (regression test for AST orelse bug)
     flat_elif = (
         "def f(a):\n    if a == 0:\n        return 0\n    elif a == 1:\n        return 1\n"
@@ -224,4 +235,96 @@ def test_guard_return_boolops_do_not_inflate_complexity():
         "    return s\n"
     )
     assert any(d.code == "PA_W061" for d in check_source(loop_heavy, "t.pa"))
+
+
+def test_undefined_identifier_pa_e001_fast_check():
+    # Missing constant / typo triggers PA_E001 at pac check time (with fuzzy suggestion)
+    src = (
+        "ND_INT = 1\n\n"
+        "def f(x) -> int:\n"
+        "    return x + ND_INT_TYPO + UNDEF_SYM\n"
+    )
+    diags = check_source(src, "t.pa")
+    e001 = [d for d in diags if d.code == "PA_E001"]
+    assert len(e001) == 2
+    assert any("ND_INT_TYPO" in d.summary and "ND_INT" in d.summary for d in e001)
+    assert any("UNDEF_SYM" in d.summary for d in e001)
+
+    # Definite assignment (PA_E088) must NOT double-report PA_E001
+    da = "def f(flag) -> int:\n    if flag:\n        val = 10\n    return val\n"
+    da_codes = codes(da)
+    assert "PA_E088" in da_codes and "PA_E001" not in da_codes
+
+
+def test_multimodule_sourcemap_diagnostics(tmp_path):
+    sub = tmp_path / "helper_mod.pa"
+    sub.write_text(
+        "# line 1\n"
+        "# line 2\n"
+        "def compute(x) -> int:\n"
+        "    return x + MISSING_CONST\n",
+        encoding="utf-8",
+    )
+    entry = tmp_path / "main_mod.pa"
+    entry.write_text(
+        "from helper_mod import compute\n\n"
+        "def main() -> int:\n"
+        "    return compute(5)\n",
+        encoding="utf-8",
+    )
+    diags = check_source(entry.read_text(encoding="utf-8"), str(entry), search_dirs=[str(tmp_path)])
+    e001 = [d for d in diags if d.code == "PA_E001" and "MISSING_CONST" in d.summary]
+    assert len(e001) == 1
+    assert e001[0].location["file"].endswith("helper_mod.pa")
+    assert e001[0].location["line"] == 4
+    assert any(l["mark"] and "MISSING_CONST" in l["text"] for l in e001[0].source_context)
+
+
+def test_disjoint_struct_field_borrow_pa_e041():
+    # Borrowing b.rodata while mutating disjoint b.code is SAFE (no PA_E041)
+    safe_src = (
+        "@struct\n"
+        "class Buf:\n"
+        "    code: Vec[int]\n"
+        "    rodata: Vec[int]\n\n"
+        "def push_code(xs) -> void:\n"
+        "    xs.append(99)\n\n"
+        "def ok() -> int:\n"
+        "    b = Buf(code=[1], rodata=[10, 20])\n"
+        "    sv = span(b.rodata, 0, 2)\n"
+        "    b.code.append(2)\n"
+        "    push_code(mut(b.code))\n"
+        "    return sv[0] + sv[1]\n"
+    )
+    assert "PA_E041" not in codes(safe_src)
+
+    # Mutating the SAME field b.rodata invalidates sv -> PA_E041
+    bad_same = (
+        "@struct\n"
+        "class Buf:\n"
+        "    code: Vec[int]\n"
+        "    rodata: Vec[int]\n\n"
+        "def bad() -> int:\n"
+        "    b = Buf(code=[1], rodata=[10, 20])\n"
+        "    sv = span(b.rodata, 0, 2)\n"
+        "    b.rodata.append(30)\n"
+        "    return sv[0]\n"
+    )
+    assert "PA_E041" in codes(bad_same)
+
+    # Passing whole mut(b) overlaps b.rodata -> PA_E041
+    bad_whole = (
+        "@struct\n"
+        "class Buf:\n"
+        "    code: Vec[int]\n"
+        "    rodata: Vec[int]\n\n"
+        "def touch(buf) -> void:\n"
+        "    buf.rodata.append(30)\n\n"
+        "def bad() -> int:\n"
+        "    b = Buf(code=[1], rodata=[10, 20])\n"
+        "    sv = span(b.rodata, 0, 2)\n"
+        "    touch(mut(b))\n"
+        "    return sv[0]\n"
+    )
+    assert "PA_E041" in codes(bad_whole)
 

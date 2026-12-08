@@ -20,7 +20,19 @@ from typing import Optional
 
 from .diagnostics import DiagnosticSink
 from .infer import _decorators, analyze
-from .types import INTRINSICS, MATH_BINARY, MATH_UNARY
+from .modules import link_modules
+from .types import (
+    INTRINSICS,
+    MATH_BINARY,
+    MATH_UNARY,
+    UNKNOWN,
+    BytesOwned,
+    HandleT,
+    StrOwned,
+    Vec,
+    has_owned_field,
+    resolve,
+)
 from .validator import MAX_POS_ARGS, Validator, default_search_dirs, walk_code
 
 MATH_BUILTINS = set(MATH_UNARY) | set(MATH_BINARY)
@@ -583,6 +595,203 @@ def _fix_vec_fixedlist_return_mismatch(
     return _apply_edits(source, edits), fixes
 
 
+def _fix_temp_raii(source: str, tree: ast.Module, filename: str, search_dirs: Optional[list]) -> tuple[str, list[dict]]:
+    """Auto-extract unbound RAII owned temporaries into explicit locals (`PA_E072`)."""
+    dirs = search_dirs if search_dirs is not None else default_search_dirs(filename)
+    sink = DiagnosticSink(source, filename)
+    try:
+        linked_tree, _imp, paw_paths = link_modules(tree, filename, dirs, sink)
+        mod = analyze(linked_tree, sink, source, filename, dirs, paw_paths=paw_paths)
+    except Exception:
+        return source, []
+
+    if not any(d.code == "PA_E072" for d in sink.items):
+        return source, []
+
+    # Map (lineno, col, end_lineno, end_col) of PA_E072 expressions from the analyzed AST
+    # back to the original parsed `tree` so edits apply cleanly to `source`.
+    e072_spans: set[tuple[int, int, int, int]] = set()
+    for fi in mod.funcs.values():
+        parents: dict[int, ast.AST] = {}
+        for n in ast.walk(fi.node):
+            for ch in ast.iter_child_nodes(n):
+                parents[id(ch)] = n
+
+        def _is_bound(node: ast.AST) -> bool:
+            par = parents.get(id(node))
+            if isinstance(par, ast.Return):
+                return True
+            if isinstance(par, ast.Assign) and par.value is node and all(isinstance(t, (ast.Name, ast.Attribute)) for t in par.targets):
+                return True
+            if isinstance(par, ast.Tuple):
+                gpar = parents.get(id(par))
+                if (
+                    isinstance(gpar, ast.Assign)
+                    and gpar.value is par
+                    and len(gpar.targets) == 1
+                    and isinstance(gpar.targets[0], ast.Tuple)
+                    and len(gpar.targets[0].elts) == len(par.elts)
+                    and all(isinstance(t, (ast.Name, ast.Attribute)) for t in gpar.targets[0].elts)
+                ):
+                    return True
+            kw_name = None
+            if isinstance(par, ast.keyword) and par.value is node:
+                kw_name = par.arg
+                par = parents.get(id(par))
+            if isinstance(par, ast.Call) and isinstance(par.func, ast.Name) and par.func.id in mod.structs:
+                st = mod.structs[par.func.id]
+                ft = st.field_type(kw_name) if kw_name is not None else None
+                if ft is None and kw_name is None:
+                    for idx, a in enumerate(par.args):
+                        if a is node and idx < len(st.fields):
+                            ft = st.fields[idx][1]
+                            break
+                rft = resolve(ft) if ft is not None else UNKNOWN
+                if isinstance(rft, (Vec, HandleT)) or has_owned_field(rft):
+                    return _is_bound(par)
+            return False
+
+        for n in ast.walk(fi.node):
+            if getattr(n, "_pa_src_file", filename) != filename:
+                continue
+            if not isinstance(n, (ast.BinOp, ast.Call)) or (isinstance(n, ast.BinOp) and not isinstance(n.op, ast.Add)):
+                continue
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "mut":
+                continue
+            nt = resolve(mod.expr_types.get(id(n), UNKNOWN))
+            if not (isinstance(nt, (StrOwned, BytesOwned, HandleT)) or has_owned_field(nt)):
+                continue
+            par = parents.get(id(n))
+            fused = isinstance(par, ast.BinOp) and isinstance(par.op, ast.Add) and isinstance(n, ast.BinOp) \
+                and isinstance(resolve(mod.expr_types.get(id(par), UNKNOWN)), StrOwned)
+            if fused or _is_bound(n):
+                continue
+            key = (
+                getattr(n, "lineno", -1),
+                getattr(n, "col_offset", -1),
+                getattr(n, "end_lineno", -1),
+                getattr(n, "end_col_offset", -1),
+            )
+            if -1 not in key:
+                e072_spans.add(key)
+
+    if not e072_spans:
+        return source, []
+
+    line_offs = _line_offsets(source)
+    lines = source.splitlines(keepends=True)
+    edits: list[tuple[int, int, str]] = []
+    fixes: list[dict] = []
+
+    def _collect_safe_temps(expr: Optional[ast.AST], out: list[ast.AST]) -> None:
+        """Collect innermost safe-to-hoist PA_E072 nodes in evaluation order (skipping short-circuit branches)."""
+        if expr is None or isinstance(expr, (ast.BoolOp, ast.IfExp)):
+            return
+        before = len(out)
+        for ch in ast.iter_child_nodes(expr):
+            _collect_safe_temps(ch, out)
+        # Only extract innermost temp per pass so nested temps never produce overlapping edits
+        if len(out) == before:
+            key = (
+                getattr(expr, "lineno", -1),
+                getattr(expr, "col_offset", -1),
+                getattr(expr, "end_lineno", -1),
+                getattr(expr, "end_col_offset", -1),
+            )
+            if key in e072_spans:
+                out.append(expr)
+
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        used_names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+        tmp_idx = 1
+
+        def _next_tmp() -> str:
+            nonlocal tmp_idx
+            while f"_pa_tmp_{tmp_idx}" in used_names:
+                tmp_idx += 1
+            nm = f"_pa_tmp_{tmp_idx}"
+            used_names.add(nm)
+            tmp_idx += 1
+            return nm
+
+        def _visit_block(stmts: list[ast.stmt]) -> None:
+            for st in stmts:
+                if isinstance(st, ast.If):
+                    _visit_block(st.body)
+                    if st.orelse:
+                        _visit_block(st.orelse)
+                    # Hoisting out of a plain `if` test (not an `elif`) is semantics-preserving
+                    if not (len(stmts) == 1 and getattr(st, "_pa_is_elif", False)):
+                        temps: list[ast.AST] = []
+                        _collect_safe_temps(st.test, temps)
+                        _emit_hoists(st, temps)
+                elif isinstance(st, (ast.For, ast.While)):
+                    _visit_block(st.body)
+                elif isinstance(st, (ast.Assign, ast.AugAssign, ast.Return, ast.Expr)):
+                    temps = []
+                    if isinstance(st, ast.Assign):
+                        _collect_safe_temps(st.value, temps)
+                    elif isinstance(st, ast.AugAssign):
+                        _collect_safe_temps(st.value, temps)
+                    elif isinstance(st, ast.Return):
+                        _collect_safe_temps(st.value, temps)
+                    elif isinstance(st, ast.Expr):
+                        _collect_safe_temps(st.value, temps)
+                    _emit_hoists(st, temps)
+
+        def _emit_hoists(st: ast.stmt, temps: list[ast.AST]) -> None:
+            if not temps:
+                return
+            st_ln = getattr(st, "lineno", None)
+            if st_ln is None or st_ln < 1 or st_ln > len(lines):
+                return
+            raw_line = lines[st_ln - 1]
+            indent = raw_line[: len(raw_line) - len(raw_line.lstrip(" \t"))]
+            insert_pos = line_offs[st_ln]
+
+            # Bare expression statement `temp_expr` -> `_pa_tmp_k = temp_expr`
+            if isinstance(st, ast.Expr) and len(temps) == 1 and temps[0] is st.value:
+                sp = _node_span(source, line_offs, temps[0])
+                if sp:
+                    nm = _next_tmp()
+                    expr_src = source[sp[0] : sp[1]]
+                    edits.append((sp[0], sp[1], f"{nm} = {expr_src}"))
+                    fixes.append({
+                        "code": "PA_E072",
+                        "line": st_ln,
+                        "description": f"bound temporary RAII expression to local `{nm}`",
+                    })
+                return
+
+            hoist_lines: list[str] = []
+            for tnode in temps:
+                sp = _node_span(source, line_offs, tnode)
+                if not sp:
+                    continue
+                nm = _next_tmp()
+                expr_src = source[sp[0] : sp[1]]
+                hoist_lines.append(f"{indent}{nm} = {expr_src}\n")
+                edits.append((sp[0], sp[1], nm))
+                fixes.append({
+                    "code": "PA_E072",
+                    "line": getattr(tnode, "lineno", st_ln),
+                    "description": f"extracted temporary RAII expression into local `{nm}`",
+                })
+            if hoist_lines:
+                edits.append((insert_pos, insert_pos, "".join(hoist_lines)))
+
+        # Mark `elif` nodes so we never hoist out of an `elif` test across the `if` branch
+        for n in ast.walk(fn):
+            if isinstance(n, ast.If) and len(n.orelse) == 1 and isinstance(n.orelse[0], ast.If):
+                n.orelse[0]._pa_is_elif = True
+
+        _visit_block(fn.body)
+
+    return _apply_edits(source, edits), fixes
+
+
 def autofix_source(source: str, filename: str = "<mem>", search_dirs: Optional[list] = None) -> tuple[str, list[dict]]:
     """Apply deterministic AST auto-fixes to `.pa` source. Returns (new_source, applied_fixes)."""
     if filename.endswith(".paw"):
@@ -604,6 +813,9 @@ def autofix_source(source: str, filename: str = "<mem>", search_dirs: Optional[l
         lambda s, t: _fix_fixed_list_mutated_as_vec(s, t),
         lambda s, t: _fix_fixed_list_return_for_vec(s, t),
         lambda s, t: _fix_vec_fixedlist_return_mismatch(s, t, filename, search_dirs),
+        lambda s, t: _fix_temp_raii(s, t, filename, search_dirs),
+        lambda s, t: _fix_temp_raii(s, t, filename, search_dirs),
+        lambda s, t: _fix_temp_raii(s, t, filename, search_dirs),
     ]
     for fn_pass in passes:
         new_src, fixes = fn_pass(cur, tree)

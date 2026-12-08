@@ -127,6 +127,8 @@ class BlockFrame:
     stmts: int
     guard_bools: int
     guard_term: int
+    if_depth: int
+    counted_if: int
 
 
 @struct
@@ -707,12 +709,32 @@ def _pop_block_on_dedent(toks, i, st) -> void:
     st.last_closed_owner = f.owner_line
 
 
+def _is_ctrl_hdr(k0) -> bool:
+    return k0 == KW_IF or k0 == KW_FOR or k0 == KW_WHILE
+
+
+def _update_cx_on_header(k0, pf, bool_ops, tern_ops, st) -> int:
+    top = len(st.frames) - 1
+    if _is_ctrl_hdr(k0) and pf.kind == BLK_IF and pf.counted_if == 0:
+        st.frames[top].counted_if = 1
+        st.cx = st.cx + 1
+    st.cx = st.cx + bool_ops + tern_ops
+    if k0 == KW_FOR or k0 == KW_WHILE:
+        st.cx = st.cx + 1
+        return 0
+    if (k0 == KW_IF or k0 == KW_ELIF) and pf.if_depth > 0:
+        st.cx = st.cx + 1
+        return 1
+    return 0
+
+
 def _push_header_block(k0, st_line, bool_ops, tern_ops, st) -> void:
     top = len(st.frames) - 1
     pf = st.frames[top]
     if k0 == KW_IF and pf.kind == BLK_ELSE:
         st.exact_ok = 0
-    st.cx = st.cx + bool_ops + tern_ops + (0 if k0 == KW_ELSE else 1)
+    new_counted = _update_cx_on_header(k0=k0, pf=pf, bool_ops=bool_ops, tern_ops=tern_ops, st=mut(st))
+    new_if_depth = pf.if_depth if (k0 == KW_FOR or k0 == KW_WHILE) else (pf.if_depth + 1)
     new_depth = pf.depth + 1
     owner_ln = st_line
     if (k0 == KW_ELIF or k0 == KW_ELSE) and (st.last_closed_kind == BLK_IF or st.last_closed_kind == BLK_LOOP):
@@ -723,7 +745,7 @@ def _push_header_block(k0, st_line, bool_ops, tern_ops, st) -> void:
         st.deep_line = owner_ln
     g_bools = bool_ops if (k0 == KW_IF and (pf.kind == BLK_FN or pf.kind == BLK_LOOP)) else 0
     new_bk = BLK_IF if (k0 == KW_IF or k0 == KW_ELIF) else (BLK_LOOP if (k0 == KW_FOR or k0 == KW_WHILE) else BLK_ELSE)
-    st.frames.append(BlockFrame(kind=new_bk, depth=new_depth, owner_line=owner_ln, stmts=0, guard_bools=g_bools, guard_term=0))
+    st.frames.append(BlockFrame(kind=new_bk, depth=new_depth, owner_line=owner_ln, stmts=0, guard_bools=g_bools, guard_term=0, if_depth=new_if_depth, counted_if=new_counted))
     st.last_closed_kind = -1
 
 
@@ -743,7 +765,7 @@ def _walk_func_body(src, toks, body_i, fn_line, name_start, name_len, init_flags
     nt = len(toks)
     i = body_i
     st = BodyState(frames=[], lines=1, cx=1, max_d=0, deep_line=fn_line, last_closed_kind=-1, last_closed_depth=0, last_closed_owner=fn_line, exact_ok=1, flags=init_flags)
-    st.frames.append(BlockFrame(kind=BLK_FN, depth=0, owner_line=fn_line, stmts=0, guard_bools=0, guard_term=0))
+    st.frames.append(BlockFrame(kind=BLK_FN, depth=0, owner_line=fn_line, stmts=0, guard_bools=0, guard_term=0, if_depth=0, counted_if=0))
 
     while i < nt:
         k = int(toks[i].kind)

@@ -339,6 +339,11 @@ def link_modules(
             src = ""
             parsed = copy.deepcopy(mod_tree)
 
+        for _n in ast.walk(parsed):
+            _n._pa_src_file = mod_path
+        if sink is not None and src:
+            sink.register_sources({mod_path: src})
+
         prefix = ""
         if not is_entry:
             prefix = f"__pa_m{counter[0]}__"
@@ -440,6 +445,9 @@ def link_modules(
             else:
                 rewritten_body.append(rewriter.visit(st))
         parsed.body = rewritten_body
+        for _n in ast.walk(parsed):
+            if not hasattr(_n, "_pa_src_file"):
+                _n._pa_src_file = mod_path
 
         visiting.pop()
         loaded[real] = rec
@@ -449,9 +457,13 @@ def link_modules(
 
     entry_rec = load_one(filename, tree, is_entry=True)
     merged_body: list[ast.stmt] = []
+    mod_sources: dict[str, str] = {}
     for dep in order:
         merged_body.extend(dep.tree.body)
+        if dep.source:
+            mod_sources[dep.path] = dep.source
     merged_body.extend(entry_rec.tree.body)
     merged = ast.Module(body=merged_body, type_ignores=[])
+    merged._pa_sources = mod_sources
     ast.fix_missing_locations(merged)
     return merged, [dep.path for dep in order], paw_paths
