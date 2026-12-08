@@ -1,0 +1,414 @@
+"""Stage 6 Bootstrap pure-Pa x86-64 `--mode dev` Function Emitter & ELF64 Driver.
+
+Handles parallel worker emission, shrink-wrapped / tail-recursive function frames,
+runtime section assembly, and final standalone ELF64 executable output.
+"""
+
+from pa_tables import sym_clear, sym_has, sym_new, sym_set
+from pa_ast import (
+    ND_COMPARE,
+    ND_IF,
+    ND_NAME,
+    ND_RETURN,
+    TK_EQEQ,
+    TK_LE,
+    TK_LT,
+)
+from pa_dev_opt import (
+    opt_analyze_func_into,
+    opt_analyze_par_worker_into,
+    opt_compute_reachable_funcs,
+    opt_eval_const_int,
+    opt_fits_i32,
+    opt_new,
+)
+from pa_dev_json import elf64_emit_stage6h_json
+from pa_dev_map import emit_stage6j_map_and_arena_rt
+from pa_dev_mt import emit_stage12_mt_rt
+from pa_dev_state import DevCg, _alloc_anon_slot, _alloc_slot, _cs_gpr_of_slot, _store_var
+from pa_dev_check import (
+    _block_has_add_tail_rec,
+    _block_uses_rbp_slot,
+    _check_reach_fast,
+    _compute_inline_ok,
+    _detect_rt_needs,
+    _ts,
+)
+from pa_dev_proc import emit_stage6j_proc_rt
+from pa_dev_rt import elf64_emit_stage6f_rt
+from pa_dev_simd import emit_stage12_simd_rt
+from pa_dev_sys import elf64_emit_stage6g_sys
+from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
+from pa_infer import TY_VOID, is_int_ty, is_unsigned_ty
+from pa_x64_asm import (
+    CC_G,
+    CC_GE,
+    CC_NE,
+    R12,
+    R13,
+    RAX,
+    RBP,
+    RDI,
+    RDX,
+    RSI,
+    x64_add_ri,
+    x64_align_loop,
+    x64_arg_reg,
+    x64_bind_lbl,
+    x64_cmp_ri,
+    x64_cmp_rr,
+    x64_epilogue,
+    x64_jcc,
+    x64_jmp,
+    x64_load_mem64,
+    x64_mov_ri,
+    x64_mov_rr,
+    x64_new,
+    x64_new_lbl,
+    x64_patch_u32,
+    x64_pop_callee_regs,
+    x64_prologue_patchable,
+    x64_push_callee_regs,
+    x64_restore_callee_regs,
+    x64_ret,
+    x64_save_callee_regs,
+    x64_store_mem64,
+)
+from pa_dev_codegen import _emit_dev_elif, _par_worker_name, emit_dev_block
+
+
+def _unpack_par_worker_vars(src, ic, dcg, fi, vnm) -> void:
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    idx = 0
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        if pnm != vnm:
+            x64_load_mem64(mut(dcg.buf), RAX, RDX, idx * 8)
+            _store_var(mut(dcg), pnm, RAX)
+        idx = idx + 1
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        lnm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+        if lnm != vnm:
+            x64_load_mem64(mut(dcg.buf), RAX, RDX, idx * 8)
+            _store_var(mut(dcg), lnm, RAX)
+        idx = idx + 1
+        li = int(ic.local_next[li])
+
+
+def _emit_par_worker(src, ctx, ic, dcg, qi) -> void:
+    par_id = dcg.par_q_id[qi]
+    fi = dcg.par_q_fi[qi]
+    vnid = dcg.par_q_vnid[qi]
+    ex_start = dcg.par_q_exs[qi]
+    ex_len = dcg.par_q_exl[qi]
+    bs = dcg.par_q_bce_s[qi]
+    bl = dcg.par_q_bce_l[qi]
+    vnm = _ts(src, ctx, int(ctx.nodes[vnid].tok_idx))
+    wname = _par_worker_name(par_id)
+    sym_set(mut(dcg.buf.fn_offs), wname, len(dcg.buf.code))
+    sym_clear(mut(dcg.var_off))
+    sym_clear(mut(dcg.var_ty))
+    dcg.bce_var.clear()
+    dcg.bce_vec.clear()
+    dcg.bce_max.clear()
+    opt_analyze_par_worker_into(src=src, ctx=ctx, ic=ic, fi=fi, vnm=vnm, ex_start=ex_start, ex_len=ex_len, opt=mut(dcg.opt))
+    dcg.next_off = 40
+    dcg.cur_ret_ty = TY_VOID
+    dcg.cur_fn_name = ""
+    dcg.cur_fn_fi = fi
+    dcg.cur_fn_loop_lbl = -1
+    dcg.tail_acc_reg = -1
+    dcg.tail_acc_off = 0
+    dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        _alloc_slot(mut(dcg), src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)], int(pr.ty))
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        _alloc_slot(mut(dcg), src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], int(loc.ty))
+        li = int(ic.local_next[li])
+    frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
+    x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+    x64_mov_rr(mut(dcg.buf), R12, RDI)
+    x64_mov_rr(mut(dcg.buf), R13, RSI)
+    _unpack_par_worker_vars(src=src, ic=ic, dcg=mut(dcg), fi=fi, vnm=vnm)
+    for k in range(bl):
+        dcg.bce_var.append(vnm)
+        dcg.bce_vec.append(dcg.par_q_bce_vecs[bs + k])
+        dcg.bce_max.append(-1)
+    lc = x64_new_lbl(mut(dcg.buf))
+    ls = x64_new_lbl(mut(dcg.buf))
+    le = x64_new_lbl(mut(dcg.buf))
+    x64_align_loop(mut(dcg.buf), 32)
+    x64_bind_lbl(mut(dcg.buf), lc)
+    x64_cmp_rr(mut(dcg.buf), R12, R13)
+    x64_jcc(mut(dcg.buf), CC_GE, le)
+    dcg.loop_cont.append(ls)
+    dcg.loop_end.append(le)
+    emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_start, ex_len=ex_len)
+    dcg.loop_cont.pop()
+    dcg.loop_end.pop()
+    dcg.bce_var.clear()
+    dcg.bce_vec.clear()
+    dcg.bce_max.clear()
+    x64_bind_lbl(mut(dcg.buf), ls)
+    x64_add_ri(mut(dcg.buf), R12, 1)
+    x64_jmp(mut(dcg.buf), lc)
+    x64_bind_lbl(mut(dcg.buf), le)
+    x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
+    x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+    x64_epilogue(mut(dcg.buf))
+    aligned_frame = ((dcg.next_off + 15) // 16) * 16
+    x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
+
+
+def _setup_tail_rec_acc(src, ctx, ic, dcg, fi, fnm, fnd, pcount) -> void:
+    dcg.cur_fn_name = fnm
+    dcg.cur_fn_fi = fi
+    dcg.cur_fn_loop_lbl = -1
+    dcg.tail_acc_reg = -1
+    dcg.tail_acc_off = 0
+    if pcount > 6 or not is_int_ty(dcg.cur_ret_ty):
+        return
+    if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(fnd.extra_start) + pcount, ex_len=int(fnd.extra_len) - pcount) == 0:
+        return
+    for slot in range(5):
+        if (dcg.opt.used_mask & (1 << slot)) == 0:
+            dcg.opt.used_mask = dcg.opt.used_mask | (1 << slot)
+            dcg.tail_acc_reg = _cs_gpr_of_slot(slot)
+            return
+    dcg.tail_acc_off = -1
+
+
+def _try_emit_shrinkwrap_base(src, ctx, ic, dcg, sig, fnd, pcount) -> int:
+    """Emit zero-prologue fast return for `if p0 <= K: return p0` / `return C` on additive-rec fns.
+    Returns 1 if emitted (caller should skip `st0` on the first iteration via jump past `st0`)."""
+    if dcg.tail_acc_reg < 0 or pcount != 1 or int(fnd.extra_len) - pcount < 2:
+        return 0
+    pr0 = ic.params[int(sig.param_start)]
+    if not is_int_ty(int(pr0.ty)) or is_unsigned_ty(int(pr0.ty)):
+        return 0
+    pnm = src[int(pr0.name_start):int(pr0.name_start) + int(pr0.name_len)]
+    st0 = ctx.nodes[int(ctx.extra[int(fnd.extra_start) + pcount])]
+    if int(st0.tag) != ND_IF or int(st0.b) >= 0 or int(st0.extra_len) != 1:
+        return 0
+    cnd = ctx.nodes[int(st0.a)]
+    if int(cnd.tag) != ND_COMPARE or int(cnd.tok_idx) < 0:
+        return 0
+    opk = int(ctx.toks[int(cnd.tok_idx)].kind)
+    if opk != TK_LE and opk != TK_LT and opk != TK_EQEQ:
+        return 0
+    ca = ctx.nodes[int(cnd.a)]
+    if int(ca.tag) != ND_NAME or _ts(src, ctx, int(ca.tok_idx)) != pnm:
+        return 0
+    ok_k = [0]
+    kv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(cnd.b), ok=mut(ok_k))
+    if ok_k[0] == 0 or not opt_fits_i32(kv):
+        return 0
+    ret_nd = ctx.nodes[int(ctx.extra[int(st0.extra_start)])]
+    if int(ret_nd.tag) != ND_RETURN or int(ret_nd.a) < 0:
+        return 0
+    rv = ctx.nodes[int(ret_nd.a)]
+    ret_p0 = int(rv.tag) == ND_NAME and _ts(src, ctx, int(rv.tok_idx)) == pnm
+    ok_r = [0]
+    rc = 0 if ret_p0 else opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=int(ret_nd.a), ok=mut(ok_r))
+    if not ret_p0 and ok_r[0] == 0:
+        return 0
+    lbl_enter = x64_new_lbl(mut(dcg.buf))
+    x64_cmp_ri(mut(dcg.buf), RDI, kv)
+    inv_cc = CC_G if opk == TK_LE else (CC_GE if opk == TK_LT else CC_NE)
+    x64_jcc(mut(dcg.buf), inv_cc, lbl_enter)
+    if ret_p0:
+        x64_mov_rr(mut(dcg.buf), RAX, RDI)
+    else:
+        x64_mov_ri(mut(dcg.buf), RAX, rc)
+    x64_ret(mut(dcg.buf))
+    x64_bind_lbl(mut(dcg.buf), lbl_enter)
+    return 1
+
+
+def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
+    sig = ic.funcs[fi]
+    fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+    sym_set(mut(dcg.buf.fn_offs), fnm, len(dcg.buf.code))
+    sym_clear(mut(dcg.var_off))
+    sym_clear(mut(dcg.var_ty))
+    opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fi, opt=mut(dcg.opt))
+    dcg.cur_ret_ty = int(sig.ret_ty)
+    dcg.epilogue_lbl = x64_new_lbl(mut(dcg.buf))
+    ps = int(sig.param_start)
+    pcount = int(sig.param_len)
+    fnd = ctx.nodes[int(sig.node_id)]
+    _setup_tail_rec_acc(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi, fnm=fnm, fnd=fnd, pcount=pcount)
+    base_off = 40 if dcg.opt.used_mask != 0 else 0
+    dcg.next_off = base_off
+    if dcg.tail_acc_off == -1:
+        dcg.tail_acc_off = _alloc_anon_slot(mut(dcg))
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        _alloc_slot(mut(dcg), src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)], int(pr.ty))
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        _alloc_slot(mut(dcg), src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)], int(loc.ty))
+        li = int(ic.local_next[li])
+
+    ex_s = int(fnd.extra_start) + pcount
+    ex_l = int(fnd.extra_len) - pcount
+    is_frameless = (
+        dcg.opt.is_leaf == 1
+        and dcg.opt.all_in_regs == 1
+        and dcg.opt.used_mask == 0
+        and dcg.opt.has_for == 0
+        and dcg.next_off == 0
+        and pcount <= 6
+    )
+    is_lean_push = (
+        not is_frameless
+        and dcg.opt.all_in_regs == 1
+        and dcg.opt.has_for == 0
+        and dcg.tail_acc_off == 0
+        and dcg.next_off == base_off
+        and pcount <= 6
+        and not _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=dcg.inline_ok, ex_start=ex_s, ex_len=ex_l)
+    )
+    frame_imm_off = -1
+    lean_cnt = 0
+    did_sw = 0
+    if is_lean_push:
+        did_sw = _try_emit_shrinkwrap_base(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sig=sig, fnd=fnd, pcount=pcount)
+        lean_cnt = x64_push_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+    elif not is_frameless:
+        frame_imm_off = x64_prologue_patchable(mut(dcg.buf))
+        x64_save_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+    for j in range(pcount):
+        pr = ic.params[ps + j]
+        pnm = src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)]
+        if j < 6:
+            _store_var(mut(dcg), pnm, x64_arg_reg(j))
+        else:
+            x64_load_mem64(mut(dcg.buf), RAX, RBP, 16 + (j - 6) * 8)
+            _store_var(mut(dcg), pnm, RAX)
+    if dcg.tail_acc_reg >= 0:
+        x64_mov_ri(mut(dcg.buf), dcg.tail_acc_reg, 0)
+    elif dcg.tail_acc_off != 0:
+        x64_mov_ri(mut(dcg.buf), RAX, 0)
+        x64_store_mem64(mut(dcg.buf), RBP, dcg.tail_acc_off, RAX)
+    if did_sw == 1:
+        lbl_body1 = x64_new_lbl(mut(dcg.buf))
+        x64_jmp(mut(dcg.buf), lbl_body1)
+        dcg.cur_fn_loop_lbl = x64_new_lbl(mut(dcg.buf))
+        x64_bind_lbl(mut(dcg.buf), dcg.cur_fn_loop_lbl)
+        _emit_dev_elif(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), if_nid=int(ctx.extra[ex_s]))
+        x64_bind_lbl(mut(dcg.buf), lbl_body1)
+        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_s + 1, ex_len=ex_l - 1)
+    else:
+        if pcount <= 6:
+            dcg.cur_fn_loop_lbl = x64_new_lbl(mut(dcg.buf))
+            x64_bind_lbl(mut(dcg.buf), dcg.cur_fn_loop_lbl)
+        emit_dev_block(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ex_start=ex_s, ex_len=ex_l)
+    x64_bind_lbl(mut(dcg.buf), dcg.epilogue_lbl)
+    if is_frameless:
+        x64_ret(mut(dcg.buf))
+    elif is_lean_push:
+        x64_pop_callee_regs(mut(dcg.buf), dcg.opt.used_mask, lean_cnt)
+    else:
+        x64_restore_callee_regs(mut(dcg.buf), dcg.opt.used_mask)
+        x64_epilogue(mut(dcg.buf))
+        aligned_frame = ((dcg.next_off + 15) // 16) * 16
+        x64_patch_u32(mut(dcg.buf), frame_imm_off, aligned_frame)
+    qi = 0
+    while qi < len(dcg.par_q_id):
+        _emit_par_worker(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), qi=qi)
+        qi = qi + 1
+    dcg.par_q_id.clear()
+    dcg.par_q_fi.clear()
+    dcg.par_q_vnid.clear()
+    dcg.par_q_exs.clear()
+    dcg.par_q_exl.clear()
+    dcg.par_q_bce_s.clear()
+    dcg.par_q_bce_l.clear()
+    dcg.par_q_bce_vecs.clear()
+
+
+def _build_dev_fast_with_reach(src, ctx, ic, out_path, reach) -> int:
+    inl_ok = _compute_inline_ok(src=src, ctx=ctx, ic=ic, reach=reach)
+    dcg = DevCg(
+        buf=x64_new(),
+        var_off=sym_new(32),
+        var_ty=sym_new(32),
+        opt=opt_new(),
+        bce_var=[],
+        bce_vec=[],
+        bce_max=[],
+        next_off=0,
+        loop_cont=[],
+        loop_end=[],
+        epilogue_lbl=0,
+        cur_ret_ty=TY_VOID,
+        inline_ok=inl_ok,
+        inl_depth=0,
+        inl_base=[],
+        inl_names=[],
+        inl_off=[],
+        inl_ty=[],
+        inl_reg=[],
+        cur_fn_name="",
+        cur_fn_fi=-1,
+        cur_fn_loop_lbl=-1,
+        tail_acc_reg=-1,
+        tail_acc_off=0,
+        par_count=0,
+        par_q_id=[],
+        par_q_fi=[],
+        par_q_vnid=[],
+        par_q_exs=[],
+        par_q_exl=[],
+        par_q_bce_s=[],
+        par_q_bce_l=[],
+        par_q_bce_vecs=[],
+    )
+    rt_mask = _detect_rt_needs(src=src, ctx=ctx, ic=ic)
+    elf64_emit_runtime_and_start(mut(dcg.buf))
+    elf64_emit_stage6f_rt(mut(dcg.buf))
+    if (rt_mask & 1) != 0:
+        elf64_emit_stage6g_sys(mut(dcg.buf))
+    if (rt_mask & 2) != 0:
+        elf64_emit_stage6h_json(mut(dcg.buf))
+    if (rt_mask & 4) != 0:
+        emit_stage6j_map_and_arena_rt(mut(dcg.buf))
+    if (rt_mask & 8) != 0:
+        emit_stage6j_proc_rt(mut(dcg.buf))
+    if (rt_mask & 16) != 0:
+        emit_stage12_simd_rt(mut(dcg.buf))
+    if (rt_mask & 32) != 0:
+        emit_stage12_mt_rt(mut(dcg.buf))
+    for fi in range(len(ic.funcs)):
+        if reach[fi] == 1:
+            _emit_dev_func(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), fi=fi)
+    return elf64_write_executable(b=mut(dcg.buf), out_path=out_path)
+
+
+def build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
+    """Compile typed Flat AST directly to a standalone Linux x86-64 ELF64 binary."""
+    reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
+    return _build_dev_fast_with_reach(src=src, ctx=ctx, ic=ic, out_path=out_path, reach=reach)
+
+
+def try_build_dev_fast_elf64(src, ctx, ic, out_path) -> int:
+    """Check eligibility and compile in one reachability pass; return -1 if unsupported."""
+    if not sym_has(ic.fn_map, "main"):
+        return -1
+    reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
+    if _check_reach_fast(src=src, ctx=ctx, ic=ic, reach=reach) == 0:
+        return -1
+    return _build_dev_fast_with_reach(src=src, ctx=ctx, ic=ic, out_path=out_path, reach=reach)

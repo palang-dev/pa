@@ -1119,5 +1119,169 @@ def test_stage15_pac_mini_compact_diagnostics(pac_mini_env: tuple[Path, Path], t
     assert payload["errors"] >= 1 and payload["diagnostics"][0]["code"] == "PA_E031"
 
 
+def test_stage16_persistent_pool_bytes_at_and_parse_i64_slice_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Differential parity for persistent futex pool (`N>=32` & 50x reuse), zero-copy LE bytes readers, and native parse_i64_slice + SSE2 find_byte."""
+    import struct
+
+    bin_path = tmp_path / "stage16_le_records.bin"
+    payload = struct.pack(
+        "<HHHHiiiiifffddd",
+        0, 1, 0x1234, 65535,
+        0, 42, -123456, 2147483647, -2147483648,
+        0.0, 1.5, -3.25,
+        0.0, 3.141592653589793, -42.5,
+    )
+    bin_path.write_bytes(payload)
+
+    src = f"""\
+from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_u16_at
+from libpa.io import fs_mmap_ro, fs_munmap_ro
+from libpa.string import parse_i64_slice
+from libpa.vec import find_byte, sum_i64
+
+def main() -> int:
+    # 1. Persistent zero-libc futex thread pool: 50 consecutive parallel(64) dispatches + parallel(4096)
+    buf = [0] * 64
+    total_small = 0
+    for r in range(50):
+        bias = r * 3 + 1
+        for i in parallel(64):
+            buf[i] = i * 2 + bias
+        total_small += sum_i64(buf)
+    print(total_small)
+
+    big = [0] * 4096
+    for i in parallel(4096):
+        big[i] = (i * 5 + 7) % 997
+    print(sum_i64(big))
+
+    # 2. Zero-copy little-endian numeric readers over mmap bytes_view
+    v = fs_mmap_ro("{bin_path}")
+    print(len(v))
+    print(bytes_u16_at(v, 0))
+    print(bytes_u16_at(v, 2))
+    print(bytes_u16_at(v, 4))
+    print(bytes_u16_at(v, 6))
+    print(bytes_i32_at(v, 8))
+    print(bytes_i32_at(v, 12))
+    print(bytes_i32_at(v, 16))
+    print(bytes_i32_at(v, 20))
+    print(bytes_i32_at(v, 24))
+    print(int(bytes_f32_at(v, 28) * 100.0))
+    print(int(bytes_f32_at(v, 32) * 100.0))
+    print(int(bytes_f32_at(v, 36) * 100.0))
+    print(int(bytes_f64_at(v, 40) * 1000.0))
+    print(int(bytes_f64_at(v, 48) * 1000000.0))
+    print(int(bytes_f64_at(v, 56) * 100.0))
+    fs_munmap_ro(v)
+
+    # 3. Native leaf parse_i64_slice + SSE2 16B first-chunk & AVX2 32B find_byte edge cases
+    csv = "  42,-9876543210,+123,\\t0,abc,999999999999,0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ;Z"
+    p1 = find_byte(csv, ord(","), 0)
+    p2 = find_byte(csv, ord(","), p1 + 1)
+    p3 = find_byte(csv, ord(","), p2 + 1)
+    p4 = find_byte(csv, ord(","), p3 + 1)
+    p5 = find_byte(csv, ord(","), p4 + 1)
+    p6 = find_byte(csv, ord(","), p5 + 1)
+    p7 = find_byte(csv, ord(";"), p6 + 1)
+    p_miss = find_byte(csv, ord("@"), 0)
+    print(p1)
+    print(p2)
+    print(p7)
+    print(p_miss)
+    print(parse_i64_slice(csv, 0, p1))
+    print(parse_i64_slice(csv, p1 + 1, p2))
+    print(parse_i64_slice(csv, p2 + 1, p3))
+    print(parse_i64_slice(csv, p3 + 1, p4))
+    print(parse_i64_slice(csv, p4 + 1, p5))
+    print(parse_i64_slice(csv, p5 + 1, p6))
+    print(parse_i64_slice(csv, -5, 4))
+    print(parse_i64_slice(csv, p5 + 1, 9999))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage16_pool_bytes_parse", src)
+
+    from pa_lang.build import compile_pa
+
+    pa_file = tmp_path / "stage16_pool_bytes_parse.pa"
+    py_bin = tmp_path / "bin_stage16_py_compiler"
+    compile_pa(str(pa_file), out=str(py_bin), mode="prod")
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    r_fast = subprocess.run(
+        [str(tmp_path / "bin_stage16_pool_bytes_parse_fast")],
+        capture_output=True, text=True, check=True, timeout=15,
+    )
+    assert r_py.stdout == r_fast.stdout, f"Python compiler vs Fast mismatch:\\n{r_py.stdout}\\nvs\\n{r_fast.stdout}"
+
+
+def test_stage16_arm64_mmap_fstring_and_persistent_pool_codegen(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 16 ARM64 cross-compilation emits persistent futex pool (`dmb ish`), `fs_mmap_ro`, and f-strings."""
+    import struct
+
+    pac_mini_bin, ir2obj = pac_mini_env
+    src_path = tmp_path / "arm64_stage16.pa"
+    src_path.write_text(
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.vec import sum_i64\n"
+        "\n"
+        "def main() -> int:\n"
+        "    v = fs_mmap_ro(\"/tmp/nonexistent_s16.bin\")\n"
+        "    n = len(v)\n"
+        "    fs_munmap_ro(v)\n"
+        "    out = [0] * 64\n"
+        "    for i in parallel(64):\n"
+        "        out[i] = i + 1\n"
+        "    s = sum_i64(out)\n"
+        "    ok = s > 0\n"
+        "    msg = f\"n={n},s={s},ok={ok}\"\n"
+        "    print(msg)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+
+    # 1. Linux AArch64 static ELF64
+    elf_out = tmp_path / "arm64_stage16_linux"
+    r_lin = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-linux",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(elf_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_lin.returncode == 0, f"aarch64-linux build failed: {r_lin.stderr}"
+    elf_bytes = elf_out.read_bytes()
+    assert elf_bytes[:4] == b"\x7fELF", "Invalid ELF magic"
+    e_machine = struct.unpack_from("<H", elf_bytes, 18)[0]
+    assert e_machine == 183, f"Expected EM_AARCH64 (183), got {e_machine}"
+    words_lin = set(struct.unpack_from(f"<{(len(elf_bytes) - 0x100) // 4}I", elf_bytes, 0x100))
+    assert 0xD5033BBF in words_lin, "Missing `dmb ish` barrier for persistent futex pool"
+    assert 0xD2801B88 in words_lin, "Missing `mov x8, #220` (Linux AArch64 SYS_clone)"
+    assert 0xD2800C48 in words_lin, "Missing `mov x8, #98` (Linux AArch64 SYS_futex)"
+    assert 0xD2800708 in words_lin, "Missing `mov x8, #56` (Linux AArch64 SYS_openat)"
+    assert 0xD2801BC8 in words_lin, "Missing `mov x8, #222` (Linux AArch64 SYS_mmap)"
+
+    # 2. macOS Apple Silicon Mach-O64
+    macho_out = tmp_path / "arm64_stage16_macos"
+    r_mac = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-macos",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(macho_out), str(src_path),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_mac.returncode == 0, f"aarch64-macos build failed: {r_mac.stderr}"
+    mac_bytes = macho_out.read_bytes()
+    magic, cputype = struct.unpack_from("<II", mac_bytes, 0)
+    assert magic == 0xFEEDFACF, f"Expected MH_MAGIC_64, got {hex(magic)}"
+    assert cputype == 0x0100000C, f"Expected CPU_TYPE_ARM64, got {hex(cputype)}"
+
+
+
 
 

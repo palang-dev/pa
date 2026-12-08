@@ -50,6 +50,7 @@ RT_IO_ERR_LEN = 56
 RT_RAND_STATE = 64
 RT_SIMD_CAPS = 72
 RT_GLOBALS_BASE = 128
+RT_MT_POOL = 49152
 
 
 @struct
@@ -933,6 +934,40 @@ def x64_pause(b) -> void:
     """Emit x86 `pause` (`F3 90`) spin-wait hint."""
     x64_u8(mut(b), 0xF3)
     x64_u8(mut(b), 0x90)
+
+
+def x64_mfence(b) -> void:
+    """Emit x86 `mfence` (`0F AE F0`) full memory barrier."""
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xAE)
+    x64_u8(mut(b), 0xF0)
+
+
+def x64_load_indexed16z_r8_rsi(b) -> void:
+    """Emit `movzx eax, word ptr [r8 + rsi*1]` (zero-copy LE u16 load)."""
+    x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xB7)
+    x64_u8(mut(b), 0x04)
+    x64_u8(mut(b), 0x30)
+
+
+def x64_load_indexed32s_r8_rsi(b) -> void:
+    """Emit `movsxd rax, dword ptr [r8 + rsi*1]` (zero-copy LE i32 load)."""
+    x64_u8(mut(b), 0x49)
+    x64_u8(mut(b), 0x63)
+    x64_u8(mut(b), 0x04)
+    x64_u8(mut(b), 0x30)
+
+
+def x64_cvtss2sd_xmm0_r8_rsi(b) -> void:
+    """Emit `cvtss2sd xmm0, dword ptr [r8 + rsi*1]` (zero-copy LE f32 -> f64 load)."""
+    x64_u8(mut(b), 0xF3)
+    x64_u8(mut(b), 0x41)
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0x5A)
+    x64_u8(mut(b), 0x04)
+    x64_u8(mut(b), 0x30)
 
 
 def x64_rep_stosq(b) -> void:

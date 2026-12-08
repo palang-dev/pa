@@ -444,3 +444,23 @@ def write_u64_be(dst, v) -> void:
     uv = u64(v)
     write_u32_be(mut(dst), uv >> u64(32))
     write_u32_be(mut(dst), uv & u64(4294967295))
+
+
+def bytes_u16_at(buf, byte_off) -> int:
+    """Zero-copy little-endian uint16 read at `buf[byte_off..byte_off+2]`."""
+    return __pa_bytes_u16_at(buf, byte_off)
+
+
+def bytes_i32_at(buf, byte_off) -> int:
+    """Zero-copy little-endian int32 read at `buf[byte_off..byte_off+4]`."""
+    return __pa_bytes_i32_at(buf, byte_off)
+
+
+def bytes_f32_at(buf, byte_off) -> float:
+    """Zero-copy little-endian IEEE-754 float32 read at `buf[byte_off..byte_off+4]` (promoted to f64)."""
+    return __pa_bytes_f32_at(buf, byte_off)
+
+
+def bytes_f64_at(buf, byte_off) -> float:
+    """Zero-copy little-endian IEEE-754 float64 read at `buf[byte_off..byte_off+8]`."""
+    return __pa_bytes_f64_at(buf, byte_off)

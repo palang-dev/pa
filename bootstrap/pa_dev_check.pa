@@ -189,6 +189,8 @@ def _is_fast_prim(cnm) -> bool:
         return True
     if cnm == "__pa_bytes_find" or cnm == "__pa_bytes_rfind" or cnm == "__pa_io_set_err":
         return True
+    if cnm == "__pa_bytes_u16_at" or cnm == "__pa_bytes_i32_at" or cnm == "__pa_bytes_f32_at" or cnm == "__pa_bytes_f64_at":
+        return True
     if cnm == "__pa_sb_new" or cnm == "__pa_sb_push" or cnm == "__pa_sb_push_byte":
         return True
     if cnm == "__pa_sb_push_i64" or cnm == "__pa_sb_push_f64" or cnm == "__pa_sb_push_bool" or cnm == "__pa_sb_len":

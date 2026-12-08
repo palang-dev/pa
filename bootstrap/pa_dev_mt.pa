@@ -1,10 +1,14 @@
-"""Stage 12 pure-Pa Linux x86-64 zero-libc multi-threaded `parallel(n)` runtime.
+"""Stage 16 pure-Pa Linux x86-64 persistent zero-libc `futex` thread pool for `parallel(n)`.
 
-Implements `__rt_parallel_for(start=rdi, stop=rsi, fn_ptr=rdx, ctx_ptr=rcx)`
-using direct Linux syscalls (`SYS_sched_getaffinity`, `SYS_mmap`, `SYS_clone`,
-`SYS_futex`, `SYS_exit`, `SYS_munmap`) with zero `libpthread` or `libc`.
-Falls back transparently to single-threaded execution for small ranges (`N < 1024`),
-single-core hosts, or if `SYS_clone` is disallowed by container seccomp policies.
+Implements `__rt_parallel_for(start=rdi, stop=rsi, fn_ptr=rdx, ctx_ptr=rcx)` backed by
+a lazy-initialized persistent worker pool in `.bss` (`RT_MT_POOL = 49152`):
+  - Spawns `T - 1` daemon threads ONCE via `SYS_mmap` + `SYS_clone` (zero per-call
+    thread creation/teardown overhead; cleanly terminated on process `SYS_exit_group`).
+  - Uses 64-byte cache-line-isolated `done_gen[t]` slots + hybrid `pause` spin-wait
+    before `SYS_futex(FUTEX_WAIT / FUTEX_WAKE)` for microsecond dispatch latency.
+  - Lowers parallel trigger threshold to `N >= 32` (enabling low-overhead multi-core
+    for small MatVec & row loops), with automatic serial fallback for `N < 32`,
+    single-core hosts, or seccomp-restricted containers.
 """
 
 from pa_tables import sym_set
@@ -31,6 +35,7 @@ from pa_x64_asm import (
     RDX,
     RSI,
     RSP,
+    RT_MT_POOL,
     x64_add_ri,
     x64_add_rr,
     x64_and_ri,
@@ -42,18 +47,20 @@ from pa_x64_asm import (
     x64_cqo,
     x64_epilogue,
     x64_idiv,
+    x64_imul_rr,
     x64_jcc,
     x64_jmp,
     x64_lea_disp,
     x64_load_mem32s,
     x64_load_mem64,
+    x64_mfence,
+    x64_mov_data_addr,
     x64_mov_ri,
     x64_mov_rr,
     x64_new_lbl,
     x64_pause,
     x64_prologue,
     x64_restore_callee_regs,
-    x64_ret,
     x64_save_callee_regs,
     x64_shl_imm,
     x64_shr_imm,
@@ -78,7 +85,6 @@ def _emit_ncpus_helper(b) -> void:
     lbl_one = x64_new_lbl(mut(b))
     x64_cmp_ri(mut(b), RAX, 0)
     x64_jcc(mut(b), CC_LE, lbl_one)
-    # Count set bits in first 16 bytes (2 qwords at [rbp-128], [rbp-120])
     x64_mov_ri(mut(b), RAX, 0)
     x64_mov_ri(mut(b), RCX, 0)
     lbl_qw = x64_new_lbl(mut(b))
@@ -119,37 +125,26 @@ def _emit_ncpus_helper(b) -> void:
     x64_epilogue(mut(b))
 
 
-def _emit_mt_spawn_loop(b, lbl_child, lbl_run0) -> void:
-    # Frame layout in __rt_parallel_for (384 bytes):
-    #   [rbp-40..-8]:   callee-saved RBX, R12..R15
-    #   [rbp-48]:       start
-    #   [rbp-56]:       stop
-    #   [rbp-64]:       fn_ptr
-    #   [rbp-72]:       ctx_ptr
-    #   [rbp-80]:       nthreads (T)
-    #   [rbp-88]:       chunk_size
-    #   [rbp-96]:       chunk0_end
-    #   [rbp-224..-104]: worker stack bases stk[0..15] (16 * 8 = 128B)
-    #   [rbp-352..-232]: worker ctid slots ctid[0..15] (16 * 8 = 128B)
-    # R12 = worker idx t (1..T-1), R13 = cur_start
+def _emit_mt_init_pool(b, lbl_worker) -> void:
+    # Lazy 1-time pool init; RBX = RT_MT_POOL base
+    lbl_ready = x64_new_lbl(mut(b))
+    x64_load_mem64(mut(b), RAX, RBX, 0)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_ready)
+    x64_call_name(mut(b), "__rt_mt_ncpus")
+    x64_store_mem64(mut(b), RBX, 8, RAX)
+    x64_mov_ri(mut(b), RCX, 1)
+    x64_store_mem64(mut(b), RBX, 0, RCX)
+    x64_cmp_ri(mut(b), RAX, 1)
+    x64_jcc(mut(b), CC_LE, lbl_ready)
+    # Spawn workers 1..T-1 ONCE
+    x64_mov_rr(mut(b), R13, RAX)
     x64_mov_ri(mut(b), R12, 1)
-    x64_load_mem64(mut(b), R13, RBP, -96)
     lbl_sp = x64_new_lbl(mut(b))
     x64_bind_lbl(mut(b), lbl_sp)
-    x64_load_mem64(mut(b), RAX, RBP, -80)
-    x64_cmp_rr(mut(b), R12, RAX)
-    x64_jcc(mut(b), CC_GE, lbl_run0)
-    # Compute c_end = (t == T-1) ? stop : cur_start + chunk_size
-    x64_mov_rr(mut(b), R14, R13)
-    x64_load_mem64(mut(b), RCX, RBP, -88)
-    x64_add_rr(mut(b), R14, RCX)
-    x64_sub_ri(mut(b), RAX, 1)
-    lbl_notlast = x64_new_lbl(mut(b))
-    x64_cmp_rr(mut(b), R12, RAX)
-    x64_jcc(mut(b), CC_NE, lbl_notlast)
-    x64_load_mem64(mut(b), R14, RBP, -56)
-    x64_bind_lbl(mut(b), lbl_notlast)
-    # Allocate 64KB stack via SYS_mmap(9, 0, 65536, PROT_RW=3, MAP_PRIV_ANON=0x22, -1, 0)
+    x64_cmp_rr(mut(b), R12, R13)
+    x64_jcc(mut(b), CC_GE, lbl_ready)
+    # SYS_mmap(9, 0, 65536, PROT_RW=3, MAP_PRIV_ANON=0x22, -1, 0)
     x64_mov_ri(mut(b), RAX, 9)
     x64_mov_ri(mut(b), RDI, 0)
     x64_mov_ri(mut(b), RSI, 65536)
@@ -158,85 +153,155 @@ def _emit_mt_spawn_loop(b, lbl_child, lbl_run0) -> void:
     x64_mov_ri(mut(b), R8, -1)
     x64_mov_ri(mut(b), R9, 0)
     x64_syscall(mut(b))
-    # Save stk[t] at [rbp - 224 + t*8]
-    x64_lea_disp(mut(b), R8, RBP, -224)
-    x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 3)
-    x64_add_rr(mut(b), R8, R9)
-    x64_store_mem64(mut(b), R8, 0, RAX)
-    # Prepare child stack top = rax + 65504 (16B aligned) with {fn_ptr, c_start, c_end, ctx_ptr}
     x64_mov_rr(mut(b), RSI, RAX)
     x64_add_ri(mut(b), RSI, 65504)
-    x64_load_mem64(mut(b), RCX, RBP, -64)
-    x64_store_mem64(mut(b), RSI, 0, RCX)
-    x64_store_mem64(mut(b), RSI, 8, R13)
-    x64_store_mem64(mut(b), RSI, 16, R14)
-    x64_load_mem64(mut(b), RCX, RBP, -72)
-    x64_store_mem64(mut(b), RSI, 24, RCX)
-    # Set 64B cache-line-padded ctid[t] = 1 at [rbp - 1280 + t*64] (zero false sharing)
-    x64_lea_disp(mut(b), R10, RBP, -1280)
-    x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 6)
-    x64_add_rr(mut(b), R10, R9)
-    x64_mov_ri(mut(b), RCX, 1)
-    x64_store_mem32(mut(b), R10, 0, RCX)
-    # SYS_clone(56, flags=0x00210F00, child_stack=rsi, ptid=0, ctid=r10, tls=0)
+    x64_store_mem64(mut(b), RSI, 0, R12)
+    x64_store_mem64(mut(b), RSI, 8, RBX)
+    # SYS_clone(56, CLONE_VM|FS|FILES|SIGHAND|THREAD=0x00010F00, child_sp=rsi, 0, 0, 0)
     x64_mov_ri(mut(b), RAX, 56)
-    x64_mov_ri(mut(b), RDI, 0x00210F00)
+    x64_mov_ri(mut(b), RDI, 0x00010F00)
     x64_mov_ri(mut(b), RDX, 0)
+    x64_mov_ri(mut(b), R10, 0)
     x64_mov_ri(mut(b), R8, 0)
     x64_syscall(mut(b))
     x64_test_rr(mut(b), RAX, RAX)
-    x64_jcc(mut(b), CC_E, lbl_child)
-    # If clone failed (rax < 0), clear ctid[t]=0 and run chunk synchronously on main thread
-    lbl_sp_ok = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RAX, 0)
-    x64_jcc(mut(b), CC_G, lbl_sp_ok)
-    x64_lea_disp(mut(b), R10, RBP, -1280)
-    x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 6)
-    x64_add_rr(mut(b), R10, R9)
+    x64_jcc(mut(b), CC_E, lbl_worker)
+    # Record spawn_ok[t] = (rax > 0 ? 1 : 0) at [RBX + 128 + t*64 + 4]
+    x64_mov_rr(mut(b), R8, R12)
+    x64_shl_imm(mut(b), R8, 6)
+    x64_add_rr(mut(b), R8, RBX)
+    x64_add_ri(mut(b), R8, 128)
     x64_mov_ri(mut(b), RCX, 0)
-    x64_store_mem32(mut(b), R10, 0, RCX)
-    x64_mov_rr(mut(b), RDI, R13)
-    x64_mov_rr(mut(b), RSI, R14)
-    x64_load_mem64(mut(b), RDX, RBP, -72)
-    x64_load_mem64(mut(b), RAX, RBP, -64)
-    x64_call_reg(mut(b), RAX)
-    x64_bind_lbl(mut(b), lbl_sp_ok)
-    x64_mov_rr(mut(b), R13, R14)
+    lbl_sf = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RAX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_sf)
+    x64_mov_ri(mut(b), RCX, 1)
+    x64_bind_lbl(mut(b), lbl_sf)
+    x64_store_mem32(mut(b), R8, 4, RCX)
     x64_add_ri(mut(b), R12, 1)
     x64_jmp(mut(b), lbl_sp)
+    x64_bind_lbl(mut(b), lbl_ready)
 
 
-def _emit_mt_join_loop(b) -> void:
-    # Join workers 1..T-1 via SYS_futex(FUTEX_WAIT) and munmap their 64KB stacks
-    x64_mov_ri(mut(b), R12, 1)
-    lbl_jn = x64_new_lbl(mut(b))
-    lbl_jdone = x64_new_lbl(mut(b))
-    x64_bind_lbl(mut(b), lbl_jn)
-    x64_load_mem64(mut(b), RAX, RBP, -80)
-    x64_cmp_rr(mut(b), R12, RAX)
-    x64_jcc(mut(b), CC_GE, lbl_jdone)
-    x64_lea_disp(mut(b), R15, RBP, -1280)
-    x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 6)
-    x64_add_rr(mut(b), R15, R9)
-    # Hybrid spin-wait (4096 x `pause`) before falling back to kernel SYS_futex(FUTEX_WAIT)
+def _emit_mt_worker_loop(b, lbl_worker) -> void:
+    # Persistent daemon worker: [RSP+0]=t, [RSP+8]=pool_base
+    x64_bind_lbl(mut(b), lbl_worker)
+    x64_load_mem64(mut(b), R12, RSP, 0)
+    x64_load_mem64(mut(b), R13, RSP, 8)
+    x64_mov_ri(mut(b), R14, 0)
+    x64_mov_rr(mut(b), R15, R12)
+    x64_shl_imm(mut(b), R15, 6)
+    x64_add_rr(mut(b), R15, R13)
+    x64_add_ri(mut(b), R15, 128)
+    lbl_loop = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_loop)
+    # Hybrid spin (16384 x pause) before kernel SYS_futex(FUTEX_WAIT) on job_gen
     lbl_spin = x64_new_lbl(mut(b))
-    lbl_wt = x64_new_lbl(mut(b))
-    lbl_wd = x64_new_lbl(mut(b))
-    x64_mov_ri(mut(b), RCX, 4096)
+    lbl_fw = x64_new_lbl(mut(b))
+    lbl_run = x64_new_lbl(mut(b))
+    x64_mov_ri(mut(b), RCX, 16384)
     x64_bind_lbl(mut(b), lbl_spin)
-    x64_load_mem32s(mut(b), RAX, R15, 0)
-    x64_test_rr(mut(b), RAX, RAX)
-    x64_jcc(mut(b), CC_E, lbl_wd)
+    x64_load_mem32s(mut(b), RAX, R13, 64)
+    x64_cmp_rr(mut(b), RAX, R14)
+    x64_jcc(mut(b), CC_NE, lbl_run)
     x64_pause(mut(b))
     x64_sub_ri(mut(b), RCX, 1)
     x64_jcc(mut(b), CC_NE, lbl_spin)
+    x64_bind_lbl(mut(b), lbl_fw)
+    x64_load_mem32s(mut(b), RAX, R13, 64)
+    x64_cmp_rr(mut(b), RAX, R14)
+    x64_jcc(mut(b), CC_NE, lbl_run)
+    x64_lea_disp(mut(b), RDI, R13, 64)
+    x64_mov_ri(mut(b), RSI, 0)
+    x64_mov_rr(mut(b), RDX, R14)
+    x64_mov_ri(mut(b), R10, 0)
+    x64_mov_ri(mut(b), RAX, 202)
+    x64_syscall(mut(b))
+    x64_jmp(mut(b), lbl_fw)
+    x64_bind_lbl(mut(b), lbl_run)
+    x64_mov_rr(mut(b), R14, RAX)
+    # Compute slice [c_start, c_end) for worker R12
+    x64_load_mem64(mut(b), RAX, R13, 96)
+    x64_mov_rr(mut(b), RDI, R12)
+    x64_imul_rr(mut(b), RDI, RAX)
+    x64_load_mem64(mut(b), RCX, R13, 88)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_mov_rr(mut(b), RSI, RDI)
+    x64_add_rr(mut(b), RSI, RAX)
+    x64_load_mem64(mut(b), R8, R13, 8)
+    x64_sub_ri(mut(b), R8, 1)
+    lbl_nl = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R12, R8)
+    x64_jcc(mut(b), CC_NE, lbl_nl)
+    x64_load_mem64(mut(b), RSI, R13, 104)
+    x64_bind_lbl(mut(b), lbl_nl)
+    x64_load_mem64(mut(b), RDX, R13, 80)
+    x64_load_mem64(mut(b), RAX, R13, 72)
+    x64_call_reg(mut(b), RAX)
+    # Publish done_gen[t] = R14 and wake main if waiting
+    x64_mfence(mut(b))
+    x64_store_mem32(mut(b), R15, 0, R14)
+    x64_mfence(mut(b))
+    x64_mov_rr(mut(b), RDI, R15)
+    x64_mov_ri(mut(b), RSI, 1)
+    x64_mov_ri(mut(b), RDX, 1)
+    x64_mov_ri(mut(b), R10, 0)
+    x64_mov_ri(mut(b), RAX, 202)
+    x64_syscall(mut(b))
+    x64_jmp(mut(b), lbl_loop)
+
+
+def _emit_mt_join_pool(b) -> void:
+    # Wait for workers 1..R12-1 to reach done_gen[t] == R14 (or run fallback if spawn_ok==0)
+    x64_mov_ri(mut(b), R13, 1)
+    lbl_jn = x64_new_lbl(mut(b))
+    lbl_jdone = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_jn)
+    x64_cmp_rr(mut(b), R13, R12)
+    x64_jcc(mut(b), CC_GE, lbl_jdone)
+    x64_mov_rr(mut(b), R15, R13)
+    x64_shl_imm(mut(b), R15, 6)
+    x64_add_rr(mut(b), R15, RBX)
+    x64_add_ri(mut(b), R15, 128)
+    lbl_ok = x64_new_lbl(mut(b))
+    lbl_wd = x64_new_lbl(mut(b))
+    x64_load_mem32s(mut(b), RAX, R15, 4)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_ok)
+    # Seccomp fallback: run worker R13's slice synchronously
+    x64_load_mem64(mut(b), RAX, RBX, 96)
+    x64_mov_rr(mut(b), RDI, R13)
+    x64_imul_rr(mut(b), RDI, RAX)
+    x64_load_mem64(mut(b), RCX, RBX, 88)
+    x64_add_rr(mut(b), RDI, RCX)
+    x64_mov_rr(mut(b), RSI, RDI)
+    x64_add_rr(mut(b), RSI, RAX)
+    x64_mov_rr(mut(b), R8, R12)
+    x64_sub_ri(mut(b), R8, 1)
+    lbl_fnl = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R13, R8)
+    x64_jcc(mut(b), CC_NE, lbl_fnl)
+    x64_load_mem64(mut(b), RSI, RBX, 104)
+    x64_bind_lbl(mut(b), lbl_fnl)
+    x64_load_mem64(mut(b), RDX, RBX, 80)
+    x64_load_mem64(mut(b), RAX, RBX, 72)
+    x64_call_reg(mut(b), RAX)
+    x64_jmp(mut(b), lbl_wd)
+    # Hybrid spin (8192 x pause) before SYS_futex(FUTEX_WAIT) on done_gen[t]
+    x64_bind_lbl(mut(b), lbl_ok)
+    lbl_sp = x64_new_lbl(mut(b))
+    lbl_wt = x64_new_lbl(mut(b))
+    x64_mov_ri(mut(b), RCX, 8192)
+    x64_bind_lbl(mut(b), lbl_sp)
+    x64_load_mem32s(mut(b), RAX, R15, 0)
+    x64_cmp_rr(mut(b), RAX, R14)
+    x64_jcc(mut(b), CC_E, lbl_wd)
+    x64_pause(mut(b))
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_jcc(mut(b), CC_NE, lbl_sp)
     x64_bind_lbl(mut(b), lbl_wt)
     x64_load_mem32s(mut(b), RAX, R15, 0)
-    x64_test_rr(mut(b), RAX, RAX)
+    x64_cmp_rr(mut(b), RAX, R14)
     x64_jcc(mut(b), CC_E, lbl_wd)
     x64_mov_rr(mut(b), RDI, R15)
     x64_mov_ri(mut(b), RSI, 0)
@@ -246,97 +311,82 @@ def _emit_mt_join_loop(b) -> void:
     x64_syscall(mut(b))
     x64_jmp(mut(b), lbl_wt)
     x64_bind_lbl(mut(b), lbl_wd)
-    # SYS_munmap(11, stk[t], 65536)
-    x64_lea_disp(mut(b), R8, RBP, -224)
-    x64_mov_rr(mut(b), R9, R12)
-    x64_shl_imm(mut(b), R9, 3)
-    x64_add_rr(mut(b), R8, R9)
-    x64_load_mem64(mut(b), RDI, R8, 0)
-    x64_mov_ri(mut(b), RSI, 65536)
-    x64_mov_ri(mut(b), RAX, 11)
-    x64_syscall(mut(b))
-    x64_add_ri(mut(b), R12, 1)
+    x64_add_ri(mut(b), R13, 1)
     x64_jmp(mut(b), lbl_jn)
     x64_bind_lbl(mut(b), lbl_jdone)
 
 
-def emit_stage12_mt_rt(b) -> void:
-    """Emit zero-libc Linux x86-64 `__rt_parallel_for(start, stop, fn_ptr, ctx_ptr)`."""
-    _emit_ncpus_helper(mut(b))
+def _emit_parallel_for_rt(b) -> void:
+    # __rt_parallel_for(start=rdi, stop=rsi, fn_ptr=rdx, ctx_ptr=rcx) -> void
     sym_set(mut(b.fn_offs), "__rt_parallel_for", len(b.code))
-    # Quick exit if stop <= start
-    lbl_ret0 = x64_new_lbl(mut(b))
-    x64_cmp_rr(mut(b), RDI, RSI)
-    x64_jcc(mut(b), CC_GE, lbl_ret0)
-    x64_prologue(mut(b), 1280)
+    x64_prologue(mut(b), 80)
     x64_save_callee_regs(mut(b), 31)
     x64_store_mem64(mut(b), RBP, -48, RDI)
     x64_store_mem64(mut(b), RBP, -56, RSI)
     x64_store_mem64(mut(b), RBP, -64, RDX)
     x64_store_mem64(mut(b), RBP, -72, RCX)
-    # Compute N = stop - start; if N < 1024, run single-threaded directly
-    x64_mov_rr(mut(b), RBX, RSI)
-    x64_sub_rr(mut(b), RBX, RDI)
-    lbl_serial = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RBX, 1024)
-    x64_jcc(mut(b), CC_L, lbl_serial)
-    # Query ncpus via __rt_mt_ncpus
-    x64_call_name(mut(b), "__rt_mt_ncpus")
-    x64_cmp_ri(mut(b), RAX, 1)
-    x64_jcc(mut(b), CC_LE, lbl_serial)
-    lbl_tc = x64_new_lbl(mut(b))
-    x64_cmp_rr(mut(b), RAX, RBX)
-    x64_jcc(mut(b), CC_LE, lbl_tc)
-    x64_mov_rr(mut(b), RAX, RBX)
-    x64_bind_lbl(mut(b), lbl_tc)
-    x64_store_mem64(mut(b), RBP, -80, RAX)
-    # chunk_size = N // T; chunk0_end = start + chunk_size
-    x64_mov_rr(mut(b), RCX, RAX)
-    x64_mov_rr(mut(b), RAX, RBX)
-    x64_cqo(mut(b))
-    x64_idiv(mut(b), RCX)
-    x64_store_mem64(mut(b), RBP, -88, RAX)
-    x64_load_mem64(mut(b), RDX, RBP, -48)
-    x64_add_rr(mut(b), RDX, RAX)
-    x64_store_mem64(mut(b), RBP, -96, RDX)
-
-    lbl_child = x64_new_lbl(mut(b))
-    lbl_run0 = x64_new_lbl(mut(b))
-    _emit_mt_spawn_loop(b=mut(b), lbl_child=lbl_child, lbl_run0=lbl_run0)
-
-    # Main thread executes chunk 0: fn_ptr(start, chunk0_end, ctx_ptr)
-    x64_bind_lbl(mut(b), lbl_run0)
+    lbl_ret = x64_new_lbl(mut(b))
+    lbl_ser = x64_new_lbl(mut(b))
+    x64_mov_rr(mut(b), RAX, RSI)
+    x64_sub_rr(mut(b), RAX, RDI)
+    x64_cmp_ri(mut(b), RAX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_ret)
+    x64_cmp_ri(mut(b), RAX, 32)
+    x64_jcc(mut(b), CC_L, lbl_ser)
+    x64_mov_data_addr(mut(b), RBX, RT_MT_POOL)
+    lbl_worker = x64_new_lbl(mut(b))
+    _emit_mt_init_pool(mut(b), lbl_worker)
+    x64_load_mem64(mut(b), R12, RBX, 8)
+    x64_cmp_ri(mut(b), R12, 1)
+    x64_jcc(mut(b), CC_LE, lbl_ser)
+    # Publish job descriptor + increment job_gen + FUTEX_WAKE
+    x64_load_mem64(mut(b), RAX, RBP, -56)
     x64_load_mem64(mut(b), RDI, RBP, -48)
-    x64_load_mem64(mut(b), RSI, RBP, -96)
-    x64_load_mem64(mut(b), RDX, RBP, -72)
-    x64_load_mem64(mut(b), RAX, RBP, -64)
+    x64_sub_rr(mut(b), RAX, RDI)
+    x64_cqo(mut(b))
+    x64_idiv(mut(b), R12)
+    x64_store_mem64(mut(b), RBX, 96, RAX)
+    x64_store_mem64(mut(b), RBX, 88, RDI)
+    x64_load_mem64(mut(b), R8, RBP, -56)
+    x64_store_mem64(mut(b), RBX, 104, R8)
+    x64_load_mem64(mut(b), R8, RBP, -64)
+    x64_store_mem64(mut(b), RBX, 72, R8)
+    x64_load_mem64(mut(b), R8, RBP, -72)
+    x64_store_mem64(mut(b), RBX, 80, R8)
+    x64_mfence(mut(b))
+    x64_load_mem32s(mut(b), R14, RBX, 64)
+    x64_add_ri(mut(b), R14, 1)
+    x64_store_mem32(mut(b), RBX, 64, R14)
+    x64_mfence(mut(b))
+    x64_lea_disp(mut(b), RDI, RBX, 64)
+    x64_mov_ri(mut(b), RSI, 1)
+    x64_mov_ri(mut(b), RDX, 16)
+    x64_mov_ri(mut(b), R10, 0)
+    x64_mov_ri(mut(b), RAX, 202)
+    x64_syscall(mut(b))
+    # Main thread runs chunk 0 [start, start + chunk)
+    x64_load_mem64(mut(b), RDI, RBX, 88)
+    x64_load_mem64(mut(b), RSI, RBX, 96)
+    x64_add_rr(mut(b), RSI, RDI)
+    x64_load_mem64(mut(b), RDX, RBX, 80)
+    x64_load_mem64(mut(b), RAX, RBX, 72)
     x64_call_reg(mut(b), RAX)
-    _emit_mt_join_loop(mut(b))
-    lbl_ep = x64_new_lbl(mut(b))
-    x64_jmp(mut(b), lbl_ep)
-
-    # Serial fallback: fn_ptr(start, stop, ctx_ptr)
-    x64_bind_lbl(mut(b), lbl_serial)
+    _emit_mt_join_pool(mut(b))
+    x64_jmp(mut(b), lbl_ret)
+    # Serial fast-path
+    x64_bind_lbl(mut(b), lbl_ser)
     x64_load_mem64(mut(b), RDI, RBP, -48)
     x64_load_mem64(mut(b), RSI, RBP, -56)
     x64_load_mem64(mut(b), RDX, RBP, -72)
     x64_load_mem64(mut(b), RAX, RBP, -64)
     x64_call_reg(mut(b), RAX)
-    x64_bind_lbl(mut(b), lbl_ep)
+    x64_bind_lbl(mut(b), lbl_ret)
     x64_restore_callee_regs(mut(b), 31)
     x64_epilogue(mut(b))
+    _emit_mt_worker_loop(mut(b), lbl_worker)
 
-    # Child thread entry (runs on freshly mmap'd 64KB stack)
-    x64_bind_lbl(mut(b), lbl_child)
-    x64_load_mem64(mut(b), RDI, RSP, 8)
-    x64_load_mem64(mut(b), RSI, RSP, 16)
-    x64_load_mem64(mut(b), RDX, RSP, 24)
-    x64_load_mem64(mut(b), RAX, RSP, 0)
-    x64_add_ri(mut(b), RSP, 32)
-    x64_call_reg(mut(b), RAX)
-    x64_mov_ri(mut(b), RAX, 60)
-    x64_mov_ri(mut(b), RDI, 0)
-    x64_syscall(mut(b))
 
-    x64_bind_lbl(mut(b), lbl_ret0)
-    x64_ret(mut(b))
+def emit_stage12_mt_rt(b) -> void:
+    """Emit zero-libc persistent futex multi-threading runtime (`__rt_mt_ncpus`, `__rt_parallel_for`)."""
+    _emit_ncpus_helper(mut(b))
+    _emit_parallel_for_rt(mut(b))

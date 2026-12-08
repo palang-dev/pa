@@ -48,7 +48,7 @@ from pa_autofix import autofix_source, autofix_temp_raii
 from pa_borrow import check_borrow_safety, collect_entry_e072_keys
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
 from pa_codegen import emit_llvm_ir, emit_llvm_ir_mode
-from pa_dev_codegen import try_build_dev_fast_elf64
+from pa_dev_build import try_build_dev_fast_elf64
 from pa_diag_fmt import emit_check_output
 from pa_export_emit import emit_export_wrappers_c
 from pa_infer import infer_module

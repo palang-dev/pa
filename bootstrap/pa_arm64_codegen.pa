@@ -95,6 +95,8 @@ from pa_ast import (
     ND_EXPR_STMT,
     ND_FLOAT,
     ND_FOR,
+    ND_FSTR,
+    ND_FSTR_LIT,
     ND_IF,
     ND_IFEXP,
     ND_INT,
@@ -364,6 +366,8 @@ def _a64_is_fast_builtin_name(cnm) -> bool:
         return True
     if cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut" or cnm == "sqrt":
         return True
+    if cnm == "__pa_fs_mmap_ro" or cnm == "__pa_fs_munmap_ro":
+        return True
     return cnm == "dot" or cnm == "l2_sq" or cnm == "parallel"
 
 
@@ -481,8 +485,10 @@ def _a64_is_fast_expr(src, ctx, ic, nid) -> bool:
         if not _a64_is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b)):
             return False
         return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) > 0 else True
-    if tg == ND_LIST or tg == ND_TUPLE:
+    if tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
         return _a64_is_fast_expr_list(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_FSTR_LIT:
+        return True
     return False
 
 
@@ -890,6 +896,14 @@ def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
         a64_pop(mut(cg.buf), A64_X0)
         a64_bl_name(mut(cg.buf), "__rt_simd_l2_sq_f64" if cnm == "l2_sq" else "__rt_simd_dot_f64")
         return 1
+    if cnm == "__pa_fs_mmap_ro" and nargs == 1:
+        emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
+        a64_bl_name(mut(cg.buf), "__rt_fs_mmap_ro")
+        return 1
+    if cnm == "__pa_fs_munmap_ro" and nargs == 1:
+        emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
+        a64_bl_name(mut(cg.buf), "__rt_fs_munmap_ro")
+        return 1
     return 0
 
 
@@ -1053,6 +1067,74 @@ def _a64_emit_expr_ops(src, ctx, ic, cg, nd) -> void:
         a64_bind_lbl(mut(cg.buf), le)
 
 
+def _a64_unescape_fstr_ro(b, raw) -> Vec[int]:
+    start = len(b.rodata)
+    n = len(raw)
+    i = 0
+    while i < n:
+        c = int(raw[i])
+        if c == 92 and i + 1 < n:
+            nx = int(raw[i + 1])
+            if nx == 110:
+                b.rodata.append(u8(10))
+                i = i + 2
+            elif nx == 116:
+                b.rodata.append(u8(9))
+                i = i + 2
+            elif nx == 114:
+                b.rodata.append(u8(13))
+                i = i + 2
+            elif nx == 48:
+                b.rodata.append(u8(0))
+                i = i + 2
+            elif nx == 120 and i + 3 < n:
+                hi = lut_hex_val(int(raw[i + 2]))
+                lo = lut_hex_val(int(raw[i + 3]))
+                b.rodata.append(u8(((hi & 15) << 4) | (lo & 15)))
+                i = i + 4
+            else:
+                b.rodata.append(u8(nx))
+                i = i + 2
+        elif (c == 123 or c == 125) and i + 1 < n and int(raw[i + 1]) == c:
+            b.rodata.append(u8(c))
+            i = i + 2
+        else:
+            b.rodata.append(u8(c))
+            i = i + 1
+    out = [0] * 0
+    out.append(start)
+    out.append(len(b.rodata) - start)
+    return out
+
+
+def _a64_emit_fstr(src, ctx, ic, cg, nd) -> void:
+    a64_mov_ri(mut(cg.buf), A64_X0, 0)
+    a64_mov_ri(mut(cg.buf), A64_X1, 0)
+    a64_bl_name(mut(cg.buf), "__rt_str_wrap")
+    a64_push(mut(cg.buf), A64_X0)
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        cid = int(ctx.extra[ex + i])
+        cnd = ctx.nodes[cid]
+        if int(cnd.tag) == ND_FSTR_LIT:
+            info = _a64_unescape_fstr_ro(mut(cg.buf), _a64_ts(src, ctx, int(cnd.tok_idx)))
+            a64_adr_ro(mut(cg.buf), A64_X0, info[0])
+            a64_mov_ri(mut(cg.buf), A64_X1, info[1])
+            a64_bl_name(mut(cg.buf), "__rt_str_wrap")
+        else:
+            emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=cid)
+            vt = int(ic.expr_ty[cid])
+            if vt == TY_BOOL:
+                a64_bl_name(mut(cg.buf), "__rt_bool_to_str")
+            elif not is_str_ty(vt):
+                a64_bl_name(mut(cg.buf), "__rt_i64_to_str")
+        a64_mov_rr(mut(cg.buf), A64_X1, A64_X0)
+        a64_pop(mut(cg.buf), A64_X0)
+        a64_bl_name(mut(cg.buf), "__rt_str_concat")
+        a64_push(mut(cg.buf), A64_X0)
+    a64_pop(mut(cg.buf), A64_X0)
+
+
 def emit_a64_expr(src, ctx, ic, cg, nid) -> void:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
@@ -1092,6 +1174,9 @@ def emit_a64_expr(src, ctx, ic, cg, nid) -> void:
         return
     if tg == ND_CALL:
         _a64_emit_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd)
+        return
+    if tg == ND_FSTR:
+        _a64_emit_fstr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd)
         return
     if not is_float_ty(int(ic.expr_ty[nid])) and not is_str_ty(int(ic.expr_ty[nid])):
         ok_c = [0]

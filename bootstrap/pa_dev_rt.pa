@@ -33,6 +33,7 @@ from pa_x64_asm import (
     x64_call_name,
     x64_cmp_ri,
     x64_cmp_rr,
+    x64_cvtss2sd_xmm0_r8_rsi,
     x64_epilogue,
     x64_f64_to_i64_rax,
     x64_i64_to_f64_rax,
@@ -41,6 +42,8 @@ from pa_x64_asm import (
     x64_jmp,
     x64_lea_disp,
     x64_load_indexed8z,
+    x64_load_indexed16z_r8_rsi,
+    x64_load_indexed32s_r8_rsi,
     x64_load_indexed64_s1,
     x64_load_mem8z,
     x64_load_mem64,
@@ -48,10 +51,12 @@ from pa_x64_asm import (
     x64_mov_ri,
     x64_mov_ro_addr,
     x64_mov_rr,
+    x64_movq_gpr_xmm,
     x64_neg,
     x64_new_lbl,
     x64_prologue,
     x64_rep_movsb,
+    x64_ret,
     x64_shl_imm,
     x64_sse_binop,
     x64_sse_cmp,
@@ -364,34 +369,45 @@ def _emit_rt_str_eq_slice(b, lbl_cmp_loop, lbl_ne) -> void:
 
 
 def _emit_rt_sym_hash(b) -> void:
-    # __rt_sym_hash(s=rdi) -> rax: zero-frame leaf FNV-1a 63-bit non-zero hash matching pa_tables._sym_hash
+    # __rt_sym_hash(s=rdi) -> rax: zero-frame leaf 8-byte word-chunk 63-bit non-zero hash
     sym_set(mut(b.fn_offs), "__rt_sym_hash", len(b.code))
     x64_load_mem64(mut(b), R8, RDI, 0)
     x64_load_mem64(mut(b), R9, RDI, 8)
-    x64_mov_ri(mut(b), RAX, 2166136261)
-    x64_mov_ri(mut(b), R10, 16777619)
+    x64_mov_ri(mut(b), RAX, -3750763034362895579)
+    x64_mov_ri(mut(b), R10, 1099511628211)
     x64_mov_ri(mut(b), R11, 0x7FFFFFFFFFFFFFFF)
     x64_mov_ri(mut(b), RCX, 0)
+    lbl_w8 = x64_new_lbl(mut(b))
     lbl_hl = x64_new_lbl(mut(b))
     lbl_hd = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_w8)
+    x64_mov_rr(mut(b), RDX, RCX)
+    x64_add_ri(mut(b), RDX, 8)
+    x64_cmp_rr(mut(b), RDX, R9)
+    x64_jcc(mut(b), CC_G, lbl_hl)
+    x64_load_indexed64_s1(mut(b), RDX, R8, RCX)
+    x64_xor_rr(mut(b), RAX, RDX)
+    x64_imul_rr(mut(b), RAX, R10)
+    x64_add_ri(mut(b), RCX, 8)
+    x64_jmp(mut(b), lbl_w8)
     x64_bind_lbl(mut(b), lbl_hl)
     x64_cmp_rr(mut(b), RCX, R9)
     x64_jcc(mut(b), CC_GE, lbl_hd)
     x64_load_indexed8z(mut(b), RDX, R8, RCX)
     x64_xor_rr(mut(b), RAX, RDX)
     x64_imul_rr(mut(b), RAX, R10)
-    x64_u8(mut(b), 0x4C)
-    x64_u8(mut(b), 0x21)
-    x64_u8(mut(b), 0xD8)
     x64_add_ri(mut(b), RCX, 1)
     x64_jmp(mut(b), lbl_hl)
     x64_bind_lbl(mut(b), lbl_hd)
+    x64_u8(mut(b), 0x4C)
+    x64_u8(mut(b), 0x21)
+    x64_u8(mut(b), 0xD8)
     lbl_nz = x64_new_lbl(mut(b))
     x64_test_rr(mut(b), RAX, RAX)
     x64_jcc(mut(b), CC_NE, lbl_nz)
     x64_mov_ri(mut(b), RAX, 1)
     x64_bind_lbl(mut(b), lbl_nz)
-    x64_u8(mut(b), 0xC3)
+    x64_ret(mut(b))
 
 
 def _emit_rt_str_eq(b) -> void:
@@ -1063,6 +1079,149 @@ def _emit_rt_f64_floor_ceil(b) -> void:
     x64_epilogue(mut(b))
 
 
+def _emit_rt_bytes_at_readers(b) -> void:
+    # Zero-frame leaf zero-copy numeric readers: (buf=rdi, off=rsi) -> rax
+    # __rt_bytes_u16_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_u16_at", len(b.code))
+    lbl_oob16 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_L, lbl_oob16)
+    x64_mov_rr(mut(b), RAX, RSI)
+    x64_add_ri(mut(b), RAX, 2)
+    x64_load_mem64(mut(b), RCX, RDI, 8)
+    x64_cmp_rr(mut(b), RAX, RCX)
+    x64_jcc(mut(b), CC_G, lbl_oob16)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_indexed16z_r8_rsi(mut(b))
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob16)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_i32_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_i32_at", len(b.code))
+    lbl_oob32 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_L, lbl_oob32)
+    x64_mov_rr(mut(b), RAX, RSI)
+    x64_add_ri(mut(b), RAX, 4)
+    x64_load_mem64(mut(b), RCX, RDI, 8)
+    x64_cmp_rr(mut(b), RAX, RCX)
+    x64_jcc(mut(b), CC_G, lbl_oob32)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_indexed32s_r8_rsi(mut(b))
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob32)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_f32_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_f32_at", len(b.code))
+    lbl_oobf32 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_L, lbl_oobf32)
+    x64_mov_rr(mut(b), RAX, RSI)
+    x64_add_ri(mut(b), RAX, 4)
+    x64_load_mem64(mut(b), RCX, RDI, 8)
+    x64_cmp_rr(mut(b), RAX, RCX)
+    x64_jcc(mut(b), CC_G, lbl_oobf32)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_cvtss2sd_xmm0_r8_rsi(mut(b))
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oobf32)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+    # __rt_bytes_f64_at
+    sym_set(mut(b.fn_offs), "__rt_bytes_f64_at", len(b.code))
+    lbl_oobf64 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_L, lbl_oobf64)
+    x64_mov_rr(mut(b), RAX, RSI)
+    x64_add_ri(mut(b), RAX, 8)
+    x64_load_mem64(mut(b), RCX, RDI, 8)
+    x64_cmp_rr(mut(b), RAX, RCX)
+    x64_jcc(mut(b), CC_G, lbl_oobf64)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_indexed64_s1(mut(b), RAX, R8, RSI)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oobf64)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
+def _emit_rt_parse_i64_slice(b) -> void:
+    # Zero-frame leaf __rt_parse_i64_slice(buf=rdi, start=rsi, end=rdx) -> rax
+    sym_set(mut(b.fn_offs), "__rt_parse_i64_slice", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    lbl_s0 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RSI, 0)
+    x64_jcc(mut(b), CC_GE, lbl_s0)
+    x64_mov_ri(mut(b), RSI, 0)
+    x64_bind_lbl(mut(b), lbl_s0)
+    lbl_e0 = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RDX, R9)
+    x64_jcc(mut(b), CC_LE, lbl_e0)
+    x64_mov_rr(mut(b), RDX, R9)
+    x64_bind_lbl(mut(b), lbl_e0)
+    # Skip leading spaces/tabs
+    lbl_ws = x64_new_lbl(mut(b))
+    lbl_sgn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_ws)
+    x64_cmp_rr(mut(b), RSI, RDX)
+    x64_jcc(mut(b), CC_GE, lbl_sgn)
+    x64_load_indexed8z(mut(b), RCX, R8, RSI)
+    lbl_wsp = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 32)
+    x64_jcc(mut(b), CC_E, lbl_wsp)
+    x64_cmp_ri(mut(b), RCX, 9)
+    x64_jcc(mut(b), CC_NE, lbl_sgn)
+    x64_bind_lbl(mut(b), lbl_wsp)
+    x64_add_ri(mut(b), RSI, 1)
+    x64_jmp(mut(b), lbl_ws)
+    # Optional '-' / '+' sign -> R10 = neg flag
+    x64_bind_lbl(mut(b), lbl_sgn)
+    x64_mov_ri(mut(b), R10, 0)
+    x64_mov_ri(mut(b), RAX, 0)
+    lbl_ret0 = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), RSI, RDX)
+    x64_jcc(mut(b), CC_GE, lbl_ret0)
+    x64_load_indexed8z(mut(b), RCX, R8, RSI)
+    lbl_chk_p = x64_new_lbl(mut(b))
+    lbl_dig = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 45)
+    x64_jcc(mut(b), CC_NE, lbl_chk_p)
+    x64_mov_ri(mut(b), R10, 1)
+    x64_add_ri(mut(b), RSI, 1)
+    x64_jmp(mut(b), lbl_dig)
+    x64_bind_lbl(mut(b), lbl_chk_p)
+    x64_cmp_ri(mut(b), RCX, 43)
+    x64_jcc(mut(b), CC_NE, lbl_dig)
+    x64_add_ri(mut(b), RSI, 1)
+    # Tight digit loop: acc = acc * 10 + (ch - '0')
+    x64_bind_lbl(mut(b), lbl_dig)
+    x64_mov_ri(mut(b), R11, 10)
+    lbl_dl = x64_new_lbl(mut(b))
+    lbl_dn = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_dl)
+    x64_cmp_rr(mut(b), RSI, RDX)
+    x64_jcc(mut(b), CC_GE, lbl_dn)
+    x64_load_indexed8z(mut(b), RCX, R8, RSI)
+    x64_sub_ri(mut(b), RCX, 48)
+    x64_cmp_ri(mut(b), RCX, 9)
+    x64_jcc(mut(b), CC_G, lbl_dn)
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_L, lbl_dn)
+    x64_imul_rr(mut(b), RAX, R11)
+    x64_add_rr(mut(b), RAX, RCX)
+    x64_add_ri(mut(b), RSI, 1)
+    x64_jmp(mut(b), lbl_dl)
+    x64_bind_lbl(mut(b), lbl_dn)
+    x64_test_rr(mut(b), R10, R10)
+    x64_jcc(mut(b), CC_E, lbl_ret0)
+    x64_neg(mut(b), RAX)
+    x64_bind_lbl(mut(b), lbl_ret0)
+    x64_ret(mut(b))
+
+
 def elf64_emit_stage6f_rt(b) -> void:
     """Emit Stage 6f string, bytes, StrBuf, span, and SSE2 floor/ceil micro-runtime."""
     _emit_rt_print_u64(mut(b))
@@ -1079,3 +1238,5 @@ def elf64_emit_stage6f_rt(b) -> void:
     _emit_rt_parse_i64(mut(b))
     _emit_rt_bytes_from_vec_u8(mut(b))
     _emit_rt_f64_floor_ceil(mut(b))
+    _emit_rt_bytes_at_readers(mut(b))
+    _emit_rt_parse_i64_slice(mut(b))

@@ -61,13 +61,17 @@ from pa_x64_asm import (
     x64_mov_data_addr,
     x64_mov_ri,
     x64_mov_rr,
+    x64_movdqu_ld,
     x64_movq_gpr_xmm,
     x64_movq_xmm_gpr,
     x64_movsd_load,
     x64_movsd_store,
     x64_new_lbl,
+    x64_pcmpeqb_rr,
+    x64_pmovmskb,
     x64_pop,
     x64_prologue,
+    x64_punpcklqdq,
     x64_push,
     x64_rep_stosq,
     x64_restore_callee_regs,
@@ -787,52 +791,20 @@ def _emit_matmul_f64(b) -> void:
     x64_epilogue(mut(b))
 
 
-def _emit_find_byte(b) -> void:
-    # __rt_simd_find_byte(buf=rdi, target=rsi, start=rdx) -> rax (index or -1); 32B/iter AVX2
-    sym_set(mut(b.fn_offs), "__rt_simd_find_byte", len(b.code))
-    x64_load_mem64(mut(b), R8, RDI, 0)
-    x64_load_mem64(mut(b), R9, RDI, 8)
-    lbl_s0 = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RDX, 0)
-    x64_jcc(mut(b), CC_GE, lbl_s0)
-    x64_mov_ri(mut(b), RDX, 0)
-    x64_bind_lbl(mut(b), lbl_s0)
-    x64_and_ri(mut(b), RSI, 255)
-    x64_mov_rr(mut(b), RCX, R9)
-    x64_sub_rr(mut(b), RCX, RDX)
-    lbl_miss = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RCX, 0)
-    x64_jcc(mut(b), CC_LE, lbl_miss)
-    x64_mov_rr(mut(b), RDI, R8)
-    x64_add_rr(mut(b), RDI, RDX)
-    lbl_tail = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RCX, 32)
-    x64_jcc(mut(b), CC_L, lbl_tail)
-    x64_call_name(mut(b), "__rt_has_avx2_fma")
+def _emit_find_byte_sse2_probe(b, lbl_hit_sse) -> void:
+    # Broadcast RSI low byte into XMM3 (SSE2, zero vzeroupper) and probe 16B at [RDI]
+    x64_mov_ri(mut(b), RAX, 0x0101010101010101)
+    x64_imul_rr(mut(b), RAX, RSI)
+    x64_movq_xmm_gpr(mut(b), 3, RAX)
+    x64_punpcklqdq(mut(b), 3, 3)
+    x64_movdqu_ld(mut(b), 2, RDI, 0)
+    x64_pcmpeqb_rr(mut(b), 2, 3)
+    x64_pmovmskb(mut(b), RAX, 2)
     x64_test_rr(mut(b), RAX, RAX)
-    x64_jcc(mut(b), CC_E, lbl_tail)
-    x64_movq_xmm_gpr(mut(b), 0, RSI)
-    _vpbroadcastb_r(b=mut(b), yd=3, xs=0)
-    lbl_v32 = x64_new_lbl(mut(b))
-    lbl_hit_v = x64_new_lbl(mut(b))
-    x64_bind_lbl(mut(b), lbl_v32)
-    _vmovdqu_ld(b=mut(b), y=2, base=RDI, disp=0)
-    _vpcmpeqb_r(b=mut(b), yd=2, ys=2, ym=3)
-    _vpmovmskb_r(b=mut(b), gd=RAX, ym=2)
-    x64_test_rr(mut(b), RAX, RAX)
-    x64_jcc(mut(b), CC_NE, lbl_hit_v)
-    x64_add_ri(mut(b), RDI, 32)
-    x64_add_ri(mut(b), RDX, 32)
-    x64_sub_ri(mut(b), RCX, 32)
-    x64_cmp_ri(mut(b), RCX, 32)
-    x64_jcc(mut(b), CC_GE, lbl_v32)
-    x64_vzeroupper(mut(b))
-    x64_jmp(mut(b), lbl_tail)
-    x64_bind_lbl(mut(b), lbl_hit_v)
-    x64_vzeroupper(mut(b))
-    x64_bsf32(mut(b), RAX, RAX)
-    x64_add_rr(mut(b), RAX, RDX)
-    x64_ret(mut(b))
+    x64_jcc(mut(b), CC_NE, lbl_hit_sse)
+
+
+def _emit_find_byte_scalar_tail(b, lbl_tail, lbl_miss) -> void:
     x64_bind_lbl(mut(b), lbl_tail)
     x64_cmp_ri(mut(b), RCX, 0)
     x64_jcc(mut(b), CC_LE, lbl_miss)
@@ -850,6 +822,85 @@ def _emit_find_byte(b) -> void:
     x64_bind_lbl(mut(b), lbl_miss)
     x64_mov_ri(mut(b), RAX, -1)
     x64_ret(mut(b))
+
+
+def _emit_find_byte(b) -> void:
+    # __rt_simd_find_byte(buf=rdi, target=rsi, start=rdx) -> rax (index or -1)
+    # Fast 16B SSE2 first-chunk probe (zero CPUID, zero vzeroupper for short CSV fields)
+    # + inline-cached 32B/iter AVX2 scan for long buffers + scalar tail.
+    sym_set(mut(b.fn_offs), "__rt_simd_find_byte", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    lbl_s0 = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_GE, lbl_s0)
+    x64_mov_ri(mut(b), RDX, 0)
+    x64_bind_lbl(mut(b), lbl_s0)
+    x64_and_ri(mut(b), RSI, 255)
+    x64_mov_rr(mut(b), RCX, R9)
+    x64_sub_rr(mut(b), RCX, RDX)
+    lbl_miss = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_miss)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RDX)
+    lbl_tail = x64_new_lbl(mut(b))
+    lbl_hit_sse = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 16)
+    x64_jcc(mut(b), CC_L, lbl_tail)
+    _emit_find_byte_sse2_probe(mut(b), lbl_hit_sse)
+    x64_add_ri(mut(b), RDI, 16)
+    x64_add_ri(mut(b), RDX, 16)
+    x64_sub_ri(mut(b), RCX, 16)
+    # Check 32B/iter AVX2 with inline cached RT_SIMD_CAPS == 2
+    lbl_sse16 = x64_new_lbl(mut(b))
+    lbl_avx_go = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RCX, 32)
+    x64_jcc(mut(b), CC_L, lbl_sse16)
+    x64_mov_data_addr(mut(b), R10, RT_SIMD_CAPS)
+    x64_load_mem64(mut(b), RAX, R10, 0)
+    x64_cmp_ri(mut(b), RAX, 2)
+    x64_jcc(mut(b), CC_E, lbl_avx_go)
+    x64_cmp_ri(mut(b), RAX, 1)
+    x64_jcc(mut(b), CC_E, lbl_sse16)
+    x64_call_name(mut(b), "__rt_has_avx2_fma")
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_E, lbl_sse16)
+    x64_bind_lbl(mut(b), lbl_avx_go)
+    _vpbroadcastb_r(b=mut(b), yd=3, xs=3)
+    lbl_v32 = x64_new_lbl(mut(b))
+    lbl_hit_v = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_v32)
+    _vmovdqu_ld(b=mut(b), y=2, base=RDI, disp=0)
+    _vpcmpeqb_r(b=mut(b), yd=2, ys=2, ym=3)
+    _vpmovmskb_r(b=mut(b), gd=RAX, ym=2)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_hit_v)
+    x64_add_ri(mut(b), RDI, 32)
+    x64_add_ri(mut(b), RDX, 32)
+    x64_sub_ri(mut(b), RCX, 32)
+    x64_cmp_ri(mut(b), RCX, 32)
+    x64_jcc(mut(b), CC_GE, lbl_v32)
+    x64_vzeroupper(mut(b))
+    x64_bind_lbl(mut(b), lbl_sse16)
+    x64_cmp_ri(mut(b), RCX, 16)
+    x64_jcc(mut(b), CC_L, lbl_tail)
+    x64_movdqu_ld(mut(b), 2, RDI, 0)
+    x64_pcmpeqb_rr(mut(b), 2, 3)
+    x64_pmovmskb(mut(b), RAX, 2)
+    x64_test_rr(mut(b), RAX, RAX)
+    x64_jcc(mut(b), CC_NE, lbl_hit_sse)
+    x64_add_ri(mut(b), RDI, 16)
+    x64_add_ri(mut(b), RDX, 16)
+    x64_sub_ri(mut(b), RCX, 16)
+    x64_jmp(mut(b), lbl_sse16)
+    x64_bind_lbl(mut(b), lbl_hit_v)
+    x64_vzeroupper(mut(b))
+    x64_bind_lbl(mut(b), lbl_hit_sse)
+    x64_bsf32(mut(b), RAX, RAX)
+    x64_add_rr(mut(b), RAX, RDX)
+    x64_ret(mut(b))
+    _emit_find_byte_scalar_tail(mut(b), lbl_tail, lbl_miss)
 
 
 def emit_stage12_simd_rt(b) -> void:

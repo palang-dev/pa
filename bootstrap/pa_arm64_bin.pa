@@ -10,6 +10,7 @@ from libpa.io import fs_exists, fs_write_bytes, write_stderr
 from libpa.process import proc_arg, proc_cmd, proc_exit_code, proc_run
 from libpa.string import sb_new, sb_push_byte, sb_view
 from pa_arm64_asm import (
+    A64_CS,
     A64_EQ,
     A64_FP,
     A64_GE,
@@ -35,6 +36,9 @@ from pa_arm64_asm import (
     A64_X13,
     A64_X14,
     A64_X16,
+    A64_X19,
+    A64_X20,
+    A64_X21,
     a64_add_ri,
     a64_add_rodata_raw,
     a64_add_rr,
@@ -502,6 +506,164 @@ def _emit_a64_rt_str_ops(b) -> void:
     a64_ret(mut(b))
 
 
+def _emit_a64_rt_fmt_str(b) -> void:
+    # __rt_i64_to_str(val=x0) -> x0 (String hdr)
+    sym_set(mut(b.fn_offs), "__rt_i64_to_str", len(b.code))
+    a64_prologue(mut(b), 64)
+    a64_str(mut(b), A64_X19, A64_FP, -48)
+    a64_mov_rr(mut(b), A64_X9, A64_FP)
+    a64_mov_ri(mut(b), A64_X10, 0)
+    a64_mov_ri(mut(b), A64_X11, 10)
+    lbl_pos = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 0)
+    a64_b_cond(mut(b), A64_GE, lbl_pos)
+    a64_mov_ri(mut(b), A64_X10, 1)
+    a64_neg(mut(b), A64_X0, A64_X0)
+    a64_bind_lbl(mut(b), lbl_pos)
+    lbl_dig = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_dig)
+    a64_udiv(mut(b), A64_X12, A64_X0, A64_X11)
+    a64_msub(mut(b), A64_X13, A64_X12, A64_X11, A64_X0)
+    a64_add_ri(mut(b), A64_X13, A64_X13, 48)
+    a64_sub_ri(mut(b), A64_X9, A64_X9, 1)
+    a64_strb(mut(b), A64_X13, A64_X9, 0)
+    a64_mov_rr(mut(b), A64_X0, A64_X12)
+    a64_cbnz(mut(b), A64_X0, lbl_dig)
+    lbl_em = a64_new_lbl(mut(b))
+    a64_cbz(mut(b), A64_X10, lbl_em)
+    a64_sub_ri(mut(b), A64_X9, A64_X9, 1)
+    a64_mov_ri(mut(b), A64_X13, 45)
+    a64_strb(mut(b), A64_X13, A64_X9, 0)
+    a64_bind_lbl(mut(b), lbl_em)
+    a64_sub_rr(mut(b), A64_X19, A64_FP, A64_X9)
+    a64_str(mut(b), A64_X9, A64_FP, -56)
+    a64_add_ri(mut(b), A64_X0, A64_X19, 1)
+    a64_bl_name(mut(b), "__rt_alloc")
+    a64_ldr(mut(b), A64_X9, A64_FP, -56)
+    a64_mov_ri(mut(b), A64_X10, 0)
+    lbl_cp = a64_new_lbl(mut(b))
+    lbl_cd = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_cp)
+    a64_cmp_rr(mut(b), A64_X10, A64_X19)
+    a64_b_cond(mut(b), A64_GE, lbl_cd)
+    a64_ldrb_idx(mut(b), A64_X11, A64_X9, A64_X10)
+    a64_strb_idx(mut(b), A64_X11, A64_X0, A64_X10)
+    a64_add_ri(mut(b), A64_X10, A64_X10, 1)
+    a64_b(mut(b), lbl_cp)
+    a64_bind_lbl(mut(b), lbl_cd)
+    a64_mov_rr(mut(b), A64_X1, A64_X19)
+    a64_bl_name(mut(b), "__rt_str_wrap")
+    a64_ldr(mut(b), A64_X19, A64_FP, -48)
+    a64_epilogue(mut(b))
+
+    # __rt_bool_to_str(val=x0) -> x0
+    tr_off = a64_add_rodata_raw(mut(b), "True")
+    fa_off = a64_add_rodata_raw(mut(b), "False")
+    sym_set(mut(b.fn_offs), "__rt_bool_to_str", len(b.code))
+    a64_prologue(mut(b), 16)
+    lbl_bf = a64_new_lbl(mut(b))
+    lbl_bg = a64_new_lbl(mut(b))
+    a64_cbz(mut(b), A64_X0, lbl_bf)
+    a64_adr_ro(mut(b), A64_X0, tr_off)
+    a64_mov_ri(mut(b), A64_X1, 4)
+    a64_b(mut(b), lbl_bg)
+    a64_bind_lbl(mut(b), lbl_bf)
+    a64_adr_ro(mut(b), A64_X0, fa_off)
+    a64_mov_ri(mut(b), A64_X1, 5)
+    a64_bind_lbl(mut(b), lbl_bg)
+    a64_bl_name(mut(b), "__rt_str_wrap")
+    a64_epilogue(mut(b))
+
+
+def _emit_a64_rt_mmap_ro(b) -> void:
+    # __rt_fs_mmap_ro(path=x0) -> x0 (bytes_view hdr); Linux openat/lseek/mmap/close & macOS open/lseek/mmap/close
+    sym_set(mut(b.fn_offs), "__rt_fs_mmap_ro", len(b.code))
+    a64_prologue(mut(b), 48)
+    a64_str(mut(b), A64_X19, A64_FP, -8)
+    a64_str(mut(b), A64_X20, A64_FP, -16)
+    a64_str(mut(b), A64_X21, A64_FP, -24)
+    a64_ldr(mut(b), A64_X19, A64_X0, 0)
+    a64_ldr(mut(b), A64_X20, A64_X0, 8)
+    a64_add_ri(mut(b), A64_X0, A64_X20, 1)
+    a64_bl_name(mut(b), "__rt_alloc")
+    a64_mov_ri(mut(b), A64_X9, 0)
+    lbl_cp = a64_new_lbl(mut(b))
+    lbl_cd = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_cp)
+    a64_cmp_rr(mut(b), A64_X9, A64_X20)
+    a64_b_cond(mut(b), A64_GE, lbl_cd)
+    a64_ldrb_idx(mut(b), A64_X10, A64_X19, A64_X9)
+    a64_strb_idx(mut(b), A64_X10, A64_X0, A64_X9)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 1)
+    a64_b(mut(b), lbl_cp)
+    a64_bind_lbl(mut(b), lbl_cd)
+    a64_mov_ri(mut(b), A64_X10, 0)
+    a64_strb_idx(mut(b), A64_X10, A64_X0, A64_X20)
+    if b.target_os == A64_OS_MACOS:
+        a64_mov_ri(mut(b), A64_X1, 0)
+        a64_mov_ri(mut(b), A64_X2, 0)
+        _emit_sys_num(mut(b), 56, 5)
+    else:
+        a64_mov_rr(mut(b), A64_X1, A64_X0)
+        a64_mov_ri(mut(b), A64_X0, -100)
+        a64_mov_ri(mut(b), A64_X2, 0)
+        a64_mov_ri(mut(b), A64_X3, 0)
+        _emit_sys_num(mut(b), 56, 5)
+    lbl_fail = a64_new_lbl(mut(b))
+    lbl_cfail = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X0, 0)
+    a64_b_cond(mut(b), A64_LT, lbl_fail)
+    a64_mov_rr(mut(b), A64_X19, A64_X0)
+    a64_mov_ri(mut(b), A64_X1, 0)
+    a64_mov_ri(mut(b), A64_X2, 2)
+    _emit_sys_num(mut(b), 62, 199)
+    a64_cmp_ri(mut(b), A64_X0, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_cfail)
+    a64_mov_rr(mut(b), A64_X20, A64_X0)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_rr(mut(b), A64_X1, A64_X20)
+    a64_mov_ri(mut(b), A64_X2, 1)
+    a64_mov_ri(mut(b), A64_X3, 2)
+    a64_mov_rr(mut(b), A64_X4, A64_X19)
+    a64_mov_ri(mut(b), A64_X5, 0)
+    _emit_sys_num(mut(b), 222, 197)
+    a64_mov_rr(mut(b), A64_X21, A64_X0)
+    a64_mov_rr(mut(b), A64_X0, A64_X19)
+    _emit_sys_num(mut(b), 57, 6)
+    a64_cmp_ri(mut(b), A64_X21, -4095)
+    a64_b_cond(mut(b), A64_CS, lbl_fail)
+    a64_mov_rr(mut(b), A64_X0, A64_X21)
+    a64_mov_rr(mut(b), A64_X1, A64_X20)
+    a64_bl_name(mut(b), "__rt_str_wrap")
+    a64_ldr(mut(b), A64_X19, A64_FP, -8)
+    a64_ldr(mut(b), A64_X20, A64_FP, -16)
+    a64_ldr(mut(b), A64_X21, A64_FP, -24)
+    a64_epilogue(mut(b))
+    a64_bind_lbl(mut(b), lbl_cfail)
+    a64_mov_rr(mut(b), A64_X0, A64_X19)
+    _emit_sys_num(mut(b), 57, 6)
+    a64_bind_lbl(mut(b), lbl_fail)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_mov_ri(mut(b), A64_X1, 0)
+    a64_bl_name(mut(b), "__rt_str_wrap")
+    a64_ldr(mut(b), A64_X19, A64_FP, -8)
+    a64_ldr(mut(b), A64_X20, A64_FP, -16)
+    a64_ldr(mut(b), A64_X21, A64_FP, -24)
+    a64_epilogue(mut(b))
+
+    # __rt_fs_munmap_ro(view=x0) -> void
+    sym_set(mut(b.fn_offs), "__rt_fs_munmap_ro", len(b.code))
+    lbl_mdn = a64_new_lbl(mut(b))
+    a64_ldr(mut(b), A64_X1, A64_X0, 8)
+    a64_ldr(mut(b), A64_X0, A64_X0, 0)
+    a64_cbz(mut(b), A64_X0, lbl_mdn)
+    a64_cmp_ri(mut(b), A64_X1, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_mdn)
+    _emit_sys_num(mut(b), 215, 73)
+    a64_bind_lbl(mut(b), lbl_mdn)
+    a64_ret(mut(b))
+
+
 def a64_emit_runtime_and_start(b) -> void:
     """Emit AArch64 `_start` entry point and zero-libc micro-runtime."""
     b.entry_off = len(b.code)
@@ -525,6 +687,8 @@ def a64_emit_runtime_and_start(b) -> void:
     _emit_a64_rt_vec_and_str(mut(b))
     _emit_a64_rt_vec_clone(mut(b))
     _emit_a64_rt_str_ops(mut(b))
+    _emit_a64_rt_fmt_str(mut(b))
+    _emit_a64_rt_mmap_ro(mut(b))
 
 
 def _a64_patch_all(b, code_vaddr, rodata_vaddr, data_vaddr) -> int:

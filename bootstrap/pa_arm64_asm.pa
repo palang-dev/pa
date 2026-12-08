@@ -62,6 +62,7 @@ A64_RT_HEAP_CUR = 0
 A64_RT_HEAP_END = 8
 A64_RT_ARGC = 16
 A64_RT_ARGV = 24
+A64_RT_MT_POOL = 49152
 
 
 @struct
@@ -446,6 +447,10 @@ def a64_str_w(b, rt, rn, off) -> void:
 
 def a64_yield(b) -> void:
     a64_u32(mut(b), 0xD503203F)
+
+
+def a64_dmb_ish(b) -> void:
+    a64_u32(mut(b), 0xD5033BBF)
 
 
 def a64_rbit(b, rd, rn) -> void:
