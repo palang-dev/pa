@@ -40,6 +40,7 @@ from pa_ast import (
     ND_EXPR_STMT,
     ND_FLOAT,
     ND_FOR,
+    ND_FSTR,
     ND_FUNC_DEF,
     ND_IF,
     ND_IFEXP,
@@ -311,7 +312,7 @@ def push_expr_children(ctx, nid, stack) -> void:
             stack.append(int(nd.a))
         push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
         return
-    if tg == ND_LIST or tg == ND_TUPLE:
+    if tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
         push_extra_nodes(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), stack=mut(stack))
 
 
@@ -382,7 +383,7 @@ def collect_decls(src, ctx, vctx) -> void:
 def mark_target_mut(src, ctx, fn_nid, tgt_nid, mask) -> int:
     nd = ctx.nodes[tgt_nid]
     tg = int(nd.tag)
-    if tg == ND_TUPLE or tg == ND_LIST:
+    if tg == ND_TUPLE or tg == ND_LIST or tg == ND_FSTR:
         m = mask
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
@@ -942,7 +943,7 @@ def check_struct_node(src, ctx, vctx, sid) -> void:
 
 
 def _is_pa_builtin_a(nm) -> bool:
-    if nm == "print" or nm == "len" or nm == "range" or nm == "parallel" or nm == "mut" or nm == "span":
+    if nm == "print" or nm == "len" or nm == "ord" or nm == "range" or nm == "parallel" or nm == "mut" or nm == "span":
         return True
     if nm == "int" or nm == "int32" or nm == "int64" or nm == "i32" or nm == "i64":
         return True
@@ -1039,7 +1040,7 @@ def _bind_target_locals(src, ctx, nid, locals_map) -> void:
     tg = int(nd.tag)
     if tg == ND_NAME:
         sym_set(mut(locals_map), tok_text(src=src, ctx=ctx, tok_idx=int(nd.tok_idx)), 1)
-    elif tg == ND_TUPLE or tg == ND_LIST:
+    elif tg == ND_TUPLE or tg == ND_LIST or tg == ND_FSTR:
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
             _bind_target_locals(src=src, ctx=ctx, nid=int(ctx.extra[ex + i]), locals_map=mut(locals_map))
@@ -1074,7 +1075,7 @@ def _push_assign_target_reads(ctx, tnid, stack) -> void:
     tg = int(nd.tag)
     if tg == ND_NAME:
         return
-    if tg == ND_TUPLE or tg == ND_LIST:
+    if tg == ND_TUPLE or tg == ND_LIST or tg == ND_FSTR:
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
             _push_assign_target_reads(ctx=ctx, tnid=int(ctx.extra[ex + i]), stack=mut(stack))

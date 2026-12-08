@@ -40,6 +40,11 @@ from pa_ast import (
     TK_EQ,
     TK_EQEQ,
     TK_FLOAT,
+    TK_FSTR_BEGIN,
+    TK_FSTR_END,
+    TK_FSTR_EXPR,
+    TK_FSTR_EXPR_END,
+    TK_FSTR_LIT,
     TK_GE,
     TK_GT,
     TK_IDENT,
@@ -118,6 +123,10 @@ def is_str_pfx(c) -> bool:
 
 def is_b_pfx(c) -> bool:
     return c == 98 or c == 66
+
+
+def is_f_pfx(c) -> bool:
+    return c == 102 or c == 70
 
 
 def kw_len_2_3(s) -> int:
@@ -316,6 +325,95 @@ def lex_string(src, pos, line, col, pfx_len, toks) -> ScanPos:
     return sp
 
 
+def _lex_fstr_expr_inner(src, st, toks) -> void:
+    n = len(src)
+    saved_bd = st.bdepth
+    brace_d = 1
+    while st.pos < n:
+        c = int(src[st.pos])
+        if c == 32 or c == 9 or c == 13:
+            st.pos = st.pos + 1
+            continue
+        if c == 10:
+            st.pos = st.pos + 1
+            st.line = st.line + 1
+            st.line_start = st.pos
+            continue
+        if c == 125 and brace_d == 1:
+            st.pos = st.pos + 1
+            break
+        if c == 123:
+            brace_d = brace_d + 1
+        elif c == 125:
+            brace_d = brace_d - 1
+        lex_one(src=src, st=mut(st), toks=mut(toks))
+    st.bdepth = saved_bd
+
+
+def _fstr_close_len(src, pos, q, triple) -> int:
+    if int(src[pos]) != q:
+        return 0
+    if not triple:
+        return 1
+    n = len(src)
+    if pos + 2 < n and int(src[pos + 1]) == q and int(src[pos + 2]) == q:
+        return 3
+    return 0
+
+
+def _fstr_flush_lit(toks, seg_s, cur_pos, seg_line, col) -> void:
+    if cur_pos > seg_s:
+        push_tok(toks=mut(toks), kind=TK_FSTR_LIT, start=seg_s, length=cur_pos - seg_s, line=seg_line, col=col)
+
+
+def lex_fstring(src, st, col, pfx_len, toks) -> void:
+    n = len(src)
+    qpos = st.pos + pfx_len
+    q = int(src[qpos])
+    triple = qpos + 2 < n and int(src[qpos + 1]) == q and int(src[qpos + 2]) == q
+    push_tok(toks=mut(toks), kind=TK_FSTR_BEGIN, start=st.pos, length=0, line=st.line, col=col)
+    st.pos = qpos + (3 if triple else 1)
+    seg_s = st.pos
+    seg_line = st.line
+    while st.pos < n:
+        c = int(src[st.pos])
+        if c == 92:
+            if st.pos + 1 < n and int(src[st.pos + 1]) == 10:
+                st.line = st.line + 1
+            st.pos = st.pos + 2
+            continue
+        if c == 10:
+            st.line = st.line + 1
+            st.pos = st.pos + 1
+            if not triple:
+                break
+            continue
+        clen = _fstr_close_len(src=src, pos=st.pos, q=q, triple=triple)
+        if clen > 0:
+            _fstr_flush_lit(toks=mut(toks), seg_s=seg_s, cur_pos=st.pos, seg_line=seg_line, col=col)
+            st.pos = st.pos + clen
+            push_tok(toks=mut(toks), kind=TK_FSTR_END, start=st.pos, length=0, line=st.line, col=col)
+            return
+        if c == 123:
+            if st.pos + 1 < n and int(src[st.pos + 1]) == 123:
+                st.pos = st.pos + 2
+                continue
+            _fstr_flush_lit(toks=mut(toks), seg_s=seg_s, cur_pos=st.pos, seg_line=seg_line, col=col)
+            push_tok(toks=mut(toks), kind=TK_FSTR_EXPR, start=st.pos, length=1, line=st.line, col=col)
+            st.pos = st.pos + 1
+            _lex_fstr_expr_inner(src=src, st=mut(st), toks=mut(toks))
+            push_tok(toks=mut(toks), kind=TK_FSTR_EXPR_END, start=st.pos, length=0, line=st.line, col=col)
+            seg_s = st.pos
+            seg_line = st.line
+            continue
+        if c == 125 and st.pos + 1 < n and int(src[st.pos + 1]) == 125:
+            st.pos = st.pos + 2
+            continue
+        st.pos = st.pos + 1
+    _fstr_flush_lit(toks=mut(toks), seg_s=seg_s, cur_pos=st.pos, seg_line=seg_line, col=col)
+    push_tok(toks=mut(toks), kind=TK_FSTR_END, start=st.pos, length=0, line=st.line, col=col)
+
+
 def sync_indent(indent, line, st, toks) -> void:
     top = st.indent_stack[len(st.indent_stack) - 1]
     if indent > top:
@@ -382,6 +480,10 @@ def lex_one(src, st, toks) -> void:
         return
     pfx = check_str_pfx(src, st.pos)
     if pfx > 0:
+        is_f = is_f_pfx(int(src[st.pos])) or (pfx == 2 and is_f_pfx(int(src[st.pos + 1])))
+        if is_f:
+            lex_fstring(src=src, st=mut(st), col=col, pfx_len=pfx, toks=mut(toks))
+            return
         sp = lex_string(src=src, pos=st.pos, line=st.line, col=col, pfx_len=pfx, toks=mut(toks))
         st.pos = sp.pos
         st.line = sp.line

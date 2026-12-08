@@ -39,11 +39,11 @@ from libpa.process import (
     proc_stdout,
     proc_which,
 )
-from libpa.string import sb_new, sb_push, sb_to_str, str_parse_i64
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
 from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
-from pa_ast import ND_CALL, ND_FOR, ND_IF, ND_NAME, ND_WHILE
+from pa_ast import ND_CALL, ND_FOR, ND_FSTR, ND_IF, ND_NAME, ND_WHILE
 from pa_autofix import autofix_source, autofix_temp_raii
 from pa_borrow import check_borrow_safety, collect_entry_e072_keys
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
@@ -267,13 +267,30 @@ def parse_opts(argc) -> CliOpts:
     return opts
 
 
-def emit_diag_errors(path, loaded, vctx) -> int:
+def emit_diag_errors(path, loaded, vctx, compact) -> int:
     err_cnt = 0
     for d in vctx.diags:
         if int(d.is_error) == 1:
             err_cnt = err_cnt + 1
     if err_cnt == 0:
         return 0
+    fmt_env = env_get("PA_DIAG_FORMAT")
+    if compact == 1 or fmt_env == "compact":
+        sb = sb_new(256)
+        for d in vctx.diags:
+            if int(d.is_error) == 1:
+                mln = int(d.line)
+                sb_push(mut(sb), sourcemap_file(loaded, mln, path))
+                sb_push(mut(sb), ":")
+                sb_push_int(mut(sb), sourcemap_line(loaded, mln))
+                sb_push(mut(sb), ":")
+                sb_push_int(mut(sb), int(d.col))
+                sb_push(mut(sb), ": error ")
+                sb_push(mut(sb), diag_code_str(int(d.code_id)))
+                sb_push(mut(sb), "\n")
+        out_s = sb_to_str(sb)
+        write_stderr(out_s)
+        return err_cnt
     jw = jw_new(512)
     jw_begin_obj(mut(jw))
     jw_str_field(mut(jw), "file", path)
@@ -743,16 +760,23 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
     return -1
 
 
+def _has_fstr_node(pctx) -> int:
+    for nd in pctx.nodes:
+        if int(nd.tag) == ND_FSTR:
+            return 1
+    return 0
+
+
 def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
     loaded = load_program(entry_path=in_path, inc_dir=inc_dir, stdlib_dir=stdlib_dir)
     pctx = parse_source(loaded.merged_src)
     vctx = validate_ast(src=loaded.merged_src, path=in_path, ctx=pctx, strict=(int(opts.strict_mode) == 1))
-    if emit_diag_errors(in_path, loaded, vctx) > 0:
+    if emit_diag_errors(path=in_path, loaded=loaded, vctx=vctx, compact=int(opts.compact_out)) > 0:
         return 1
 
     ic = infer_module(loaded.merged_src, pctx)
     check_borrow_safety(src=loaded.merged_src, ctx=pctx, ic=ic, vctx=mut(vctx))
-    if emit_diag_errors(in_path, loaded, vctx) > 0:
+    if emit_diag_errors(path=in_path, loaded=loaded, vctx=vctx, compact=int(opts.compact_out)) > 0:
         return 1
     fast_rc = _try_fast_compile(opts=opts, loaded=loaded, pctx=pctx, ic=ic, out_path=out_path)
     if fast_rc >= 0:
@@ -780,12 +804,13 @@ def _compile_to_out(opts, in_path, inc_dir, stdlib_dir, out_path) -> int:
             abi3=int(opts.abi3),
         )
         fs_write_text(wrap_c, wsrc)
+    need_stdlib = 1 if (loaded.uses_stdlib == 1 or _has_fstr_node(pctx) == 1) else 0
     return build_native(
         opts=opts,
         out_path=out_path,
         ir=ir,
         wrap_c=wrap_c,
-        uses_stdlib=loaded.uses_stdlib,
+        uses_stdlib=need_stdlib,
         uses_dl=loaded.uses_dl,
     )
 

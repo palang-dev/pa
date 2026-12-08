@@ -1,7 +1,7 @@
 """Stage 3 Bootstrap pure-Pa bidirectional Type Inferer over the Flat AST."""
 
 from pa_prim_table import prim_find
-from pa_tables import SymTab, sym_get, sym_get_or, sym_has, sym_new, sym_set
+from pa_tables import SymTab, lut_hex_val, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -17,6 +17,8 @@ from pa_ast import (
     ND_EXPR_STMT,
     ND_FLOAT,
     ND_FOR,
+    ND_FSTR,
+    ND_FSTR_LIT,
     ND_FUNC_DEF,
     ND_IF,
     ND_IFEXP,
@@ -854,8 +856,43 @@ def _infer_math_call(cname, nargs, arg_tys) -> int:
     return -1
 
 
+def eval_ord_lit(raw) -> int:
+    """Compile-time evaluate single-byte string/bytes literal for `ord(...)`, or return -1."""
+    n = len(raw)
+    i = 0
+    while i < n and int(raw[i]) != 34 and int(raw[i]) != 39:
+        i = i + 1
+    if i + 2 >= n:
+        return -1
+    q = int(raw[i])
+    s = i + 1
+    e = n - 1
+    if int(raw[e]) != q or e <= s:
+        return -1
+    if e - s == 1 and int(raw[s]) != 92:
+        return int(raw[s])
+    if int(raw[s]) == 92 and e - s == 2:
+        c = int(raw[s + 1])
+        if c == 110:
+            return 10
+        if c == 116:
+            return 9
+        if c == 114:
+            return 13
+        if c == 48:
+            return 0
+        if c == 92 or c == 34 or c == 39:
+            return c
+    if int(raw[s]) == 92 and e - s == 4 and int(raw[s + 1]) == 120:
+        h1 = lut_hex_val(int(raw[s + 2]))
+        h2 = lut_hex_val(int(raw[s + 3]))
+        if h1 >= 0 and h2 >= 0:
+            return h1 * 16 + h2
+    return -1
+
+
 def _infer_cast_builtin(cname) -> int:
-    if cname == "int" or cname == "int64" or cname == "i64" or cname == "len":
+    if cname == "int" or cname == "int64" or cname == "i64" or cname == "len" or cname == "ord":
         return TY_I64
     if cname == "int32" or cname == "i32":
         return TY_I32
@@ -1039,6 +1076,11 @@ def _infer_expr_compound(src, ctx, ic, fn_idx, nid, changed_box) -> int:
             et = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[ex + i]), changed_box=mut(changed_box))
             el = promote_ty(el, et)
         return (TY_VEC_BASE + el) if el != TY_UNK else TY_UNK
+    if tg == ND_FSTR:
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[ex + i]), changed_box=mut(changed_box))
+        return TY_STRING
     return TY_UNK
 
 
@@ -1054,7 +1096,7 @@ def infer_expr(src, ctx, ic, fn_idx, nid, changed_box) -> int:
         ty = TY_F64
     elif tg == ND_BOOL:
         ty = TY_BOOL
-    elif tg == ND_STR:
+    elif tg == ND_STR or tg == ND_FSTR_LIT:
         ty = TY_STR
     elif tg == ND_BYTES:
         ty = TY_BYTES_VIEW

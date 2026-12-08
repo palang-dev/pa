@@ -23,6 +23,7 @@ from pa_ast import (
     ND_COMPARE,
     ND_EXPR_STMT,
     ND_FOR,
+    ND_FSTR,
     ND_IF,
     ND_IFEXP,
     ND_INT,
@@ -54,7 +55,7 @@ from pa_ast import (
     TK_STAR,
     TK_TILDE,
 )
-from pa_infer import TY_BYTES, TY_F64, TY_U8, TY_VEC_BASE, is_map_ty, is_str_ty, is_struct_ty, is_vec_ty, parse_pa_int
+from pa_infer import TY_BYTES, TY_F64, TY_U8, TY_VEC_BASE, eval_ord_lit, is_map_ty, is_str_ty, is_struct_ty, is_vec_ty, parse_pa_int
 from pa_tables import SymTab, sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_x64_asm import R8, R9, R10, R11, R12, R13, R14, R15, RBX
 
@@ -166,6 +167,15 @@ def opt_eval_const_int(src, ctx, ic, local_vars, nid, ok) -> int:
     if tg == ND_BOOL:
         ok[0] = 1
         return 1 if _ots(src, ctx, int(nd.tok_idx)) == "True" else 0
+    if tg == ND_CALL and int(nd.extra_len) == 1:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME and _ots(src, ctx, int(cal.tok_idx)) == "ord":
+            a0 = ctx.nodes[int(ctx.extra[int(nd.extra_start)])]
+            if int(a0.tag) == ND_STR or int(a0.tag) == ND_BYTES:
+                ov = eval_ord_lit(_ots(src, ctx, int(a0.tok_idx)))
+                if ov >= 0:
+                    ok[0] = 1
+                    return ov
     if tg == ND_NAME:
         nm = _ots(src, ctx, int(nd.tok_idx))
         if not sym_has(local_vars, nm) and sym_has(ic.const_map, nm):
@@ -368,12 +378,12 @@ def _scan_expr_list_or_ifexp(src, ctx, ic, st, opt, nd, tg, depth) -> void:
         if int(nd.extra_len) > 0:
             _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[int(nd.extra_start)]), depth=depth, allow_ro=0)
         return
-    if tg == ND_LIST:
+    if tg == ND_LIST or tg == ND_FSTR:
         _record_call(mut(st), mut(opt))
     ex = int(nd.extra_start)
     for i in range(int(nd.extra_len)):
         _scan_expr(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nid=int(ctx.extra[ex + i]), depth=depth, allow_ro=0)
-    if tg == ND_LIST:
+    if tg == ND_LIST or tg == ND_FSTR:
         _record_call(mut(st), mut(opt))
 
 
@@ -409,7 +419,7 @@ def _scan_expr(src, ctx, ic, st, opt, nid, depth, allow_ro) -> void:
     if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
         _scan_bin_or_sub(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, tg=tg, depth=depth)
         return
-    if tg == ND_IFEXP or tg == ND_LIST or tg == ND_TUPLE:
+    if tg == ND_IFEXP or tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
         _scan_expr_list_or_ifexp(src=src, ctx=ctx, ic=ic, st=mut(st), opt=mut(opt), nd=nd, tg=tg, depth=depth)
 
 
@@ -956,7 +966,7 @@ def _reach_expr(src, ctx, ic, nid, reach, queue) -> void:
         if int(nd.extra_len) > 0:
             _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)]), reach=mut(reach), queue=mut(queue))
         return
-    if tg == ND_LIST or tg == ND_TUPLE:
+    if tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
         ex = int(nd.extra_start)
         for i in range(int(nd.extra_len)):
             _reach_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i]), reach=mut(reach), queue=mut(queue))

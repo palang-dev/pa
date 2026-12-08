@@ -1,9 +1,11 @@
 """Stage 3 Bootstrap pure-Pa Opaque-Pointer LLVM IR Emitter (StrBuf backend)."""
 
-from libpa.string import sb_clear, sb_new, sb_push, sb_push_int, sb_to_str, sb_view
+from libpa.string import sb_clear, sb_new, sb_push, sb_push_byte, sb_push_int, sb_to_str, sb_view
 from pa_dev_opt import opt_analyze_func_into, opt_eval_const_int, opt_new
 from pa_tables import sym_clear, sym_get, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
+    KW_IN,
+    KW_NOT,
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
@@ -18,6 +20,8 @@ from pa_ast import (
     ND_EXPR_STMT,
     ND_FLOAT,
     ND_FOR,
+    ND_FSTR,
+    ND_FSTR_LIT,
     ND_IF,
     ND_IFEXP,
     ND_INT,
@@ -58,6 +62,7 @@ from pa_infer import (
     TY_F64,
     TY_I32,
     TY_I64,
+    TY_SB,
     TY_STR,
     TY_STRING,
     TY_STRUCT_BASE,
@@ -66,6 +71,7 @@ from pa_infer import (
     TY_U8,
     TY_UNK,
     TY_VOID,
+    eval_ord_lit,
     is_float_ty,
     is_handle_ty,
     is_map_ty,
@@ -953,6 +959,17 @@ def emit_compare(src, ctx, ic, cg, nid) -> int:
     rr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(nd.b))
     lt = int(ic.expr_ty[int(nd.a)])
     rt = int(ic.expr_ty[int(nd.b)])
+    if (op_k == KW_IN or op_k == KW_NOT) and is_map_ty(rt):
+        has_r = emit_map_method(cg=mut(cg), recv_ty=rt, m_r=rr, meth="has", regs=[lr], tys=[lt])
+        if op_k == KW_NOT:
+            inv = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), inv)
+            sb_push(mut(cg.ir), " = xor i1 ")
+            cg_push_reg(mut(cg), has_r)
+            sb_push(mut(cg.ir), ", 1\n")
+            return inv
+        return has_r
     if is_str_ty(lt) or is_str_ty(rt):
         p0 = [0]
         n0 = [0]
@@ -1199,6 +1216,36 @@ def _emit_len_builtin(src, ctx, ic, cg, a0) -> int:
     return lr
 
 
+def _emit_ord_builtin(src, ctx, ic, cg, a0) -> int:
+    nd0 = ctx.nodes[a0]
+    if int(nd0.tag) == ND_STR or int(nd0.tag) == ND_BYTES:
+        ov = eval_ord_lit(_cg_ts(src, ctx, int(nd0.tok_idx)))
+        if ov >= 0:
+            res = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), res)
+            sb_push(mut(cg.ir), " = add i64 0, ")
+            sb_push_int(mut(cg.ir), ov)
+            sb_push(mut(cg.ir), "\n")
+            return res
+    vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+    p0 = [0]
+    n0 = [0]
+    cg_str_ptr_len(cg=mut(cg), r=vr, ty=int(ic.expr_ty[a0]), out_p_box=mut(p0), out_n_box=mut(n0))
+    bv = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), bv)
+    sb_push(mut(cg.ir), " = load i8, ptr ")
+    cg_push_reg(mut(cg), p0[0])
+    sb_push(mut(cg.ir), "\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = zext i8 ")
+    cg_push_reg(mut(cg), bv)
+    sb_push(mut(cg.ir), " to i64\n")
+    return res
+
+
 def _emit_minmax(cg, is_min, ty, r0, r1) -> int:
     cmp = cg_next_reg(mut(cg))
     res = cg_next_reg(mut(cg))
@@ -1375,6 +1422,8 @@ def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
         return emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
     if cname == "len":
         return _emit_len_builtin(src=src, ctx=ctx, ic=ic, cg=mut(cg), a0=int(ctx.extra[ex]))
+    if cname == "ord":
+        return _emit_ord_builtin(src=src, ctx=ctx, ic=ic, cg=mut(cg), a0=int(ctx.extra[ex]))
     if (cname == "dot" or cname == "l2_sq") and int(nd.extra_len) >= 2:
         pa = [0]
         na = [0]
@@ -1622,6 +1671,79 @@ def emit_literal_expr(src, ctx, ic, cg, nid) -> int:
     sb_push_int(mut(cg.ir), ulen)
     sb_push(mut(cg.ir), ", 1\n")
     return res
+
+
+def _fstr_collapse_braces(raw) -> String:
+    n = len(raw)
+    sb = sb_new(n + 4)
+    i = 0
+    while i < n:
+        c = int(raw[i])
+        if c == 92 and i + 1 < n:
+            sb_push_byte(mut(sb), u8(c))
+            sb_push_byte(mut(sb), u8(int(raw[i + 1])))
+            i = i + 2
+        elif (c == 123 or c == 125) and i + 1 < n and int(raw[i + 1]) == c:
+            sb_push_byte(mut(sb), u8(c))
+            i = i + 2
+        else:
+            sb_push_byte(mut(sb), u8(c))
+            i = i + 1
+    return sb_to_str(sb)
+
+
+def _emit_fstr_lit_view(cg, raw) -> int:
+    clean = _fstr_collapse_braces(raw)
+    sid = cg_intern_str_lit_ex(cg=mut(cg), raw_text=clean, is_raw=False)
+    ulen = cg_unescaped_len_ex(raw_text=clean, is_raw=False)
+    r0 = cg_next_reg(mut(cg))
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), r0)
+    sb_push(mut(cg.ir), " = insertvalue %View undef, ptr @.s")
+    sb_push_int(mut(cg.ir), sid)
+    sb_push(mut(cg.ir), ", 0\n  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = insertvalue %View ")
+    cg_push_reg(mut(cg), r0)
+    sb_push(mut(cg.ir), ", i64 ")
+    sb_push_int(mut(cg.ir), ulen)
+    sb_push(mut(cg.ir), ", 1\n")
+    return res
+
+
+def emit_fstr_expr(src, ctx, ic, cg, nid) -> int:
+    nd = ctx.nodes[nid]
+    cap_r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), cap_r)
+    sb_push(mut(cg.ir), " = add i64 0, 32\n")
+    sb_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_new", regs=[cap_r], tys=[TY_I64], mut_ptrs=[0])
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        cid = int(ctx.extra[ex + i])
+        cnd = ctx.nodes[cid]
+        if int(cnd.tag) == ND_FSTR_LIT:
+            vr = _emit_fstr_lit_view(cg=mut(cg), raw=_cg_ts(src, ctx, int(cnd.tok_idx)))
+            emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push", regs=[sb_r, vr], tys=[TY_SB, TY_STR], mut_ptrs=[0, 0])
+        else:
+            vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=cid)
+            vt = int(ic.expr_ty[cid])
+            if is_str_ty(vt):
+                emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push", regs=[sb_r, vr], tys=[TY_SB, vt], mut_ptrs=[0, 0])
+            elif vt == TY_BOOL:
+                emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_bool", regs=[sb_r, vr], tys=[TY_SB, TY_BOOL], mut_ptrs=[0, 0])
+            elif is_float_ty(vt):
+                fv = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=TY_F64)
+                emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_f64", regs=[sb_r, fv], tys=[TY_SB, TY_F64], mut_ptrs=[0, 0])
+            else:
+                iv = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=TY_I64)
+                emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_i64", regs=[sb_r, iv], tys=[TY_SB, TY_I64], mut_ptrs=[0, 0])
+    out_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_to_str", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
+    sb_push(mut(cg.ir), "  call void @pa_sb_free(ptr ")
+    cg_push_reg(mut(cg), sb_r)
+    sb_push(mut(cg.ir), ")\n")
+    return out_r
 
 
 def emit_ifexp(src, ctx, ic, cg, nid) -> int:
@@ -1884,6 +2006,8 @@ def emit_expr(src, ctx, ic, cg, nid) -> int:
         return emit_ifexp(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     if tg == ND_CALL:
         return emit_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
+    if tg == ND_FSTR:
+        return emit_fstr_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     if tg == ND_LIST:
         return emit_list_lit(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, on_stack=False)
     if tg == ND_ATTR:

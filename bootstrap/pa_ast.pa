@@ -10,6 +10,7 @@ TK_INT = 5
 TK_FLOAT = 6
 TK_STR = 7
 TK_BYTES = 8
+TK_FSTR_BEGIN = 9
 
 # Delimiters & punctuation
 TK_LPAREN = 10
@@ -24,10 +25,14 @@ TK_DOT = 18
 TK_AT = 19
 TK_ARROW = 20
 TK_SEMI = 21
+TK_FSTR_LIT = 22
+TK_FSTR_EXPR = 23
+TK_FSTR_EXPR_END = 24
 
 # Assignment & augmented assignment
 TK_EQ = 25
 TK_AUG_EQ = 26
+TK_FSTR_END = 27
 
 # Operators (grouped for fast precedence checks)
 TK_PLUS = 30
@@ -119,6 +124,8 @@ ND_LIST = 47
 ND_TUPLE = 48
 ND_DICT_SET = 49
 ND_BANNED = 50
+ND_FSTR = 51
+ND_FSTR_LIT = 52
 
 
 @struct

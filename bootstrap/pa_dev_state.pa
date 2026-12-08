@@ -1,0 +1,495 @@
+"""Fast x86-64 codegen state (`DevCg`), register/slot/BCE helpers, rodata unescaping, and scalar ALU emitters."""
+
+from pa_ast import (
+    ND_BOOL,
+    ND_BYTES,
+    ND_INT,
+    ND_NAME,
+    ND_STR,
+    TK_AMP,
+    TK_CARET,
+    TK_DSLASH,
+    TK_LSHIFT,
+    TK_MINUS,
+    TK_PERCENT,
+    TK_PIPE,
+    TK_PLUS,
+    TK_RSHIFT,
+    TK_SLASH,
+    TK_STAR,
+)
+from pa_dev_check import _ts, _unwrap_simple_arg
+from pa_dev_opt import DevOptFunc, opt_eval_const_int
+from pa_infer import TY_F64, TY_I64, is_float_ty, parse_pa_int
+from pa_tables import SymTab, lut_hex_val, lut_x64_f64_cc, lut_x64_int_cc, sym_get, sym_get_or, sym_has, sym_set
+from pa_x64_asm import (
+    CC_NE,
+    R8,
+    R9,
+    R10,
+    R11,
+    R12,
+    R13,
+    R14,
+    R15,
+    RAX,
+    RBP,
+    RBX,
+    RCX,
+    RDI,
+    RDX,
+    X64Buf,
+    x64_add_rr,
+    x64_and_rr,
+    x64_bind_lbl,
+    x64_call_name,
+    x64_cmp_rr,
+    x64_cqo,
+    x64_f64_to_i64_rax,
+    x64_i64_to_f64_rax,
+    x64_idiv,
+    x64_imul_rr,
+    x64_jcc,
+    x64_load_mem64,
+    x64_mov_ri,
+    x64_mov_rr,
+    x64_movq_gpr_xmm,
+    x64_movq_xmm_gpr,
+    x64_movsd_load,
+    x64_movsd_rr,
+    x64_movsd_store,
+    x64_new_lbl,
+    x64_or_rr,
+    x64_setcc_rax,
+    x64_shift_cl,
+    x64_sse_binop,
+    x64_sse_cmp_ieee,
+    x64_store_mem64,
+    x64_sub_rr,
+    x64_test_rr,
+    x64_udiv,
+    x64_xor_rr,
+)
+
+@struct
+class DevCg:
+    buf: X64Buf
+    var_off: SymTab
+    var_ty: SymTab
+    opt: DevOptFunc
+    bce_var: Vec[str_view]
+    bce_vec: Vec[str_view]
+    bce_max: Vec[int]
+    next_off: int
+    loop_cont: Vec[int]
+    loop_end: Vec[int]
+    epilogue_lbl: int
+    cur_ret_ty: int
+    inline_ok: Vec[int32]
+    inl_depth: int
+    inl_base: Vec[int]
+    inl_names: Vec[str_view]
+    inl_off: Vec[int]
+    inl_ty: Vec[int]
+    inl_reg: Vec[int]
+    cur_fn_name: str_view
+    cur_fn_fi: int
+    cur_fn_loop_lbl: int
+    tail_acc_reg: int
+    tail_acc_off: int
+    par_count: int
+    par_q_id: Vec[int]
+    par_q_fi: Vec[int]
+    par_q_vnid: Vec[int]
+    par_q_exs: Vec[int]
+    par_q_exl: Vec[int]
+    par_q_bce_s: Vec[int]
+    par_q_bce_l: Vec[int]
+    par_q_bce_vecs: Vec[str_view]
+
+
+def _inl_find(dcg, nm) -> int:
+    if dcg.inl_depth <= 0:
+        return -1
+    base = dcg.inl_base[dcg.inl_depth - 1]
+    i = len(dcg.inl_names) - 1
+    while i >= base:
+        if dcg.inl_names[i] == nm:
+            return i
+        i = i - 1
+    return -1
+
+
+def _has_local(dcg, nm) -> bool:
+    if dcg.inl_depth > 0:
+        return _inl_find(dcg, nm) >= 0
+    return sym_has(dcg.var_off, nm)
+
+
+def _var_gpr(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_reg[idx] if idx >= 0 else -1
+    return sym_get_or(dcg.opt.var_reg, nm, -1)
+
+
+def _var_xmm_reg(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        return -1
+    return sym_get_or(dcg.opt.var_xmm, nm, -1)
+
+
+def _vec_data_reg(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        return -1
+    return sym_get_or(dcg.opt.vec_data_reg, nm, -1)
+
+
+def _load_vec_data_ptr(dcg, vnm, fallback_reg) -> int:
+    dr = _vec_data_reg(dcg, vnm)
+    if dr >= 0:
+        return dr
+    _load_var(mut(dcg), vnm, RDI)
+    x64_load_mem64(mut(dcg.buf), fallback_reg, RDI, 0)
+    return fallback_reg
+
+
+def _is_callsafe_direct(src, ctx, ic, dcg, nid) -> bool:
+    """True when `nid` can be loaded directly AFTER evaluating a sibling expression (safe across calls)."""
+    u = _unwrap_simple_arg(src, ctx, nid)
+    nd = ctx.nodes[u]
+    tg = int(nd.tag)
+    if tg == ND_INT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES:
+        return True
+    if tg == ND_NAME:
+        nm = _ts(src, ctx, int(nd.tok_idx))
+        if _has_local(dcg, nm):
+            r = _var_gpr(dcg, nm)
+            if r < 0 or r == 3 or r >= 12 or dcg.opt.is_leaf == 1:
+                return True
+            return False
+        return sym_has(ic.const_map, nm)
+    return False
+
+
+def _var_stack_off(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_off[idx] if idx >= 0 else 0
+    return sym_get(dcg.var_off, nm)
+
+
+def _var_type_of(dcg, nm) -> int:
+    if dcg.inl_depth > 0:
+        idx = _inl_find(dcg, nm)
+        return dcg.inl_ty[idx] if idx >= 0 else TY_I64
+    return sym_get(dcg.var_ty, nm)
+
+
+def _load_var(dcg, nm, dst) -> void:
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        if r != dst:
+            x64_mov_rr(mut(dcg.buf), dst, r)
+        return
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movq_gpr_xmm(mut(dcg.buf), dst, xr)
+        return
+    x64_load_mem64(mut(dcg.buf), dst, RBP, _var_stack_off(dcg, nm))
+
+
+def _store_var(dcg, nm, src_r) -> void:
+    dr = _vec_data_reg(dcg, nm)
+    if dr >= 0:
+        x64_load_mem64(mut(dcg.buf), dr, src_r, 0)
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        if r != src_r:
+            x64_mov_rr(mut(dcg.buf), r, src_r)
+        return
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movq_xmm_gpr(mut(dcg.buf), xr, src_r)
+        return
+    x64_store_mem64(mut(dcg.buf), RBP, _var_stack_off(dcg, nm), src_r)
+
+
+def _load_f64_var_xmm(dcg, nm, dst_xmm) -> void:
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movsd_rr(mut(dcg.buf), dst_xmm, xr)
+        return
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        x64_movq_xmm_gpr(mut(dcg.buf), dst_xmm, r)
+        return
+    x64_movsd_load(mut(dcg.buf), dst_xmm, RBP, _var_stack_off(dcg, nm))
+
+
+def _store_f64_var_xmm(dcg, nm, src_xmm) -> void:
+    xr = _var_xmm_reg(dcg, nm)
+    if xr >= 0:
+        x64_movsd_rr(mut(dcg.buf), xr, src_xmm)
+        return
+    r = _var_gpr(dcg, nm)
+    if r >= 0:
+        x64_movq_gpr_xmm(mut(dcg.buf), r, src_xmm)
+        return
+    x64_movsd_store(mut(dcg.buf), RBP, _var_stack_off(dcg, nm), src_xmm)
+
+
+def _eval_const_int(src, ctx, ic, dcg, nid, ok) -> int:
+    if dcg.inl_depth == 0:
+        return opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=nid, ok=mut(ok))
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_INT:
+        ok[0] = 1
+        return parse_pa_int(_ts(src, ctx, int(nd.tok_idx)))
+    if tg == ND_BOOL:
+        ok[0] = 1
+        return int(nd.a)
+    ok[0] = 0
+    return 0
+
+
+def _is_bce_safe(src, ctx, ic, dcg, vec_nid, idx_nid) -> int:
+    if dcg.inl_depth > 0:
+        return 0
+    vnd = ctx.nodes[vec_nid]
+    if int(vnd.tag) != ND_NAME:
+        return 0
+    vnm = _ts(src, ctx, int(vnd.tok_idx))
+    if sym_has(dcg.opt.vec_mut, vnm):
+        return 0
+    clen = sym_get_or(dcg.opt.vec_clen, vnm, -1)
+    vlen_vid = sym_get_or(dcg.opt.vec_len_var, vnm, -1)
+    ind = ctx.nodes[idx_nid]
+    if int(ind.tag) == ND_NAME:
+        inm = _ts(src, ctx, int(ind.tok_idx))
+        for k in range(len(dcg.bce_var)):
+            if dcg.bce_var[k] == inm:
+                if dcg.bce_vec[k] == vnm:
+                    return 1
+                bm = dcg.bce_max[k]
+                if bm >= 0 and clen >= bm:
+                    return 1
+                if bm <= -2 and vlen_vid >= 0 and (0 - bm - 2) == vlen_vid:
+                    return 1
+    ok = [0]
+    cv = opt_eval_const_int(src=src, ctx=ctx, ic=ic, local_vars=dcg.var_off, nid=idx_nid, ok=mut(ok))
+    if ok[0] == 1 and cv >= 0 and cv < clen:
+        return 1
+    return 0
+
+
+def _alloc_slot(dcg, name, ty) -> int:
+    if sym_has(dcg.var_off, name):
+        return sym_get(dcg.var_off, name)
+    if sym_has(dcg.opt.var_reg, name) or sym_has(dcg.opt.var_xmm, name):
+        sym_set(mut(dcg.var_off), name, 0)
+        sym_set(mut(dcg.var_ty), name, ty)
+        return 0
+    dcg.next_off = dcg.next_off + 8
+    off = 0 - dcg.next_off
+    sym_set(mut(dcg.var_off), name, off)
+    sym_set(mut(dcg.var_ty), name, ty)
+    return off
+
+
+def _emit_fstr_unescaped_ro(b, raw) -> Vec[int]:
+    """Append unescaped f-string literal segment (collapsing `{{`/`}}` + escapes) to rodata."""
+    start = len(b.rodata)
+    n = len(raw)
+    i = 0
+    while i < n:
+        c = int(raw[i])
+        if c == 92 and i + 1 < n:
+            nx = int(raw[i + 1])
+            if nx == 110:
+                b.rodata.append(u8(10))
+                i = i + 2
+            elif nx == 116:
+                b.rodata.append(u8(9))
+                i = i + 2
+            elif nx == 114:
+                b.rodata.append(u8(13))
+                i = i + 2
+            elif nx == 48:
+                b.rodata.append(u8(0))
+                i = i + 2
+            elif nx == 120 and i + 3 < n:
+                hi = lut_hex_val(int(raw[i + 2]))
+                lo = lut_hex_val(int(raw[i + 3]))
+                b.rodata.append(u8(((hi & 15) << 4) | (lo & 15)))
+                i = i + 4
+            else:
+                b.rodata.append(u8(nx))
+                i = i + 2
+        elif (c == 123 or c == 125) and i + 1 < n and int(raw[i + 1]) == c:
+            b.rodata.append(u8(c))
+            i = i + 2
+        else:
+            b.rodata.append(u8(c))
+            i = i + 1
+    out = [0] * 0
+    out.append(start)
+    out.append(len(b.rodata) - start)
+    return out
+
+
+def _emit_unescaped_ro(b, raw) -> Vec[int]:
+    """Append unescaped string/bytes literal to rodata (supports \\n/\\t/\\r/\\0/\\xHH); return [off, len]."""
+    start = len(b.rodata)
+    n = len(raw)
+    i = 2 if (n >= 3 and (int(raw[0]) == 98 or int(raw[0]) == 66)) else 1
+    end = n - 1
+    while i < end:
+        c = int(raw[i])
+        if c == 92 and i + 1 < end:
+            nx = int(raw[i + 1])
+            if nx == 110:
+                b.rodata.append(u8(10))
+                i = i + 2
+            elif nx == 116:
+                b.rodata.append(u8(9))
+                i = i + 2
+            elif nx == 114:
+                b.rodata.append(u8(13))
+                i = i + 2
+            elif nx == 48:
+                b.rodata.append(u8(0))
+                i = i + 2
+            elif nx == 120 and i + 3 < end:
+                hi = lut_hex_val(int(raw[i + 2]))
+                lo = lut_hex_val(int(raw[i + 3]))
+                b.rodata.append(u8(((hi & 15) << 4) | (lo & 15)))
+                i = i + 4
+            else:
+                b.rodata.append(u8(nx))
+                i = i + 2
+        else:
+            b.rodata.append(u8(c))
+            i = i + 1
+    out = [0] * 0
+    out.append(start)
+    out.append(len(b.rodata) - start)
+    return out
+
+
+def _coerce_rax(b, from_ty, to_ty) -> void:
+    if from_ty == to_ty:
+        return
+    if to_ty == TY_F64 and not is_float_ty(from_ty):
+        x64_i64_to_f64_rax(mut(b))
+    elif not is_float_ty(to_ty) and is_float_ty(from_ty):
+        x64_f64_to_i64_rax(mut(b))
+
+
+def _emit_int_cmp(b, opk) -> void:
+    x64_cmp_rr(mut(b), RAX, RCX)
+    x64_setcc_rax(mut(b), lut_x64_int_cc(opk))
+
+
+def _emit_f64_cmp(b, opk) -> void:
+    x64_sse_cmp_ieee(mut(b), lut_x64_f64_cc(opk))
+
+
+def _emit_int_binop(b, opk, is_uns) -> void:
+    if opk == TK_PLUS:
+        x64_add_rr(mut(b), RAX, RCX)
+    elif opk == TK_MINUS:
+        x64_sub_rr(mut(b), RAX, RCX)
+    elif opk == TK_STAR:
+        x64_imul_rr(mut(b), RAX, RCX)
+    elif opk == TK_DSLASH or opk == TK_PERCENT:
+        lbl_ok = x64_new_lbl(mut(b))
+        x64_test_rr(mut(b), RCX, RCX)
+        x64_jcc(mut(b), CC_NE, lbl_ok)
+        x64_call_name(mut(b), "__rt_fault_div0")
+        x64_bind_lbl(mut(b), lbl_ok)
+        if is_uns == 1:
+            x64_mov_ri(mut(b), RDX, 0)
+            x64_udiv(mut(b), RCX)
+        else:
+            x64_cqo(mut(b))
+            x64_idiv(mut(b), RCX)
+        if opk == TK_PERCENT:
+            x64_mov_rr(mut(b), RAX, RDX)
+    elif opk == TK_AMP:
+        x64_and_rr(mut(b), RAX, RCX)
+    elif opk == TK_PIPE:
+        x64_or_rr(mut(b), RAX, RCX)
+    elif opk == TK_CARET:
+        x64_xor_rr(mut(b), RAX, RCX)
+    elif opk == TK_LSHIFT:
+        x64_shift_cl(mut(b), 4, RAX)
+    elif opk == TK_RSHIFT:
+        x64_shift_cl(mut(b), 5 if is_uns == 1 else 7, RAX)
+
+
+def _emit_f64_binop(b, opk) -> void:
+    if opk == TK_PLUS:
+        x64_sse_binop(mut(b), 0x58)
+    elif opk == TK_MINUS:
+        x64_sse_binop(mut(b), 0x5C)
+    elif opk == TK_STAR:
+        x64_sse_binop(mut(b), 0x59)
+    elif opk == TK_SLASH:
+        x64_sse_binop(mut(b), 0x5E)
+
+
+def _f64_sse_op(opk) -> int:
+    if opk == TK_PLUS:
+        return 0x58
+    if opk == TK_MINUS:
+        return 0x5C
+    if opk == TK_STAR:
+        return 0x59
+    if opk == TK_SLASH:
+        return 0x5E
+    return 0
+
+
+def _aug_op_kind(op_s) -> int:
+    if op_s == "-=":
+        return TK_MINUS
+    if op_s == "*=":
+        return TK_STAR
+    if op_s == "//=":
+        return TK_DSLASH
+    if op_s == "/=":
+        return TK_SLASH
+    if op_s == "%=":
+        return TK_PERCENT
+    if op_s == "&=":
+        return TK_AMP
+    if op_s == "|=":
+        return TK_PIPE
+    if op_s == "^=":
+        return TK_CARET
+    if op_s == "<<=":
+        return TK_LSHIFT
+    if op_s == ">>=":
+        return TK_RSHIFT
+    return TK_PLUS
+
+
+def _alloc_anon_slot(dcg) -> int:
+    dcg.next_off = dcg.next_off + 8
+    return 0 - dcg.next_off
+
+
+def _cs_gpr_of_slot(slot) -> int:
+    if slot == 0:
+        return RBX
+    if slot == 1:
+        return R12
+    if slot == 2:
+        return R13
+    if slot == 3:
+        return R14
+    return R15
+
+

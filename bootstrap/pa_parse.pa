@@ -43,6 +43,8 @@ from pa_ast import (
     ND_FIELD_DEF,
     ND_FLOAT,
     ND_FOR,
+    ND_FSTR,
+    ND_FSTR_LIT,
     ND_FUNC_DEF,
     ND_IF,
     ND_IFEXP,
@@ -82,6 +84,11 @@ from pa_ast import (
     TK_EQ,
     TK_EQEQ,
     TK_FLOAT,
+    TK_FSTR_BEGIN,
+    TK_FSTR_END,
+    TK_FSTR_EXPR,
+    TK_FSTR_EXPR_END,
+    TK_FSTR_LIT,
     TK_GE,
     TK_GT,
     TK_IDENT,
@@ -379,6 +386,23 @@ def parse_paren_expr(ctx, lp_ti) -> int:
     return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=lp_ti, a=0, b=0, ex_start=ex, ex_len=len(elts))
 
 
+def parse_fstr(ctx, beg_ti) -> int:
+    parts = [0] * 0
+    while peek(ctx) != TK_FSTR_END and peek(ctx) != TK_EOF:
+        pk = peek(ctx)
+        if pk == TK_FSTR_LIT:
+            parts.append(add_node(ctx=mut(ctx), tag=ND_FSTR_LIT, tok_idx=advance(mut(ctx)), a=0, b=0))
+        elif pk == TK_FSTR_EXPR:
+            advance(mut(ctx))
+            parts.append(parse_expr(mut(ctx)))
+            expect(mut(ctx), TK_FSTR_EXPR_END)
+        else:
+            break
+    expect(mut(ctx), TK_FSTR_END)
+    ex = push_extra_list(mut(ctx), parts)
+    return add_node_extra(ctx=mut(ctx), tag=ND_FSTR, tok_idx=beg_ti, a=0, b=0, ex_start=ex, ex_len=len(parts))
+
+
 def parse_atom(ctx) -> int:
     k = peek(ctx)
     if k == TK_IDENT:
@@ -387,6 +411,8 @@ def parse_atom(ctx) -> int:
         return add_node(ctx=mut(ctx), tag=ND_INT, tok_idx=advance(mut(ctx)), a=0, b=0)
     if k == TK_FLOAT:
         return add_node(ctx=mut(ctx), tag=ND_FLOAT, tok_idx=advance(mut(ctx)), a=0, b=0)
+    if k == TK_FSTR_BEGIN:
+        return parse_fstr(ctx=mut(ctx), beg_ti=advance(mut(ctx)))
     if k == TK_STR:
         ti = advance(mut(ctx))
         cnt = 1

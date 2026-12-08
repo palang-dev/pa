@@ -1,0 +1,708 @@
+"""Fast x86-64 backend static capability checks, SIMD dispatch table, inline & shrinkwrap analysis.
+
+Pure read-only analysis extracted from `pa_dev_codegen.pa` so agents and readers
+can inspect eligibility, SIMD dispatch, inline eligibility, and runtime demand
+without loading the full x86-64 machine-code emitter.
+"""
+
+from pa_ast import (
+    ND_ASSIGN,
+    ND_ATTR,
+    ND_AUG_ASSIGN,
+    ND_BINOP,
+    ND_BOOL,
+    ND_BOOLOP,
+    ND_BREAK,
+    ND_BYTES,
+    ND_CALL,
+    ND_COMPARE,
+    ND_CONTINUE,
+    ND_EXPR_STMT,
+    ND_FLOAT,
+    ND_FOR,
+    ND_FSTR,
+    ND_FSTR_LIT,
+    ND_IF,
+    ND_IFEXP,
+    ND_INT,
+    ND_KW_ARG,
+    ND_LIST,
+    ND_NAME,
+    ND_PASS,
+    ND_RETURN,
+    ND_SLICE,
+    ND_STR,
+    ND_SUBSCRIPT,
+    ND_TUPLE,
+    ND_UNARY,
+    ND_WHILE,
+    TK_PLUS,
+)
+from pa_dev_opt import opt_compute_reachable_funcs
+from pa_infer import (
+    TY_ARENA,
+    TY_BOOL,
+    TY_F64,
+    TY_I64,
+    TY_JSON_DOC,
+    TY_PROC_CMD,
+    TY_PROC_RES,
+    TY_SB,
+    TY_SPAN_BASE,
+    TY_STRUCT_BASE,
+    TY_U8,
+    TY_U64,
+    TY_VEC_BASE,
+    TY_VOID,
+    is_int_ty,
+    is_map_ty,
+    is_span_ty,
+    is_str_ty,
+    is_struct_ty,
+    is_vec_ty,
+    seq_elem_ty,
+)
+from pa_tables import sym_get, sym_has
+
+def _ts(src, ctx, ti) -> str_view:
+    if ti < 0 or ti >= len(ctx.toks):
+        return ""
+    t = ctx.toks[ti]
+    return src[int(t.start):int(t.start) + int(t.length)]
+
+
+def _unwrap_simple_arg(src, ctx, nid) -> int:
+    cur = nid
+    nd = ctx.nodes[cur]
+    if int(nd.tag) == ND_CALL and int(nd.extra_len) == 1:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == "mut":
+            return int(ctx.extra[int(nd.extra_start)])
+    return cur
+
+
+def _f64_to_bits(v) -> int:
+    if v == 0.0:
+        return 0
+    sign = 0
+    x = v
+    if x < 0.0:
+        sign = 1
+        x = 0.0 - x
+    exp = 1023
+    while x >= 2.0 and exp < 2047:
+        x = x * 0.5
+        exp = exp + 1
+    if exp >= 2047:
+        return (sign << 63) | (2047 << 52)
+    while x < 1.0 and exp > 0:
+        x = x * 2.0
+        exp = exp - 1
+    frac = int((x - 1.0) * 4503599627370496.0 + 0.5)
+    if frac >= 4503599627370496:
+        frac = 0
+        exp = exp + 1
+    return (sign << 63) | (exp << 52) | frac
+
+
+def _is_byte_seq_ty(ty) -> bool:
+    return is_str_ty(ty) or ty == TY_VEC_BASE + TY_U8 or ty == TY_SPAN_BASE + TY_U8
+
+
+def _is_fast_ty(ic, ty) -> bool:
+    if is_int_ty(ty) or ty == TY_BOOL or ty == TY_F64 or ty == TY_VOID or ty == TY_SB or ty == TY_JSON_DOC or is_str_ty(ty):
+        return True
+    if is_map_ty(ty) or ty == TY_ARENA or ty == TY_PROC_CMD or ty == TY_PROC_RES:
+        return True
+    if is_struct_ty(ty):
+        st_id = ty - TY_STRUCT_BASE
+        if st_id < 0 or st_id >= len(ic.structs):
+            return False
+        sd = ic.structs[st_id]
+        fs = int(sd.field_start)
+        for i in range(int(sd.field_len)):
+            ft = int(ic.fields[fs + i].ty)
+            if ft == ty or not _is_fast_ty(ic, ft):
+                return False
+        return True
+    if is_vec_ty(ty) or is_span_ty(ty):
+        return _is_fast_ty(ic, seq_elem_ty(ty))
+    return False
+
+
+def _is_fast_sys_prim(cnm) -> bool:
+    if cnm == "__pa_cli_argc" or cnm == "__pa_cli_arg" or cnm == "__pa_env_get" or cnm == "__pa_env_has":
+        return True
+    if cnm == "__pa_io_last_error" or cnm == "__pa_io_last_error_msg" or cnm == "__pa_io_write_stderr":
+        return True
+    if cnm == "__pa_stdin_read_line" or cnm == "__pa_stdin_read_all":
+        return True
+    if cnm == "__pa_fs_read_bytes" or cnm == "__pa_fs_read_text" or cnm == "__pa_fs_mmap_ro" or cnm == "__pa_fs_munmap_ro":
+        return True
+    if cnm == "__pa_fs_write_bytes" or cnm == "__pa_fs_append_bytes":
+        return True
+    if cnm == "__pa_fs_exists" or cnm == "__pa_fs_is_dir" or cnm == "__pa_fs_is_file" or cnm == "__pa_fs_file_size":
+        return True
+    if cnm == "__pa_fs_remove" or cnm == "__pa_fs_mkdir" or cnm == "__pa_fs_rename":
+        return True
+    return False
+
+
+def _is_fast_json_or_time_prim(cnm) -> bool:
+    if cnm == "__pa_time_now_ns" or cnm == "__pa_time_unix_ns" or cnm == "__pa_time_sleep_ns":
+        return True
+    if cnm == "__pa_rand_seed" or cnm == "__pa_rand_u64" or cnm == "__pa_rand_f64" or cnm == "__pa_csprng_u64" or cnm == "__pa_csprng_bytes":
+        return True
+    if cnm == "__pa_json_parse" or cnm == "__pa_json_ok" or cnm == "__pa_json_error" or cnm == "__pa_json_root":
+        return True
+    if cnm == "__pa_json_type" or cnm == "__pa_json_len" or cnm == "__pa_json_at" or cnm == "__pa_json_key_at" or cnm == "__pa_json_val_at" or cnm == "__pa_json_str":
+        return True
+    return cnm == "__pa_str_parse_f64"
+
+
+def _is_fast_map_arena_prim(cnm) -> bool:
+    if cnm == "__pa_map_str_i64" or cnm == "__pa_map_str_f64" or cnm == "__pa_map_str_str":
+        return True
+    if cnm == "__pa_map_i64_i64" or cnm == "__pa_map_i64_f64":
+        return True
+    if cnm == "__pa_arena_new" or cnm == "__pa_arena_alloc_bytes" or cnm == "__pa_arena_copy_bytes":
+        return True
+    return cnm == "__pa_arena_copy_str" or cnm == "__pa_arena_used" or cnm == "__pa_arena_capacity" or cnm == "__pa_arena_reset"
+
+
+def _is_fast_proc_prim(cnm) -> bool:
+    if cnm == "__pa_proc_cmd_new" or cnm == "__pa_proc_cmd_arg" or cnm == "__pa_proc_cmd_cwd" or cnm == "__pa_proc_cmd_env":
+        return True
+    if cnm == "__pa_proc_cmd_stdin" or cnm == "__pa_proc_cmd_timeout_ms" or cnm == "__pa_proc_cmd_max_output" or cnm == "__pa_proc_run":
+        return True
+    if cnm == "__pa_proc_ok" or cnm == "__pa_proc_exit_code" or cnm == "__pa_proc_timed_out":
+        return True
+    return cnm == "__pa_proc_stdout" or cnm == "__pa_proc_stderr" or cnm == "__pa_proc_stdout_bytes" or cnm == "__pa_proc_stderr_bytes" or cnm == "__pa_proc_error" or cnm == "__pa_proc_which"
+
+
+def _is_fast_prim(cnm) -> bool:
+    if _is_fast_sys_prim(cnm) or _is_fast_json_or_time_prim(cnm) or _is_fast_map_arena_prim(cnm) or _is_fast_proc_prim(cnm):
+        return True
+    if cnm == "__pa_as_bytes" or cnm == "__pa_from_utf8" or cnm == "__pa_bytes_from_view":
+        return True
+    if cnm == "__pa_bytes_new" or cnm == "__pa_bytes_append_view" or cnm == "__pa_bytes_cmp":
+        return True
+    if cnm == "__pa_bytes_find" or cnm == "__pa_bytes_rfind" or cnm == "__pa_io_set_err":
+        return True
+    if cnm == "__pa_sb_new" or cnm == "__pa_sb_push" or cnm == "__pa_sb_push_byte":
+        return True
+    if cnm == "__pa_sb_push_i64" or cnm == "__pa_sb_push_f64" or cnm == "__pa_sb_push_bool" or cnm == "__pa_sb_len":
+        return True
+    if cnm == "__pa_sb_clear" or cnm == "__pa_sb_view" or cnm == "__pa_sb_to_str":
+        return True
+    if cnm == "__pa_str_trim" or cnm == "__pa_str_parse_i64" or cnm == "__pa_str_from_i64":
+        return True
+    return False
+
+
+def _is_fast_builtin(cnm) -> bool:
+    if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "bool" or cnm == "ord":
+        return True
+    if cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "int32" or cnm == "i32":
+        return True
+    if cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut":
+        return True
+    if cnm == "span" or cnm == "sqrt" or cnm == "floor" or cnm == "ceil" or cnm == "fma":
+        return True
+    if cnm == "dot" or cnm == "l2_sq" or cnm == "parallel":
+        return True
+    return False
+
+
+def _is_fast_call(src, ctx, ic, nd) -> bool:
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_NAME:
+        cnm = _ts(src, ctx, int(cal.tok_idx))
+        if _is_fast_builtin(cnm) or _is_fast_prim(cnm):
+            return True
+        if sym_has(ic.struct_map, cnm):
+            return True
+        return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 12
+    if int(cal.tag) == ND_ATTR:
+        meth = _ts(src, ctx, int(cal.tok_idx))
+        if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve":
+            return True
+        return meth == "set" or meth == "get" or meth == "has" or meth == "delete" or meth == "key_at" or meth == "val_at" or meth == "keys" or meth == "values"
+    return False
+
+
+def _is_fast_call_args(src, ctx, ic, nd) -> bool:
+    cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_ATTR and not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(cal.a)):
+        return False
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+        if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=vid):
+            return False
+    return True
+
+
+def _is_fast_expr_list(src, ctx, ic, nd) -> bool:
+    ex = int(nd.extra_start)
+    for i in range(int(nd.extra_len)):
+        if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i])):
+            return False
+    return True
+
+
+def _is_fast_binop(op_s) -> bool:
+    if op_s == "+" or op_s == "-" or op_s == "*" or op_s == "//" or op_s == "/" or op_s == "%":
+        return True
+    return op_s == "&" or op_s == "|" or op_s == "^" or op_s == "<<" or op_s == ">>"
+
+
+def _is_fast_aug_op(op_s) -> bool:
+    if op_s == "+=" or op_s == "-=" or op_s == "*=" or op_s == "//=" or op_s == "/=" or op_s == "%=":
+        return True
+    return op_s == "&=" or op_s == "|=" or op_s == "^=" or op_s == "<<=" or op_s == ">>="
+
+
+def _is_fast_cmp_op(op_s) -> bool:
+    if op_s == "==" or op_s == "!=" or op_s == "<" or op_s == "<=" or op_s == ">" or op_s == ">=":
+        return True
+    return op_s == "in" or op_s == "not"
+
+
+def _is_fast_unary_op(op_s) -> bool:
+    return op_s == "-" or op_s == "+" or op_s == "~" or op_s == "not"
+
+
+def _is_fast_leaf_expr(tg) -> bool:
+    return tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES or tg == ND_NAME
+
+
+def _is_fast_pair(src, ctx, ic, a, b) -> bool:
+    if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=a):
+        return False
+    return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=b)
+
+
+def _is_fast_op_expr(src, ctx, ic, nd, tg) -> bool:
+    if int(nd.tok_idx) < 0:
+        return False
+    op_s = _ts(src, ctx, int(nd.tok_idx))
+    if tg == ND_BINOP:
+        return _is_fast_binop(op_s) and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_COMPARE:
+        return _is_fast_cmp_op(op_s) and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    return _is_fast_unary_op(op_s) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+
+
+def _is_fast_expr(src, ctx, ic, nid) -> bool:
+    if nid < 0:
+        return True
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if _is_fast_leaf_expr(tg):
+        return True
+    if tg == ND_CALL:
+        return _is_fast_call(src=src, ctx=ctx, ic=ic, nd=nd) and _is_fast_call_args(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_SUBSCRIPT:
+        return int(ctx.nodes[int(nd.b)].tag) != ND_TUPLE and _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_UNARY:
+        return _is_fast_op_expr(src=src, ctx=ctx, ic=ic, nd=nd, tg=tg)
+    if tg == ND_SLICE or tg == ND_BOOLOP:
+        return _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b))
+    if tg == ND_ATTR:
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+    if tg == ND_IFEXP:
+        if not _is_fast_pair(src=src, ctx=ctx, ic=ic, a=int(nd.a), b=int(nd.b)):
+            return False
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)])) if int(nd.extra_len) > 0 else True
+    if tg == ND_LIST or tg == ND_TUPLE or tg == ND_FSTR:
+        return _is_fast_expr_list(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_FSTR_LIT:
+        return True
+    return False
+
+
+def _is_fast_stmt(src, ctx, ic, nd) -> bool:
+    tg = int(nd.tag)
+    if tg == ND_PASS or tg == ND_BREAK or tg == ND_CONTINUE:
+        return True
+    if tg == ND_ASSIGN:
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_AUG_ASSIGN:
+        if int(nd.tok_idx) < 0 or not _is_fast_aug_op(_ts(src, ctx, int(nd.tok_idx))):
+            return False
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_EXPR_STMT or tg == ND_RETURN:
+        return int(nd.a) < 0 or _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a))
+    if tg == ND_IF:
+        return _is_fast_if(src=src, ctx=ctx, ic=ic, nd=nd)
+    if tg == ND_WHILE:
+        if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)):
+            return False
+        return _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    if tg == ND_FOR:
+        if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) or not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b)):
+            return False
+        return _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len))
+    return False
+
+
+def _is_fast_block(src, ctx, ic, ex_start, ex_len) -> bool:
+    for i in range(ex_len):
+        if not _is_fast_stmt(src=src, ctx=ctx, ic=ic, nd=ctx.nodes[int(ctx.extra[ex_start + i])]):
+            return False
+    return True
+
+
+def _is_fast_if(src, ctx, ic, nd) -> bool:
+    if not _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)):
+        return False
+    if not _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
+        return False
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            return _is_fast_if(src=src, ctx=ctx, ic=ic, nd=eb)
+        return _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
+    return True
+
+
+def _check_reach_fast(src, ctx, ic, reach) -> int:
+    for fi in range(len(ic.funcs)):
+        if reach[fi] == 0:
+            continue
+        sig = ic.funcs[fi]
+        if int(sig.param_len) > 12 or not _is_fast_ty(ic, int(sig.ret_ty)):
+            return 0
+        ps = int(sig.param_start)
+        for j in range(int(sig.param_len)):
+            if not _is_fast_ty(ic, int(ic.params[ps + j].ty)):
+                return 0
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        if not _is_fast_block(src=src, ctx=ctx, ic=ic, ex_start=int(fnd.extra_start) + pc, ex_len=int(fnd.extra_len) - pc):
+            return 0
+    for loc in ic.locals:
+        if reach[int(loc.fn_idx)] == 1 and not _is_fast_ty(ic, int(loc.ty)):
+            return 0
+    return 1
+
+
+def can_dev_fast_compile(src, ctx, ic, uses_stdlib) -> int:
+    """Return 1 if every function reachable from `main` is supported by the fast x86-64 backend."""
+    if not sym_has(ic.fn_map, "main"):
+        return 0
+    reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
+    return _check_reach_fast(src=src, ctx=ctx, ic=ic, reach=reach)
+
+
+def _inl_count_extra(src, ctx, ic, ex, n, self_nm, pnames, bad_box) -> int:
+    cnt = 0
+    for i in range(n):
+        cnt = cnt + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + i]), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return cnt
+
+
+def _inl_count_if(src, ctx, ic, nd, self_nm, pnames, bad_box) -> int:
+    cnt = 1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    cnt = cnt + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if int(nd.b) >= 0:
+        eb = ctx.nodes[int(nd.b)]
+        if int(eb.tag) == ND_IF:
+            cnt = cnt + _inl_count_if(src=src, ctx=ctx, ic=ic, nd=eb, self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        else:
+            cnt = cnt + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(eb.extra_start), n=int(eb.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return cnt
+
+
+def _inl_is_param_name(src, ctx, nid, pnames) -> bool:
+    lnd = ctx.nodes[nid]
+    if int(lnd.tag) != ND_NAME:
+        return False
+    lnm = _ts(src, ctx, int(lnd.tok_idx))
+    for pn in pnames:
+        if pn == lnm:
+            return True
+    return False
+
+
+def _inl_is_inline_builtin(cnm) -> bool:
+    if cnm == "len" or cnm == "int" or cnm == "int32" or cnm == "i32" or cnm == "bool":
+        return True
+    if cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "abs" or cnm == "min" or cnm == "max" or cnm == "mut":
+        return True
+    if cnm == "__pa_json_root" or cnm == "__pa_json_type" or cnm == "__pa_json_len" or cnm == "__pa_json_at":
+        return True
+    return cnm == "__pa_json_val_at" or cnm == "__pa_json_str" or cnm == "__pa_json_parse" or cnm == "__pa_sb_len" or cnm == "__pa_sb_push_byte" or cnm == "__pa_sb_view"
+
+
+def _inl_count_nodes(src, ctx, ic, nid, self_nm, pnames, bad_box) -> int:
+    if nid < 0 or bad_box[0] != 0:
+        return 0
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_FOR or tg == ND_WHILE or tg == ND_LIST or tg == ND_TUPLE or tg == ND_SLICE:
+        bad_box[0] = 1
+        return 0
+    if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+        if _inl_is_param_name(src=src, ctx=ctx, nid=int(nd.a), pnames=pnames):
+            bad_box[0] = 1
+            return 0
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_CALL:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) != ND_NAME:
+            bad_box[0] = 1
+            return 0
+        cnm = _ts(src, ctx, int(cal.tok_idx))
+        if cnm == self_nm or (not _inl_is_inline_builtin(cnm) and not sym_has(ic.fn_map, cnm)):
+            bad_box[0] = 1
+            return 0
+        return 1 + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_IF:
+        return _inl_count_if(src=src, ctx=ctx, ic=ic, nd=nd, self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT:
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_UNARY or tg == ND_ATTR or tg == ND_KW_ARG or tg == ND_RETURN or tg == ND_EXPR_STMT:
+        return 1 + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    if tg == ND_IFEXP:
+        c1 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.a), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        c2 = _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(nd.b), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+        return 1 + c1 + c2 + _inl_count_extra(src=src, ctx=ctx, ic=ic, ex=int(nd.extra_start), n=int(nd.extra_len), self_nm=self_nm, pnames=pnames, bad_box=mut(bad_box))
+    return 1
+
+
+def _compute_inline_ok(src, ctx, ic, reach) -> Vec[int32]:
+    nf = len(ic.funcs)
+    out = [int32(0)] * nf
+    for fi in range(nf):
+        if reach[fi] == 0 or int(ic.fn_local_head[fi]) >= 0:
+            continue
+        sig = ic.funcs[fi]
+        fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+        pc = int(sig.param_len)
+        if fnm == "main" or pc > 4:
+            continue
+        fnd = ctx.nodes[int(sig.node_id)]
+        nstmts = int(fnd.extra_len) - pc
+        if nstmts <= 0 or nstmts > 3:
+            continue
+        pnames = [""] * 0
+        ps = int(sig.param_start)
+        for j in range(pc):
+            pr = ic.params[ps + j]
+            pnames.append(src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)])
+        bad = [0]
+        tot = 0
+        ex = int(fnd.extra_start)
+        for i in range(nstmts):
+            tot = tot + _inl_count_nodes(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[ex + pc + i]), self_nm=fnm, pnames=pnames, bad_box=mut(bad))
+            if bad[0] != 0 or tot > 16:
+                bad[0] = 1
+                break
+        if bad[0] == 0 and tot <= 16:
+            out[fi] = int32(1)
+    return out
+
+
+def _scan_digits(s, start) -> int:
+    i = start
+    n = len(s)
+    while i < n and int(s[i]) >= 48 and int(s[i]) <= 57:
+        i = i + 1
+    return i
+
+
+def _strip_mod_prefix(cnm) -> str_view:
+    n = len(cnm)
+    if n <= 5 or cnm[0:2] != "__":
+        return cnm
+    if cnm[2:4] == "pm":
+        i = _scan_digits(cnm, 4)
+        if i > 4 and i < n and int(cnm[i]) == 95:
+            return cnm[i + 1:n]
+    if n > 8 and cnm[2:6] == "pa_m":
+        i = _scan_digits(cnm, 6)
+        if i > 6 and i + 1 < n and cnm[i:i + 2] == "__":
+            return cnm[i + 2:n]
+    return cnm
+
+
+def _is_f64_seq(ty) -> bool:
+    return (is_vec_ty(ty) or is_span_ty(ty)) and seq_elem_ty(ty) == TY_F64
+
+
+def _is_i64_seq(ty) -> bool:
+    return (is_vec_ty(ty) or is_span_ty(ty)) and (seq_elem_ty(ty) == TY_I64 or seq_elem_ty(ty) == TY_U64)
+
+
+def _simd_is_matmul_sig(ic, ps) -> bool:
+    if not _is_f64_seq(int(ic.params[ps].ty)) or not _is_f64_seq(int(ic.params[ps + 1].ty)):
+        return False
+    if not _is_f64_seq(int(ic.params[ps + 2].ty)):
+        return False
+    return is_int_ty(int(ic.params[ps + 3].ty)) and is_int_ty(int(ic.params[ps + 4].ty)) and is_int_ty(int(ic.params[ps + 5].ty))
+
+
+def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
+    if base == "dot" and pn == 2 and rt == TY_F64:
+        return "__rt_simd_dot_f64" if (_is_f64_seq(int(ic.params[ps].ty)) and _is_f64_seq(int(ic.params[ps + 1].ty))) else ""
+    if base == "sum_f64" and pn == 1 and rt == TY_F64:
+        return "__rt_simd_sum_f64" if _is_f64_seq(int(ic.params[ps].ty)) else ""
+    if base == "count_gt_f64" and pn == 2 and rt == TY_I64:
+        return "__rt_simd_count_gt_f64" if (_is_f64_seq(int(ic.params[ps].ty)) and int(ic.params[ps + 1].ty) == TY_F64) else ""
+    if base == "axpy_f64" and pn == 3 and rt == TY_VOID:
+        ok = int(ic.params[ps].ty) == TY_F64 and _is_f64_seq(int(ic.params[ps + 1].ty)) and _is_f64_seq(int(ic.params[ps + 2].ty))
+        return "__rt_simd_axpy_f64" if ok else ""
+    if base == "matmul_f64" and pn == 6 and rt == TY_VOID:
+        return "__rt_simd_matmul_f64" if _simd_is_matmul_sig(ic, ps) else ""
+    return ""
+
+
+def _simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
+    base = _strip_mod_prefix(cnm)
+    if len(base) == 0 or fi < 0 or fi >= len(ic.funcs):
+        return ""
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    pn = int(sig.param_len)
+    rt = int(sig.ret_ty)
+    r = _simd_rt_name_f64(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r) > 0:
+        return r
+    if base == "sum_i64" and pn == 1 and (rt == TY_I64 or rt == TY_U64):
+        return "__rt_simd_sum_i64" if _is_i64_seq(int(ic.params[ps].ty)) else ""
+    if base == "count_gt_i64" and pn == 2 and rt == TY_I64:
+        return "__rt_simd_count_gt_i64" if (_is_i64_seq(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty))) else ""
+    if base == "find_byte" and pn == 3 and rt == TY_I64:
+        ok = _is_byte_seq_ty(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))
+        return "__rt_simd_find_byte" if ok else ""
+    return ""
+
+
+def _is_self_call(src, ctx, nid, fnm) -> bool:
+    if nid < 0:
+        return False
+    nd = ctx.nodes[nid]
+    if int(nd.tag) != ND_CALL:
+        return False
+    cal = ctx.nodes[int(nd.a)]
+    return int(cal.tag) == ND_NAME and _ts(src, ctx, int(cal.tok_idx)) == fnm
+
+
+def _block_has_add_tail_rec(src, ctx, fnm, ex_start, ex_len) -> int:
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_RETURN and int(nd.a) >= 0:
+            rn = ctx.nodes[int(nd.a)]
+            if int(rn.tag) == ND_BINOP and int(rn.tok_idx) >= 0 and _ts(src, ctx, int(rn.tok_idx)) == "+":
+                if _is_self_call(src=src, ctx=ctx, nid=int(rn.a), fnm=fnm) and _is_self_call(src=src, ctx=ctx, nid=int(rn.b), fnm=fnm):
+                    return 1
+        elif tg == ND_IF:
+            if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)) == 1:
+                return 1
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if int(eb.tag) == ND_IF:
+                    if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)) == 1:
+                        return 1
+                elif _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)) == 1:
+                    return 1
+        elif tg == ND_WHILE or tg == ND_FOR:
+            if _block_has_add_tail_rec(src=src, ctx=ctx, fnm=fnm, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)) == 1:
+                return 1
+    return 0
+
+
+def _expr_uses_rbp_slot(src, ctx, ic, inline_ok, nid) -> bool:
+    if nid < 0:
+        return False
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_LIST or tg == ND_TUPLE:
+        return True
+    if tg == ND_CALL:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME:
+            cnm = _ts(src, ctx, int(cal.tok_idx))
+            if sym_has(ic.struct_map, cnm):
+                return True
+            if sym_has(ic.fn_map, cnm) and inline_ok[sym_get(ic.fn_map, cnm)] == 1:
+                return True
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            aid = int(ctx.extra[ex + i])
+            vid = int(ctx.nodes[aid].a) if int(ctx.nodes[aid].tag) == ND_KW_ARG else aid
+            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=vid):
+                return True
+        return int(cal.tag) == ND_ATTR and _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(cal.a))
+    if tg == ND_BINOP or tg == ND_COMPARE or tg == ND_BOOLOP or tg == ND_SUBSCRIPT or tg == ND_SLICE:
+        return _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)) or _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.b))
+    if tg == ND_UNARY or tg == ND_ATTR:
+        return _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a))
+    if tg == ND_IFEXP:
+        if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)) or _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.b)):
+            return True
+        return int(nd.extra_len) > 0 and _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(ctx.extra[int(nd.extra_start)]))
+    return False
+
+
+def _block_uses_rbp_slot(src, ctx, ic, inline_ok, ex_start, ex_len) -> bool:
+    for i in range(ex_len):
+        nd = ctx.nodes[int(ctx.extra[ex_start + i])]
+        tg = int(nd.tag)
+        if tg == ND_FOR:
+            return True
+        if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
+            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)) or _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.b)):
+                return True
+        elif tg == ND_EXPR_STMT or tg == ND_RETURN:
+            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
+                return True
+        elif tg == ND_WHILE:
+            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
+                return True
+            if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
+                return True
+        elif tg == ND_IF:
+            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
+                return True
+            if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
+                return True
+            if int(nd.b) >= 0:
+                eb = ctx.nodes[int(nd.b)]
+                if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)):
+                    return True
+    return False
+
+
+def _detect_rt_needs(src, ctx, ic) -> int:
+    """Return bitmask: 1=sys/time/rand, 2=json, 4=map/arena, 8=process, 16=simd, 32=mt."""
+    mask = 0
+    for nid in range(len(ctx.nodes)):
+        nd = ctx.nodes[nid]
+        if int(nd.tag) == ND_FSTR:
+            mask = mask | 1
+        elif int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
+            cnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
+            if _is_fast_sys_prim(cnm) or cnm == "__pa_io_set_err" or cnm == "__pa_sb_push_f64":
+                mask = mask | 1
+            elif _is_fast_json_or_time_prim(cnm):
+                mask = mask | (3 if cnm == "__pa_json_parse" else 1)
+            elif _is_fast_map_arena_prim(cnm):
+                mask = mask | 4
+            elif _is_fast_proc_prim(cnm):
+                mask = mask | 9
+            elif cnm == "dot" or cnm == "l2_sq":
+                mask = mask | 16
+            elif cnm == "parallel":
+                mask = mask | 32
+            elif sym_has(ic.fn_map, cnm) and len(_simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=sym_get(ic.fn_map, cnm))) > 0:
+                mask = mask | 16
+    return mask
+
+

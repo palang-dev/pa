@@ -52,6 +52,7 @@ from pa_arm64_asm import (
     a64_i64_to_f64_x0,
     a64_ldr,
     a64_ldr_idx8,
+    a64_ldrb,
     a64_lsrv,
     a64_lslv,
     a64_mov_ri,
@@ -145,6 +146,7 @@ from pa_infer import (
     TY_U64,
     TY_VEC_BASE,
     TY_VOID,
+    eval_ord_lit,
     is_float_ty,
     is_int_ty,
     is_span_ty,
@@ -358,7 +360,7 @@ def _a64_simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
 
 
 def _a64_is_fast_builtin_name(cnm) -> bool:
-    if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "abs":
+    if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "abs" or cnm == "ord":
         return True
     if cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut" or cnm == "sqrt":
         return True
@@ -830,6 +832,18 @@ def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
     if cnm == "len":
         emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(ctx.extra[ex]))
         a64_ldr(mut(cg.buf), A64_X0, A64_X0, 8)
+        return 1
+    if cnm == "ord":
+        a0 = int(ctx.extra[ex])
+        nd0 = ctx.nodes[a0]
+        if int(nd0.tag) == ND_STR:
+            ov = eval_ord_lit(_a64_ts(src, ctx, int(nd0.tok_idx)))
+            if ov >= 0:
+                a64_mov_ri(mut(cg.buf), A64_X0, ov)
+                return 1
+        emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+        a64_ldr(mut(cg.buf), A64_X9, A64_X0, 0)
+        a64_ldrb(mut(cg.buf), A64_X0, A64_X9, 0)
         return 1
     if cnm == "int" or cnm == "float":
         a0 = int(ctx.extra[ex])

@@ -1022,4 +1022,102 @@ def test_stage14_arm64_neon_simd_and_parallel_codegen(pac_mini_env: tuple[Path, 
     assert 0x6E208C22 in words_mac, "Missing NEON `cmeq v2.16b, v1.16b, v0.16b` in Mach-O64"
 
 
+def test_stage15_python_native_map_in_ord_fstring_and_parse_i64_slice(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Differential parity for Stage 15 Python-native features: `in`/`not in`, `ord()`, f-strings, `parse_i64_slice`."""
+    src = """\
+from libpa.map import map_int_int, map_str_int
+from libpa.string import parse_i64_slice
+
+def _double(x) -> int:
+    return x * 2
+
+def main() -> int:
+    # 1. Standard Python `ord()` (compile-time constant fold + dynamic str_view)
+    print(ord("A"))
+    print(ord(","))
+    print(ord("\\n"))
+    print(ord("\\t"))
+    print(ord("0"))
+    print(ord("\\\\"))
+    dyn = "Z!"
+    print(ord(dyn))
+
+    # 2. Standard Python f-strings (`String`/`str_view`, `int`, `float`, `bool`, `{{}}`, exprs)
+    m = map_str_int()
+    for i in range(12):
+        k = f"item_{i}"
+        m[k] = _double(i) + 1
+    found = 0
+    miss = 0
+    total = 0
+    for i in range(15):
+        k = f"item_{i}"
+        if k in m:
+            found += 1
+            total += m[k]
+        if k not in m:
+            miss += 1
+    flag = True
+    fv = 3.5
+    summary = f"found={found},miss={miss},total={total},ok={flag},v={fv},braces={{yes}}"
+    print(summary)
+
+    # 3. Standard Python `in` / `not in` on Map[int, int]
+    mi = map_int_int()
+    mi[10] = 100
+    mi[20] = 200
+    print(10 in mi)
+    print(15 in mi)
+    print(15 not in mi)
+    print(20 not in mi)
+
+    # 4. Zero-alloc `parse_i64_slice` with readable `ord(",")`
+    csv = "  42,-98765,+123,0,tail"
+    print(parse_i64_slice(csv, 0, 4))
+    print(parse_i64_slice(csv, 5, 11))
+    print(parse_i64_slice(csv, 12, 16))
+    print(parse_i64_slice(csv, 17, 18))
+    return 0
+"""
+    _assert_dual_parity(pac_mini_env, tmp_path, "stage15_py_native", src)
+
+    # Also verify Python `compile_pa` (pa_lang/) compiles and produces identical output
+    from pa_lang.build import compile_pa
+
+    pa_file = tmp_path / "stage15_py_native.pa"
+    py_bin = tmp_path / "bin_stage15_py_compiler"
+    compile_pa(str(pa_file), out=str(py_bin), mode="prod")
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    r_fast = subprocess.run([str(tmp_path / "bin_stage15_py_native_fast")], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == r_fast.stdout, f"Python compiler vs Fast mismatch:\n{r_py.stdout}\nvs\n{r_fast.stdout}"
+
+
+def test_stage15_pac_mini_compact_diagnostics(pac_mini_env: tuple[Path, Path], tmp_path: Path) -> None:
+    """Verify `pac_mini build --compact` emits compact 1-line diagnostics while default remains JSON."""
+    pac_mini_bin, _ = pac_mini_env
+    bad_pa = tmp_path / "bad_compact.pa"
+    bad_pa.write_text("def main() -> int:\n    d = {1: 2}\n    return 0\n", encoding="utf-8")
+
+    # Compact flag
+    r_cmp = subprocess.run(
+        [str(pac_mini_bin), "build", "--compact", "--backend", "fast", "--stdlib", str(STDLIB_DIR), "-o", str(tmp_path / "x1"), str(bad_pa)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_cmp.returncode != 0
+    assert ":2:" in r_cmp.stderr and "error PA_E031" in r_cmp.stderr
+    assert not r_cmp.stderr.strip().startswith("{"), f"Expected compact line, got JSON: {r_cmp.stderr}"
+
+    # Default JSON remains backward compatible
+    r_js = subprocess.run(
+        [str(pac_mini_bin), "build", "--backend", "fast", "--stdlib", str(STDLIB_DIR), "-o", str(tmp_path / "x2"), str(bad_pa)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_js.returncode != 0
+    payload = json.loads(r_js.stderr)
+    assert payload["errors"] >= 1 and payload["diagnostics"][0]["code"] == "PA_E031"
+
+
+
 
