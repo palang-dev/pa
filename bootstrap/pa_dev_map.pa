@@ -66,8 +66,10 @@ from pa_x64_asm import (
     x64_new_lbl,
     x64_pcmpeqb_rr,
     x64_pmovmskb,
+    x64_pop,
     x64_prologue,
     x64_punpcklqdq,
+    x64_push,
     x64_rep_movsb,
     x64_rep_stosb,
     x64_rep_stosq,
@@ -432,10 +434,14 @@ def _emit_map_rehash(b) -> void:
     x64_save_callee_regs(mut(b), 31)
     x64_mov_rr(mut(b), R12, RDI)
     x64_mov_rr(mut(b), R13, RSI)
-    # Recycle old buckets buffer after installing new table
+    # Recycle old buckets & ctrl buffers after installing new table
     x64_load_mem64(mut(b), RDI, R12, 24)
     x64_load_mem64(mut(b), RSI, R12, 32)
     x64_shl_imm(mut(b), RSI, 3)
+    x64_call_name(mut(b), "__rt_free_buf")
+    x64_load_mem64(mut(b), RDI, R12, 48)
+    x64_load_mem64(mut(b), RSI, R12, 32)
+    x64_shl_imm(mut(b), RSI, 1)
     x64_call_name(mut(b), "__rt_free_buf")
     x64_mov_rr(mut(b), RDI, R13)
     x64_shl_imm(mut(b), RDI, 3)
@@ -448,10 +454,10 @@ def _emit_map_rehash(b) -> void:
     x64_rep_stosq(mut(b))
     x64_store_mem64(mut(b), R12, 24, R14)
     x64_store_mem64(mut(b), R12, 32, R13)
-    # Allocate SwissTable ctrl[new_bcap + 16] filled with 0x80 (EMPTY)
+    # Allocate power-of-2 SwissTable ctrl[new_bcap * 2] (>= new_bcap + 16) filled with 0x80 (EMPTY)
     x64_mov_rr(mut(b), RDI, R13)
-    x64_add_ri(mut(b), RDI, 16)
-    x64_call_name(mut(b), "__rt_alloc")
+    x64_shl_imm(mut(b), RDI, 1)
+    x64_call_name(mut(b), "__rt_alloc_buf")
     x64_store_mem64(mut(b), R12, 48, RAX)
     x64_mov_rr(mut(b), RDI, RAX)
     x64_mov_rr(mut(b), RCX, R13)
@@ -674,13 +680,17 @@ def _emit_map_set(b) -> void:
     x64_store_mem64(mut(b), RBP, -48, RCX)
     x64_mov_rr(mut(b), RDI, RCX)
     x64_shl_imm(mut(b), RDI, 4)
-    x64_call_name(mut(b), "__rt_alloc")
+    x64_call_name(mut(b), "__rt_alloc_buf")
     x64_store_mem64(mut(b), RBP, -56, RAX)
     x64_mov_rr(mut(b), RDI, RAX)
     x64_load_mem64(mut(b), RSI, R12, 0)
     x64_load_mem64(mut(b), RDX, R12, 8)
     x64_shl_imm(mut(b), RDX, 4)
     x64_call_name(mut(b), "__rt_memcpy")
+    x64_load_mem64(mut(b), RDI, R12, 0)
+    x64_load_mem64(mut(b), RSI, R12, 16)
+    x64_shl_imm(mut(b), RSI, 4)
+    x64_call_name(mut(b), "__rt_free_buf")
     x64_load_mem64(mut(b), RAX, RBP, -56)
     x64_load_mem64(mut(b), RCX, RBP, -48)
     x64_store_mem64(mut(b), R12, 0, RAX)
@@ -1110,6 +1120,37 @@ def _emit_arena_copy_and_info(b) -> void:
     x64_mov_ri(mut(b), RAX, 0)
     x64_store_mem64(mut(b), RDI, 8, RAX)
     x64_store_mem64(mut(b), RDI, 32, RAX)
+    x64_ret(mut(b))
+
+    # __rt_free_map(m=rdi) -> void: recycle entries & buckets buffers into power-of-2 free list
+    sym_set(mut(b.fn_offs), "__rt_free_map", len(b.code))
+    lbl_fm_ret = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RDI, RDI)
+    x64_jcc(mut(b), CC_E, lbl_fm_ret)
+    x64_push(mut(b), RBX)
+    x64_mov_rr(mut(b), RBX, RDI)
+    x64_load_mem64(mut(b), RDI, RBX, 0)
+    x64_load_mem64(mut(b), RSI, RBX, 16)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_store_mem64(mut(b), RBX, 0, RAX)
+    x64_store_mem64(mut(b), RBX, 16, RAX)
+    x64_shl_imm(mut(b), RSI, 4)
+    x64_call_name(mut(b), "__rt_free_buf")
+    x64_load_mem64(mut(b), RDI, RBX, 48)
+    x64_load_mem64(mut(b), RSI, RBX, 32)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_store_mem64(mut(b), RBX, 48, RAX)
+    x64_shl_imm(mut(b), RSI, 1)
+    x64_call_name(mut(b), "__rt_free_buf")
+    x64_load_mem64(mut(b), RDI, RBX, 24)
+    x64_load_mem64(mut(b), RSI, RBX, 32)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_store_mem64(mut(b), RBX, 24, RAX)
+    x64_store_mem64(mut(b), RBX, 32, RAX)
+    x64_shl_imm(mut(b), RSI, 3)
+    x64_call_name(mut(b), "__rt_free_buf")
+    x64_pop(mut(b), RBX)
+    x64_bind_lbl(mut(b), lbl_fm_ret)
     x64_ret(mut(b))
 
 

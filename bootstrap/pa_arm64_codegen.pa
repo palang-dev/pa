@@ -82,6 +82,7 @@ from pa_arm64_simd import emit_arm64_simd_rt
 from pa_ast import (
     KW_AND,
     KW_NOT,
+    ND_ANN_ASSIGN,
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
@@ -349,6 +350,10 @@ def _a64_simd_rt_col3(base, rt) -> str_view:
         return "__rt_col_sum_i32"
     if base == "col_sum_f32" and rt == TY_F64:
         return "__rt_col_sum_f32"
+    if base == "col_min_i64" and rt == TY_I64:
+        return "__rt_col_min_i64"
+    if base == "col_max_i64" and rt == TY_I64:
+        return "__rt_col_max_i64"
     return ""
 
 
@@ -557,6 +562,8 @@ def _a64_is_fast_stmt(src, ctx, ic, nd) -> bool:
         return True
     if tg == ND_ASSIGN:
         return _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_ANN_ASSIGN:
+        return int(nd.extra_len) >= 1 and _a64_is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(ctx.extra[int(nd.extra_start)]))
     if tg == ND_AUG_ASSIGN:
         if int(nd.tok_idx) < 0 or not _a64_is_fast_aug_op(_a64_ts(src, ctx, int(nd.tok_idx))):
             return False
@@ -1709,6 +1716,11 @@ def _a64_emit_stmt(src, ctx, ic, cg, nd) -> void:
     tg = int(nd.tag)
     if tg == ND_ASSIGN:
         _a64_emit_assign(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd)
+    elif tg == ND_ANN_ASSIGN:
+        if int(nd.extra_len) >= 1:
+            rhs_id = int(ctx.extra[int(nd.extra_start)])
+            emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=rhs_id)
+            _a64_store_target(src=src, ctx=ctx, ic=ic, cg=mut(cg), tnid=int(nd.a), rty=int(ic.expr_ty[rhs_id]))
     elif tg == ND_AUG_ASSIGN:
         _a64_emit_aug_assign(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd)
     elif tg == ND_EXPR_STMT:

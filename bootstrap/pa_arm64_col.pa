@@ -47,6 +47,7 @@ from pa_arm64_asm import (
     a64_b,
     a64_b_cond,
     a64_bind_lbl,
+    a64_bit_16b,
     a64_bl_name,
     a64_cbz,
     a64_cmeq_2d,
@@ -84,6 +85,7 @@ from pa_arm64_asm import (
     a64_sub_2d,
     a64_sub_ri,
     a64_sxtl_2d,
+    a64_umov_x_d1,
 )
 from pa_tables import sym_set
 
@@ -841,12 +843,88 @@ def _emit_a64_col_range_i64(b, is_count) -> void:
     a64_bl_name(mut(b), "__rt_fault_oob")
 
 
+def _a64_minmax_step(b, vacc, vval, vmsk, is_max) -> void:
+    if is_max == 1:
+        a64_cmgt_2d(mut(b), vmsk, vval, vacc)
+    else:
+        a64_cmgt_2d(mut(b), vmsk, vacc, vval)
+    a64_bit_16b(mut(b), vacc, vval, vmsk)
+
+
+def _emit_a64_col_minmax_i64(b, is_max) -> void:
+    # Zero-frame NEON 128-bit __rt_col_{min|max}_i64(buf=x0, byte_off=x1, n=x2) -> x0
+    sym_set(mut(b.fn_offs), "__rt_col_max_i64" if is_max == 1 else "__rt_col_min_i64", len(b.code))
+    lbl_z = a64_new_lbl(mut(b))
+    lbl_oob = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X2, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_z)
+    a64_ldr(mut(b), A64_X9, A64_X0, 0)
+    a64_ldr(mut(b), A64_X10, A64_X0, 8)
+    _a64_check_col_range(b=mut(b), len_r=A64_X10, off_r=A64_X1, n_r=A64_X2, sh=3, lbl_oob=lbl_oob)
+    a64_add_rr(mut(b), A64_X9, A64_X9, A64_X1)
+    lbl_sc_init = a64_new_lbl(mut(b))
+    lbl_tl = a64_new_lbl(mut(b))
+    a64_cmp_ri(mut(b), A64_X2, 4)
+    a64_b_cond(mut(b), A64_LT, lbl_sc_init)
+    a64_ldr_q(mut(b), 0, A64_X9, 0)
+    a64_ldr_q(mut(b), 1, A64_X9, 16)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 32)
+    a64_sub_ri(mut(b), A64_X2, A64_X2, 4)
+    lbl_v4 = a64_new_lbl(mut(b))
+    lbl_red = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_v4)
+    a64_cmp_ri(mut(b), A64_X2, 4)
+    a64_b_cond(mut(b), A64_LT, lbl_red)
+    a64_ldr_q(mut(b), 2, A64_X9, 0)
+    a64_ldr_q(mut(b), 3, A64_X9, 16)
+    _a64_minmax_step(mut(b), 0, 2, 4, is_max)
+    _a64_minmax_step(mut(b), 1, 3, 5, is_max)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 32)
+    a64_sub_ri(mut(b), A64_X2, A64_X2, 4)
+    a64_b(mut(b), lbl_v4)
+    a64_bind_lbl(mut(b), lbl_red)
+    _a64_minmax_step(mut(b), 0, 1, 4, is_max)
+    a64_fmov_x_d(mut(b), A64_X0, 0)
+    a64_umov_x_d1(mut(b), A64_X11, 0)
+    lbl_skip_hi = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X11, A64_X0)
+    a64_b_cond(mut(b), A64_LE if is_max == 1 else A64_GE, lbl_skip_hi)
+    a64_mov_rr(mut(b), A64_X0, A64_X11)
+    a64_bind_lbl(mut(b), lbl_skip_hi)
+    a64_b(mut(b), lbl_tl)
+    a64_bind_lbl(mut(b), lbl_sc_init)
+    a64_ldr(mut(b), A64_X0, A64_X9, 0)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_sub_ri(mut(b), A64_X2, A64_X2, 1)
+    lbl_dn = a64_new_lbl(mut(b))
+    a64_bind_lbl(mut(b), lbl_tl)
+    a64_cmp_ri(mut(b), A64_X2, 0)
+    a64_b_cond(mut(b), A64_LE, lbl_dn)
+    a64_ldr(mut(b), A64_X11, A64_X9, 0)
+    lbl_nx = a64_new_lbl(mut(b))
+    a64_cmp_rr(mut(b), A64_X11, A64_X0)
+    a64_b_cond(mut(b), A64_LE if is_max == 1 else A64_GE, lbl_nx)
+    a64_mov_rr(mut(b), A64_X0, A64_X11)
+    a64_bind_lbl(mut(b), lbl_nx)
+    a64_add_ri(mut(b), A64_X9, A64_X9, 8)
+    a64_sub_ri(mut(b), A64_X2, A64_X2, 1)
+    a64_b(mut(b), lbl_tl)
+    a64_bind_lbl(mut(b), lbl_z)
+    a64_mov_ri(mut(b), A64_X0, 0)
+    a64_bind_lbl(mut(b), lbl_dn)
+    a64_ret(mut(b))
+    a64_bind_lbl(mut(b), lbl_oob)
+    a64_bl_name(mut(b), "__rt_fault_oob")
+
+
 def emit_stage18_a64_col_rt(b) -> void:
-    """Emit Stage 18+19 ARM64 NEON zero-copy columnar & CSV batch kernels."""
+    """Emit Stage 18-20 ARM64 NEON zero-copy columnar & CSV batch kernels."""
     _emit_a64_col_sum_i64(mut(b))
     _emit_a64_col_sum_f64(mut(b))
     _emit_a64_col_sum_i32(mut(b))
     _emit_a64_col_sum_f32(mut(b))
+    _emit_a64_col_minmax_i64(mut(b), 0)
+    _emit_a64_col_minmax_i64(mut(b), 1)
     _emit_a64_col_filter_i64(mut(b), 0)
     _emit_a64_col_filter_i64(mut(b), 1)
     _emit_a64_col_filter_sum_f64(mut(b))

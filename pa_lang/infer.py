@@ -11,7 +11,7 @@ from .diagnostics import DiagnosticSink, struct_surgery
 from .paw import PawModule, find_paw, load_paw
 from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import (
-    BOOL, BYTES_OWNED, BYTES_VIEW, COPY_WARN_LIMIT, F32, F64, I32, I64, STACK_LIMIT, STR_OWNED, STR_VIEW, UNKNOWN, VOID,
+    BOOL, BYTES_OWNED, BYTES_VIEW, COPY_WARN_LIMIT, F32, F64, I32, I64, PROC_CMD_T, PROC_RES_T, STACK_LIMIT, STR_BUF_T, STR_OWNED, STR_VIEW, UNKNOWN, VOID,
     BUILTINS_OK, FORBIDDEN_CALLS, INTRINSICS, MATH_UNARY, MATH_BINARY, MATH_TERNARY, MATH_PRED,
     BytesOwned, DynList, FixedList, HandleT, MapT, Ptr, Span, StackVec, StructT, Type, Vec,
     is_aggregate, is_bytes, is_csr, is_numeric, has_owned_field, has_view_field, parse_annotation, promote, resolve, SCALARS, StrOwned, is_str,
@@ -197,6 +197,9 @@ def widen(old: Type, new: Type) -> Type:
         return old if isinstance(old, BytesOwned) else new
     if (is_str(old) or is_bytes(old)) and (is_str(new) or is_bytes(new)):
         return BYTES_VIEW
+    if isinstance(old, StrOwned) or isinstance(new, StrOwned):
+        if (isinstance(old, StrOwned) or old in (STR_VIEW, UNKNOWN)) and (isinstance(new, StrOwned) or new in (STR_VIEW, UNKNOWN)):
+            return STR_VIEW
     if old == UNKNOWN:
         return new
     if isinstance(old, (Span, Vec, Ptr)) and type(old) is type(new) and old.elem == UNKNOWN:
@@ -222,6 +225,9 @@ def widen_callsite(old: Type, new: Type) -> Type:
     (e.g. FixedList of different lengths, Vec, StackVec, and/or Span), unify to a zero-copy
     Span(elem) so local_call can lower every call site safely into {ptr, len}.
     """
+    if isinstance(old, StrOwned) or isinstance(new, StrOwned):
+        if (isinstance(old, StrOwned) or old in (STR_VIEW, UNKNOWN)) and (isinstance(new, StrOwned) or new in (STR_VIEW, UNKNOWN)):
+            return STR_VIEW
     if old == UNKNOWN:
         return new
     if new == UNKNOWN or old == new or isinstance(old, DynList):
@@ -378,9 +384,9 @@ class FuncInferer:
                     bi = self.mod.funcs[fname].borrows_param
                     if bi is not None and bi < len(expr.args):
                         return self._expr_borrow_root(expr.args[bi])
-            elif isinstance(expr.func, ast.Attribute) and expr.func.attr in ("get", "key_at", "val_at"):
+            elif isinstance(expr.func, ast.Attribute) and expr.func.attr in ("get", "key_at", "val_at", "view", "strip", "lstrip", "rstrip"):
                 bt = resolve(self.mod.expr_types.get(id(expr.func.value), UNKNOWN))
-                if isinstance(bt, MapT):
+                if isinstance(bt, MapT) or bt == STR_BUF_T or is_str(bt):
                     ret_t = resolve(self.mod.expr_types.get(id(expr), UNKNOWN))
                     if ret_t in (STR_VIEW, BYTES_VIEW):
                         return self._expr_borrow_root(expr.func.value)
@@ -402,6 +408,8 @@ class FuncInferer:
     def stmt(self, s) -> None:
         if isinstance(s, ast.Assign):
             self.assign(s)
+        elif isinstance(s, ast.AnnAssign):
+            self.ann_assign(s)
         elif isinstance(s, ast.AugAssign):
             self.aug_assign(s)
         elif isinstance(s, ast.Expr):
@@ -506,6 +514,17 @@ class FuncInferer:
                             patches=[{"line": s.lineno, "replacement": f"# construct {ot.fmt()}(...) inline or mutate fields in place"}],
                         )
 
+    def ann_assign(self, s: ast.AnnAssign) -> None:
+        """T3: PEP 526 typed empty-list initialization `x: Vec[T] = []`."""
+        if not isinstance(s.target, ast.Name) or s.value is None:
+            return
+        t = parse_annotation(s.annotation, self.mod.structs)
+        if isinstance(t, Vec) and isinstance(s.value, ast.List) and not s.value.elts:
+            self.mod.expr_types[id(s.value)] = t
+            self.bind(s.target.id, t, s.lineno, "heap")
+            return
+        self.assign_name(s.target.id, s.value, s)
+
     def assign(self, s: ast.Assign) -> None:
         target = s.targets[0]
         val = s.value
@@ -535,7 +554,14 @@ class FuncInferer:
         t = self.expr(val)
         broot = self._expr_borrow_root(val)
         rt_resolved = resolve(t)
-        if broot is not None and (isinstance(rt_resolved, (Span, HandleT)) or rt_resolved in (STR_VIEW, BYTES_VIEW)):
+        prev_t = resolve(self.env.get(name, UNKNOWN))
+        if prev_t == STR_VIEW and isinstance(rt_resolved, StrOwned) and isinstance(val, (ast.Name, ast.Attribute)):
+            # T5: zero-copy read-only borrow of existing owned String into a str_view local
+            t = STR_VIEW
+            rt_resolved = STR_VIEW
+            if broot is not None:
+                self.span_locals[name] = broot
+        elif broot is not None and (isinstance(rt_resolved, (Span, HandleT)) or rt_resolved in (STR_VIEW, BYTES_VIEW)):
             if not (isinstance(val, ast.Name) and val.id not in self.span_locals):
                 self.span_locals[name] = broot
         if has_view_field(rt_resolved):
@@ -1065,6 +1091,27 @@ class FuncInferer:
                 return rt.key
             if attr == "val_at":
                 return STR_VIEW if isinstance(rt.val, StrOwned) else rt.val
+        if rt == STR_BUF_T:
+            if attr in ("push", "push_int", "push_f64", "push_byte", "clear"):
+                return VOID
+            if attr == "len":
+                return I64
+            if attr == "view":
+                return STR_VIEW
+            if attr == "to_str":
+                return STR_OWNED
+        if rt == PROC_CMD_T:
+            if attr in ("arg", "cwd", "env", "stdin", "timeout_ms", "max_output"):
+                return VOID
+            if attr == "run":
+                return PROC_RES_T
+        if is_str(rt):
+            if attr == "find":
+                return I64
+            if attr in ("strip", "lstrip", "rstrip"):
+                return STR_VIEW
+            if attr in ("startswith", "endswith"):
+                return BOOL
         return VOID if attr == "append" else UNKNOWN
 
     def on_append(self, name: str, t: Type, node) -> None:

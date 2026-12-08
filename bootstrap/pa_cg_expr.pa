@@ -63,6 +63,7 @@ from pa_infer import (
     TY_F64,
     TY_I32,
     TY_I64,
+    TY_PROC_CMD,
     TY_SB,
     TY_STR,
     TY_STRING,
@@ -954,6 +955,19 @@ def emit_compare(src, ctx, ic, cg, nid) -> int:
             sb_push(mut(cg.ir), ", 1\n")
             return inv
         return has_r
+    if (op_k == KW_IN or op_k == KW_NOT) and is_str_ty(lt) and is_str_ty(rt):
+        z_r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), z_r)
+        sb_push(mut(cg.ir), " = add i64 0, 0\n")
+        pos_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_bytes_find", regs=[rr, lr, z_r], tys=[rt, lt, TY_I64], mut_ptrs=[0, 0, 0])
+        cmp_r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), cmp_r)
+        sb_push(mut(cg.ir), " = icmp slt i64 " if op_k == KW_NOT else " = icmp sge i64 ")
+        cg_push_reg(mut(cg), pos_r)
+        sb_push(mut(cg.ir), ", 0\n")
+        return cmp_r
     if is_str_ty(lt) or is_str_ty(rt):
         p0 = [0]
         n0 = [0]
@@ -1508,6 +1522,180 @@ def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
     return res
 
 
+def _emit_sb_method(src, ctx, ic, cg, recv_nid, meth, nd) -> int:
+    sb_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if meth == "push" and nargs == 1:
+        a0 = int(ctx.extra[ex])
+        if int(ctx.nodes[a0].tag) == ND_FSTR:
+            _emit_fstr_parts_into_sb(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=ctx.nodes[a0], sb_r=sb_r)
+            return 0
+        vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push", regs=[sb_r, vr], tys=[TY_SB, int(ic.expr_ty[a0])], mut_ptrs=[0, 0])
+    if meth == "push_int" and nargs == 1:
+        a0 = int(ctx.extra[ex])
+        vr = cg_coerce(cg=mut(cg), r=emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0), from_ty=int(ic.expr_ty[a0]), to_ty=TY_I64)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_i64", regs=[sb_r, vr], tys=[TY_SB, TY_I64], mut_ptrs=[0, 0])
+    if meth == "push_f64" and nargs == 1:
+        a0 = int(ctx.extra[ex])
+        vr = cg_coerce(cg=mut(cg), r=emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0), from_ty=int(ic.expr_ty[a0]), to_ty=TY_F64)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_f64", regs=[sb_r, vr], tys=[TY_SB, TY_F64], mut_ptrs=[0, 0])
+    if meth == "push_byte" and nargs == 1:
+        a0 = int(ctx.extra[ex])
+        vr = cg_coerce(cg=mut(cg), r=emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0), from_ty=int(ic.expr_ty[a0]), to_ty=TY_U8)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_byte", regs=[sb_r, vr], tys=[TY_SB, TY_U8], mut_ptrs=[0, 0])
+    if meth == "clear":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_clear", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
+    if meth == "len":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_len", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
+    if meth == "view":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_view", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
+    if meth == "to_str":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_to_str", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
+    return 0
+
+
+def _emit_proc_method(src, ctx, ic, cg, recv_nid, meth, nd) -> int:
+    cr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if meth == "run":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_run", regs=[cr], tys=[TY_PROC_CMD], mut_ptrs=[0])
+    if meth == "env" and nargs == 2:
+        a0 = int(ctx.extra[ex])
+        a1 = int(ctx.extra[ex + 1])
+        r0 = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+        r1 = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a1)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_env", regs=[cr, r0, r1], tys=[TY_PROC_CMD, int(ic.expr_ty[a0]), int(ic.expr_ty[a1])], mut_ptrs=[0, 0, 0])
+    if nargs != 1:
+        return 0
+    a0 = int(ctx.extra[ex])
+    r0 = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+    t0 = int(ic.expr_ty[a0])
+    if meth == "arg":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_arg", regs=[cr, r0], tys=[TY_PROC_CMD, t0], mut_ptrs=[0, 0])
+    if meth == "cwd":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_cwd", regs=[cr, r0], tys=[TY_PROC_CMD, t0], mut_ptrs=[0, 0])
+    if meth == "stdin":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_stdin", regs=[cr, r0], tys=[TY_PROC_CMD, t0], mut_ptrs=[0, 0])
+    iv = cg_coerce(cg=mut(cg), r=r0, from_ty=t0, to_ty=TY_I64)
+    if meth == "timeout_ms":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_timeout_ms", regs=[cr, iv], tys=[TY_PROC_CMD, TY_I64], mut_ptrs=[0, 0])
+    if meth == "max_output":
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_proc_cmd_max_output", regs=[cr, iv], tys=[TY_PROC_CMD, TY_I64], mut_ptrs=[0, 0])
+    return 0
+
+
+def _emit_str_affix(cg, sr, st, pr, pt, is_end) -> int:
+    sp = [0]
+    sn = [0]
+    pp = [0]
+    pn = [0]
+    cg_str_ptr_len(cg=mut(cg), r=sr, ty=st, out_p_box=mut(sp), out_n_box=mut(sn))
+    cg_str_ptr_len(cg=mut(cg), r=pr, ty=pt, out_p_box=mut(pp), out_n_box=mut(pn))
+    slot = cg_alloca_raw(mut(cg), "i1")
+    sb_push(mut(cg.ir), "  store i1 false, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    ok = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), ok)
+    sb_push(mut(cg.ir), " = icmp sge i64 ")
+    cg_push_reg(mut(cg), sn[0])
+    sb_push(mut(cg.ir), ", ")
+    cg_push_reg(mut(cg), pn[0])
+    sb_push(mut(cg.ir), "\n")
+    lc = cg_next_lbl(mut(cg))
+    ld = cg_next_lbl(mut(cg))
+    cg_emit_cbr(mut(cg), ok, lc, ld)
+    cg_emit_lbl(mut(cg), lc)
+    sub_p = sp[0]
+    if is_end == 1:
+        off_r = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), off_r)
+        sb_push(mut(cg.ir), " = sub i64 ")
+        cg_push_reg(mut(cg), sn[0])
+        sb_push(mut(cg.ir), ", ")
+        cg_push_reg(mut(cg), pn[0])
+        sb_push(mut(cg.ir), "\n")
+        sub_p = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), sub_p)
+        sb_push(mut(cg.ir), " = getelementptr inbounds i8, ptr ")
+        cg_push_reg(mut(cg), sp[0])
+        sb_push(mut(cg.ir), ", i64 ")
+        cg_push_reg(mut(cg), off_r)
+        sb_push(mut(cg.ir), "\n")
+    eq = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), eq)
+    sb_push(mut(cg.ir), " = call i1 @pa_str_eq(ptr ")
+    cg_push_reg(mut(cg), sub_p)
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), pn[0])
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), pp[0])
+    sb_push(mut(cg.ir), ", i64 ")
+    cg_push_reg(mut(cg), pn[0])
+    sb_push(mut(cg.ir), ")\n  store i1 ")
+    cg_push_reg(mut(cg), eq)
+    sb_push(mut(cg.ir), ", ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    cg_emit_br(mut(cg), ld)
+    cg_emit_lbl(mut(cg), ld)
+    res = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), res)
+    sb_push(mut(cg.ir), " = load i1, ptr ")
+    cg_push_reg(mut(cg), slot)
+    sb_push(mut(cg.ir), "\n")
+    return res
+
+
+def _emit_str_method(src, ctx, ic, cg, recv_nid, rty, meth, nd) -> int:
+    sr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
+    ex = int(nd.extra_start)
+    nargs = int(nd.extra_len)
+    if meth == "find" and (nargs == 1 or nargs == 2):
+        a0 = int(ctx.extra[ex])
+        nr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+        if nargs == 2:
+            a1 = int(ctx.extra[ex + 1])
+            st_r = cg_coerce(cg=mut(cg), r=emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a1), from_ty=int(ic.expr_ty[a1]), to_ty=TY_I64)
+        else:
+            st_r = cg_next_reg(mut(cg))
+            sb_push(mut(cg.ir), "  ")
+            cg_push_reg(mut(cg), st_r)
+            sb_push(mut(cg.ir), " = add i64 0, 0\n")
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_bytes_find", regs=[sr, nr, st_r], tys=[rty, int(ic.expr_ty[a0]), TY_I64], mut_ptrs=[0, 0, 0])
+    if meth == "strip" or meth == "lstrip" or meth == "rstrip":
+        mv = 0 if meth == "strip" else (1 if meth == "lstrip" else 2)
+        mr = cg_next_reg(mut(cg))
+        sb_push(mut(cg.ir), "  ")
+        cg_push_reg(mut(cg), mr)
+        sb_push(mut(cg.ir), " = add i64 0, ")
+        sb_push_int(mut(cg.ir), mv)
+        sb_push(mut(cg.ir), "\n")
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_str_trim", regs=[sr, mr], tys=[rty, TY_I64], mut_ptrs=[0, 0])
+    if (meth == "startswith" or meth == "endswith") and nargs == 1:
+        a0 = int(ctx.extra[ex])
+        pr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+        return _emit_str_affix(cg=mut(cg), sr=sr, st=rty, pr=pr, pt=int(ic.expr_ty[a0]), is_end=1 if meth == "endswith" else 0)
+    return 0
+
+
+def _is_sb_push_name(cname) -> bool:
+    if cname == "sb_push" or cname == "__pa_sb_push":
+        return True
+    n = len(cname)
+    if n >= 8 and span(cname, n - 8, 8) == "_sb_push":
+        return True
+    return False
+
+
 def emit_call(src, ctx, ic, cg, nid) -> int:
     nd = ctx.nodes[nid]
     cal = ctx.nodes[int(nd.a)]
@@ -1524,6 +1712,12 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
                 arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=aid))
                 arg_tys.append(int(ic.expr_ty[aid]))
             return emit_map_method(cg=mut(cg), recv_ty=rty, m_r=mr, meth=meth, regs=arg_regs, tys=arg_tys)
+        if rty == TY_SB:
+            return _emit_sb_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
+        if rty == TY_PROC_CMD:
+            return _emit_proc_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
+        if is_str_ty(rty):
+            return _emit_str_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), rty=rty, meth=meth, nd=nd)
         if meth == "append":
             emit_vec_append(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), val_nid=int(ctx.extra[int(nd.extra_start)]))
             return 0
@@ -1534,6 +1728,13 @@ def emit_call(src, ctx, ic, cg, nid) -> int:
             return 0
         return 0
     cname = _cg_ts(src, ctx, int(cal.tok_idx))
+    if _is_sb_push_name(cname) and int(nd.extra_len) == 2:
+        a1 = int(ctx.extra[int(nd.extra_start) + 1])
+        if int(ctx.nodes[a1].tag) == ND_FSTR:
+            a0 = int(ctx.extra[int(nd.extra_start)])
+            sb_r = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+            _emit_fstr_parts_into_sb(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=ctx.nodes[a1], sb_r=sb_r)
+            return 0
     if cname == "dot" or cname == "l2_sq":
         return emit_builtin_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname)
     sid = sym_get_or(ic.struct_map, cname, -1)
@@ -1696,13 +1897,7 @@ def _emit_fstr_lit_view(cg, raw) -> int:
     return res
 
 
-def emit_fstr_expr(src, ctx, ic, cg, nid) -> int:
-    nd = ctx.nodes[nid]
-    cap_r = cg_next_reg(mut(cg))
-    sb_push(mut(cg.ir), "  ")
-    cg_push_reg(mut(cg), cap_r)
-    sb_push(mut(cg.ir), " = add i64 0, 32\n")
-    sb_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_new", regs=[cap_r], tys=[TY_I64], mut_ptrs=[0])
+def _emit_fstr_parts_into_sb(src, ctx, ic, cg, nd, sb_r) -> void:
     ex = int(nd.extra_start)
     for i in range(int(nd.extra_len)):
         cid = int(ctx.extra[ex + i])
@@ -1723,6 +1918,16 @@ def emit_fstr_expr(src, ctx, ic, cg, nid) -> int:
             else:
                 iv = cg_coerce(cg=mut(cg), r=vr, from_ty=vt, to_ty=TY_I64)
                 emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_push_i64", regs=[sb_r, iv], tys=[TY_SB, TY_I64], mut_ptrs=[0, 0])
+
+
+def emit_fstr_expr(src, ctx, ic, cg, nid) -> int:
+    nd = ctx.nodes[nid]
+    cap_r = cg_next_reg(mut(cg))
+    sb_push(mut(cg.ir), "  ")
+    cg_push_reg(mut(cg), cap_r)
+    sb_push(mut(cg.ir), " = add i64 0, 32\n")
+    sb_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_new", regs=[cap_r], tys=[TY_I64], mut_ptrs=[0])
+    _emit_fstr_parts_into_sb(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd, sb_r=sb_r)
     out_r = emit_stdlib_call_ex(cg=mut(cg), cname="__pa_sb_to_str", regs=[sb_r], tys=[TY_SB], mut_ptrs=[0])
     sb_push(mut(cg.ir), "  call void @pa_sb_free(ptr ")
     cg_push_reg(mut(cg), sb_r)

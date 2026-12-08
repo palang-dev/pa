@@ -47,6 +47,7 @@ from pa_infer import (
     is_map_ty,
     is_owned_ty,
     is_span_ty,
+    is_str_ty,
     is_struct_ty,
     is_vec_ty,
     lookup_field_idx,
@@ -166,11 +167,15 @@ def _is_local_owner_ty(ic, ty) -> bool:
 
 
 def _is_mut_method(nm) -> bool:
-    return nm == "append" or nm == "extend" or nm == "pop" or nm == "clear" or nm == "reserve" or nm == "set" or nm == "delete"
+    if nm == "append" or nm == "extend" or nm == "pop" or nm == "clear" or nm == "reserve" or nm == "set" or nm == "delete":
+        return True
+    if nm == "push" or nm == "push_int" or nm == "push_f64" or nm == "push_byte":
+        return True
+    return nm == "arg" or nm == "cwd" or nm == "env" or nm == "stdin" or nm == "timeout_ms" or nm == "max_output"
 
 
 def _is_map_view_method(nm) -> bool:
-    return nm == "get" or nm == "key_at" or nm == "val_at"
+    return nm == "get" or nm == "key_at" or nm == "val_at" or nm == "view" or nm == "strip" or nm == "lstrip" or nm == "rstrip"
 
 
 # ---- PlacePool helpers (dot-separated field paths without String temps) ---
@@ -455,7 +460,8 @@ def _span_source_call(src, ctx, ic, call_nid, meta, pool, active) -> int:
                     return _span_source_arg(src=src, ctx=ctx, ic=ic, arg_nid=aid, meta=meta, pool=mut(pool), active=active)
         return -1
     if int(cal.tag) == ND_ATTR and _is_map_view_method(_ts(src, ctx, int(cal.tok_idx))):
-        if is_map_ty(int(ic.expr_ty[int(cal.a)])) and _is_view_ty(int(ic.expr_ty[call_nid])):
+        rty = int(ic.expr_ty[int(cal.a)])
+        if (is_map_ty(rty) or rty == TY_SB or is_str_ty(rty)) and _is_view_ty(int(ic.expr_ty[call_nid])):
             return _resolve_place_id(pool=mut(pool), pid=_build_place_id(src=src, ctx=ctx, nid=int(cal.a), pool=mut(pool)), active=active)
     return -1
 

@@ -631,3 +631,368 @@ def col_dict_count_eq(dc, target) -> int:
         if dc.codes[i] == code:
             cnt += 1
     return cnt
+
+
+# ---- Stage 20 Columnar Engine v3: Min/Max, Top-K, Equi Hash Join & Typed CSV ----
+
+
+@struct
+class MinMaxI64:
+    valid: int
+    min_val: int
+    max_val: int
+
+
+@struct
+class JoinAggI64:
+    match_count: int
+    sum_left: int
+    sum_right: int
+
+
+def col_min_i64(buf, off_v, n) -> int:
+    """Zero-copy AVX2/NEON signed int64 column minimum (`0` when `n <= 0`)."""
+    if n <= 0:
+        return 0
+    best = bytes_i64_at(buf, off_v)
+    for i in range(1, n):
+        v = bytes_i64_at(buf, off_v + i * 8)
+        if v < best:
+            best = v
+    return best
+
+
+def col_max_i64(buf, off_v, n) -> int:
+    """Zero-copy AVX2/NEON signed int64 column maximum (`0` when `n <= 0`)."""
+    if n <= 0:
+        return 0
+    best = bytes_i64_at(buf, off_v)
+    for i in range(1, n):
+        v = bytes_i64_at(buf, off_v + i * 8)
+        if v > best:
+            best = v
+    return best
+
+
+def query_minmax_i64(buf, meta, col_v) -> MinMaxI64:
+    """Parallel SQL `SELECT MIN(col_v), MAX(col_v) FROM tbl` over zero-copy mmap column."""
+    n = meta.n_rows
+    if n <= 0 or col_v < 0 or col_v >= meta.n_cols:
+        return MinMaxI64(valid=0, min_val=0, max_val=0)
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_min = [0] * chunks
+    p_max = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_min[c] = col_min_i64(buf=buf, off_v=off_v + s * 8, n=e - s)
+        p_max[c] = col_max_i64(buf=buf, off_v=off_v + s * 8, n=e - s)
+    gmin = p_min[0]
+    gmax = p_max[0]
+    for c in range(1, chunks):
+        if p_min[c] < gmin:
+            gmin = p_min[c]
+        if p_max[c] > gmax:
+            gmax = p_max[c]
+    return MinMaxI64(valid=1, min_val=gmin, max_val=gmax)
+
+
+def _heap_sift_down(h, sz, pos) -> void:
+    i = pos
+    while True:
+        left = i * 2 + 1
+        if left >= sz:
+            break
+        sm = left
+        right = left + 1
+        if right < sz and h[right] < h[left]:
+            sm = right
+        if h[i] <= h[sm]:
+            break
+        tmp = h[i]
+        h[i] = h[sm]
+        h[sm] = tmp
+        i = sm
+
+
+def col_top_k_i64(buf, off_v, n, k) -> Vec[int]:
+    """Return top-`k` largest int64 values from zero-copy column in descending order (O(N log K))."""
+    if n <= 0 or k <= 0:
+        return [0] * 0
+    m = k if k < n else n
+    heap = [0] * m
+    for i in range(m):
+        heap[i] = bytes_i64_at(buf, off_v + i * 8)
+    idx = (m // 2) - 1
+    while idx >= 0:
+        _heap_sift_down(mut(heap), m, idx)
+        idx -= 1
+    for i in range(m, n):
+        v = bytes_i64_at(buf, off_v + i * 8)
+        if v > heap[0]:
+            heap[0] = v
+            _heap_sift_down(mut(heap), m, 0)
+    out = [0] * m
+    sz = m
+    pos = m - 1
+    while pos >= 0:
+        out[pos] = heap[0]
+        sz -= 1
+        if sz > 0:
+            heap[0] = heap[sz]
+            _heap_sift_down(mut(heap), sz, 0)
+        pos -= 1
+    return out
+
+
+def _join_hash_i64(k) -> int:
+    x = k
+    x = (x ^ (x >> 30)) * -4658895280553007687
+    x = (x ^ (x >> 27)) * -7723592293110705685
+    return x ^ (x >> 31)
+
+
+def _join_next_pow2(n) -> int:
+    cap = 16
+    while cap < n:
+        cap = cap * 2
+    return cap
+
+
+def _join_build_right(buf_r, off_rk, off_rv, nr, ht_keys, ht_sums, ht_cnts, ht_used, mask) -> void:
+    for i in range(nr):
+        k = bytes_i64_at(buf_r, off_rk + i * 8)
+        v = bytes_i64_at(buf_r, off_rv + i * 8)
+        slot = _join_hash_i64(k) & mask
+        while ht_used[slot] != 0 and ht_keys[slot] != k:
+            slot = (slot + 1) & mask
+        if ht_used[slot] == 0:
+            ht_used[slot] = 1
+            ht_keys[slot] = k
+            ht_sums[slot] = v
+            ht_cnts[slot] = 1
+        else:
+            ht_sums[slot] = ht_sums[slot] + v
+            ht_cnts[slot] = ht_cnts[slot] + 1
+
+
+def query_hash_join_sum_i64(buf_l, meta_l, col_lk, col_lv, buf_r, meta_r, col_rk, col_rv) -> JoinAggI64:
+    """Parallel SQL `SELECT COUNT(*), SUM(L.lv), SUM(R.rv) FROM L JOIN R ON L.lk = R.rk`."""
+    nl = meta_l.n_rows
+    nr = meta_r.n_rows
+    if nl <= 0 or nr <= 0:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    if col_lk < 0 or col_lk >= meta_l.n_cols or col_lv < 0 or col_lv >= meta_l.n_cols:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    if col_rk < 0 or col_rk >= meta_r.n_cols or col_rv < 0 or col_rv >= meta_r.n_cols:
+        return JoinAggI64(match_count=0, sum_left=0, sum_right=0)
+    cap = _join_next_pow2(nr * 2 + 16)
+    mask = cap - 1
+    ht_keys = [0] * cap
+    ht_sums = [0] * cap
+    ht_cnts = [0] * cap
+    ht_used = [0] * cap
+    _join_build_right(
+        buf_r=buf_r,
+        off_rk=meta_r.col_offs[col_rk],
+        off_rv=meta_r.col_offs[col_rv],
+        nr=nr,
+        ht_keys=mut(ht_keys),
+        ht_sums=mut(ht_sums),
+        ht_cnts=mut(ht_cnts),
+        ht_used=mut(ht_used),
+        mask=mask,
+    )
+    off_lk = meta_l.col_offs[col_lk]
+    off_lv = meta_l.col_offs[col_lv]
+    chunks = 64 if nl >= 4096 else 1
+    p_cnt = [0] * chunks
+    p_sl = [0] * chunks
+    p_sr = [0] * chunks
+    for c in parallel(chunks):
+        s = (nl * c) // chunks
+        e = (nl * (c + 1)) // chunks
+        mc = 0
+        sl = 0
+        sr = 0
+        for i in range(s, e):
+            k = bytes_i64_at(buf_l, off_lk + i * 8)
+            slot = _join_hash_i64(k) & mask
+            while ht_used[slot] != 0 and ht_keys[slot] != k:
+                slot = (slot + 1) & mask
+            if ht_used[slot] != 0:
+                rc = ht_cnts[slot]
+                mc += rc
+                sl += bytes_i64_at(buf_l, off_lv + i * 8) * rc
+                sr += ht_sums[slot]
+        p_cnt[c] = mc
+        p_sl[c] = sl
+        p_sr[c] = sr
+    return JoinAggI64(match_count=sum_i64(p_cnt), sum_left=sum_i64(p_sl), sum_right=sum_i64(p_sr))
+
+
+def _tbl_f64_to_bits(v) -> int:
+    if v == 0.0:
+        return 0
+    sign = 0
+    x = v
+    if x < 0.0:
+        sign = 1
+        x = 0.0 - x
+    exp = 1023
+    while x >= 2.0 and exp < 2047:
+        x = x * 0.5
+        exp = exp + 1
+    if exp >= 2047:
+        return (sign << 63) | (2047 << 52)
+    while x < 1.0 and exp > 0:
+        x = x * 2.0
+        exp = exp - 1
+    frac = int((x - 1.0) * 4503599627370496.0 + 0.5)
+    if frac >= 4503599627370496:
+        frac = 0
+        exp = exp + 1
+    return (sign << 63) | (exp << 52) | frac
+
+
+def table_write_i64_f64(path, col0, col1) -> int:
+    """Write a 2-column 64-byte-aligned mixed `(COL_I64, COL_F64)` `.pacol` file."""
+    n = len(col0)
+    if len(col1) < n:
+        n = len(col1)
+    off0 = _align64(32 + 2 * 32)
+    len0 = n * 8
+    off1 = _align64(off0 + len0)
+    total = off1 + len0
+    sb = sb_new(total)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), n)
+    _push_le64(mut(sb), 2)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 0)
+    _push_le64(mut(sb), off0)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_F64)
+    _push_le32(mut(sb), 1)
+    _push_le64(mut(sb), off1)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    while len(sb_view(sb)) < off0:
+        sb_push_byte(mut(sb), u8(0))
+    for i in range(n):
+        _push_le64(mut(sb), col0[i])
+    while len(sb_view(sb)) < off1:
+        sb_push_byte(mut(sb), u8(0))
+    for i in range(n):
+        _push_le64(mut(sb), _tbl_f64_to_bits(col1[i]))
+    return fs_write_bytes(path, sb_view(sb))
+
+
+def _csv_parse_i64_span(raw, s, e) -> int:
+    p = s
+    while p < e and (int(raw[p]) == 32 or int(raw[p]) == 9):
+        p += 1
+    neg = 0
+    if p < e and int(raw[p]) == 45:
+        neg = 1
+        p += 1
+    elif p < e and int(raw[p]) == 43:
+        p += 1
+    val = 0
+    while p < e:
+        d = int(raw[p]) - 48
+        if d < 0 or d > 9:
+            break
+        val = val * 10 + d
+        p += 1
+    return 0 - val if neg == 1 else val
+
+
+def _csv_parse_f64_span(raw, s, e) -> float:
+    p = s
+    while p < e and (int(raw[p]) == 32 or int(raw[p]) == 9):
+        p += 1
+    neg = 0
+    if p < e and int(raw[p]) == 45:
+        neg = 1
+        p += 1
+    elif p < e and int(raw[p]) == 43:
+        p += 1
+    whole = 0.0
+    while p < e:
+        d = int(raw[p]) - 48
+        if d < 0 or d > 9:
+            break
+        whole = whole * 10.0 + float(d)
+        p += 1
+    frac = 0.0
+    scale = 0.1
+    if p < e and int(raw[p]) == 46:
+        p += 1
+        while p < e:
+            d = int(raw[p]) - 48
+            if d < 0 or d > 9:
+                break
+            frac = frac + float(d) * scale
+            scale = scale * 0.1
+            p += 1
+    res = whole + frac
+    return 0.0 - res if neg == 1 else res
+
+
+def _csv_col_start(raw, ls, le, delim, target_col) -> int:
+    col = 0
+    p = ls
+    while col < target_col and p < le:
+        if int(raw[p]) == delim:
+            col += 1
+        p += 1
+    return p if col == target_col else le
+
+
+def _csv_col_end(raw, fs, le, delim) -> int:
+    p = fs
+    while p < le and int(raw[p]) != delim:
+        p += 1
+    return p
+
+
+def _csv_is_num_start(ch) -> bool:
+    return (ch >= 48 and ch <= 57) or ch == 45 or ch == 43 or ch == 46
+
+
+def table_from_csv_i64_f64(csv_path, out_path, col_i64, col_f64, delim) -> int:
+    """One-step zero-copy-input CSV -> mixed `(COL_I64, COL_F64)` `.pacol` ingestion.
+    Skips an optional non-numeric header row and returns rows written (or -1 on error)."""
+    raw = fs_mmap_ro(csv_path)
+    rn = len(raw)
+    if rn <= 0:
+        fs_munmap_ro(raw)
+        return -1
+    col0: Vec[int] = []
+    col1: Vec[float] = []
+    p = 0
+    first_line = 1
+    while p < rn:
+        nl = find_byte(raw, 10, p)
+        le = nl if nl >= 0 else rn
+        nxt = nl + 1 if nl >= 0 else rn
+        if le > p and int(raw[le - 1]) == 13:
+            le -= 1
+        if le > p:
+            s0 = _csv_col_start(raw, p, le, delim, col_i64)
+            e0 = _csv_col_end(raw, s0, le, delim)
+            skip = first_line == 1 and s0 < e0 and not _csv_is_num_start(int(raw[s0]))
+            first_line = 0
+            if not skip:
+                s1 = _csv_col_start(raw, p, le, delim, col_f64)
+                e1 = _csv_col_end(raw, s1, le, delim)
+                col0.append(_csv_parse_i64_span(raw, s0, e0))
+                col1.append(_csv_parse_f64_span(raw, s1, e1))
+        p = nxt
+    fs_munmap_ro(raw)
+    table_write_i64_f64(out_path, col0, col1)
+    return len(col0)

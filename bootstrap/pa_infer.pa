@@ -951,6 +951,23 @@ def _infer_method_call(recv_ty, meth) -> int:
         return map_val_ty(recv_ty)
     if meth == "key_at":
         return TY_STR if map_key_is_str(recv_ty) else TY_I64
+    if recv_ty == TY_SB:
+        if meth == "len":
+            return TY_I64
+        if meth == "view":
+            return TY_STR
+        if meth == "to_str":
+            return TY_STRING
+        return TY_VOID
+    if recv_ty == TY_PROC_CMD:
+        return TY_PROC_RES if meth == "run" else TY_VOID
+    if is_str_ty(recv_ty):
+        if meth == "find":
+            return TY_I64
+        if meth == "strip" or meth == "lstrip" or meth == "rstrip":
+            return TY_STR
+        if meth == "startswith" or meth == "endswith":
+            return TY_BOOL
     return TY_VOID
 
 
@@ -972,7 +989,8 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
         meth = _ts(src, ctx, int(cal.tok_idx))
         if meth == "append" and recv_ty == TY_UNK and len(arg_tys) >= 1 and arg_tys[0] != TY_UNK:
             if int(ctx.nodes[recv_nid].tag) == ND_NAME:
-                if _bind_var_or_param(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(ctx.nodes[recv_nid].tok_idx)], ty=TY_VEC_BASE + arg_tys[0]):
+                et = TY_STR if arg_tys[0] == TY_STRING else arg_tys[0]
+                if _bind_var_or_param(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(ctx.nodes[recv_nid].tok_idx)], ty=TY_VEC_BASE + et):
                     changed_box[0] = 1
         return _infer_method_call(recv_ty, meth)
 
@@ -1209,12 +1227,14 @@ def _infer_single_assign(src, ctx, ic, fn_idx, lhs_nid, rhs_nid, changed_box) ->
     rt = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=rhs_nid, changed_box=mut(changed_box))
     tnd = ctx.nodes[lhs_nid]
     if int(tnd.tag) == ND_NAME:
+        cur_vt = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(tnd.tok_idx)))
         if rt == TY_UNK and int(ctx.nodes[rhs_nid].tag) == ND_LIST:
-            cur_vt = lookup_var_ty(src=src, ic=ic, fn_idx=fn_idx, vname=_ts(src, ctx, int(tnd.tok_idx)))
             if cur_vt != TY_UNK:
                 ic.expr_ty[rhs_nid] = int32(cur_vt)
                 rt = cur_vt
                 changed_box[0] = 1
+        elif cur_vt == TY_STR and rt == TY_STRING and (int(ctx.nodes[rhs_nid].tag) == ND_NAME or int(ctx.nodes[rhs_nid].tag) == ND_ATTR):
+            rt = TY_STR
         if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(tnd.tok_idx)], ty=rt):
             changed_box[0] = 1
         return
@@ -1256,6 +1276,23 @@ def _infer_aug_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
             changed_box[0] = 1
 
 
+def _infer_ann_assign_stmt(src, ctx, ic, fn_idx, nd, changed_box) -> void:
+    if int(nd.a) < 0 or int(ctx.nodes[int(nd.a)].tag) != ND_NAME or int(nd.extra_len) < 1:
+        return
+    val_id = int(ctx.extra[int(nd.extra_start)])
+    if val_id < 0:
+        return
+    ann_ty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
+    if is_vec_ty(ann_ty) and int(ctx.nodes[val_id].tag) == ND_LIST and int(ctx.nodes[val_id].extra_len) == 0:
+        if int(ic.expr_ty[val_id]) != ann_ty:
+            ic.expr_ty[val_id] = int32(ann_ty)
+            changed_box[0] = 1
+        if bind_local(src=src, ic=mut(ic), fn_idx=fn_idx, tok=ctx.toks[int(ctx.nodes[int(nd.a)].tok_idx)], ty=ann_ty):
+            changed_box[0] = 1
+        return
+    _infer_single_assign(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, lhs_nid=int(nd.a), rhs_nid=val_id, changed_box=mut(changed_box))
+
+
 def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
     for i in range(ex_len):
         sid = int(ctx.extra[ex_start + i])
@@ -1263,6 +1300,8 @@ def infer_block(src, ctx, ic, fn_idx, ex_start, ex_len, changed_box) -> void:
         tg = int(nd.tag)
         if tg == ND_ASSIGN:
             _infer_assign_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
+        elif tg == ND_ANN_ASSIGN:
+            _infer_ann_assign_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
         elif tg == ND_AUG_ASSIGN:
             _infer_aug_assign_stmt(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nd=nd, changed_box=mut(changed_box))
         elif tg == ND_EXPR_STMT:

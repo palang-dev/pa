@@ -16,7 +16,7 @@ from .paw import ELEM_CODES, PawFunc
 from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
 from .types import (
     BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
-    STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
+    PROC_CMD_T, PROC_RES_T, STR_BUF_T, STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
     StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, has_owned_field, has_view_field, Scalar,
 )
 
@@ -170,13 +170,13 @@ class ModuleGen:
     def get_dtor(self, dtor_name: str) -> ir.Function:
         self.stdlib_used = True
         if dtor_name not in self.dtors:
-            self.dtors[dtor_name] = ir.Function(self.m, ir.FunctionType(VOIDT, [PTR]), dtor_name)
+            self.dtors[dtor_name] = self.m.globals.get(dtor_name) or ir.Function(self.m, ir.FunctionType(VOIDT, [PTR]), dtor_name)
         return self.dtors[dtor_name]
 
     def get_map_fn(self, c_name: str, ret_ty: ir.Type, arg_tys: list[ir.Type]) -> ir.Function:
         self.stdlib_used = True
         if c_name not in self.map_fns:
-            self.map_fns[c_name] = ir.Function(self.m, ir.FunctionType(ret_ty, arg_tys), c_name)
+            self.map_fns[c_name] = self.m.globals.get(c_name) or ir.Function(self.m, ir.FunctionType(ret_ty, arg_tys), c_name)
         return self.map_fns[c_name]
 
     def get_prim(self, spec: PrimSpec) -> ir.Function:
@@ -184,6 +184,9 @@ class ModuleGen:
         if spec.needs_net or spec.needs_dl:
             self.net_used = True
         if spec.c_name in self.prims:
+            return self.prims[spec.c_name]
+        if spec.c_name in self.m.globals:
+            self.prims[spec.c_name] = self.m.globals[spec.c_name]
             return self.prims[spec.c_name]
         c_args: list[ir.Type] = []
         if is_agg(spec.ret) or is_view(spec.ret):
@@ -865,6 +868,23 @@ class FnGen:
             if isinstance(rt, MapT) and attr in ("set", "delete", "clear", "reserve"):
                 self.map_method(e, rt)
                 return
+            if rt == STR_BUF_T:
+                self.strbuf_method(e)
+                return
+            if rt == PROC_CMD_T:
+                self.proccmd_method(e)
+                return
+            if is_str(rt) and attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+                self.str_method(e)
+                return
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) \
+                and (e.func.id in ("sb_push", "__pa_sb_push") or e.func.id.endswith("_sb_push")) \
+                and len(e.args) == 2 and isinstance(e.args[1], ast.JoinedStr):
+            sb_a = e.args[0]
+            if isinstance(sb_a, ast.Call) and isinstance(sb_a.func, ast.Name) and sb_a.func.id == "mut" and sb_a.args:
+                sb_a = sb_a.args[0]
+            self.emit_joined_str_into_sb(self.value(sb_a), e.args[1])
+            return
         if is_agg(self.ty_or_void(e)):
             self.addr(e)
         else:
@@ -873,6 +893,10 @@ class FnGen:
     def ty_or_void(self, e) -> Type:
         t = resolve(self.info.expr_types.get(id(e), VOID))
         return VOID if t == UNKNOWN else t
+
+    def s_AnnAssign(self, s) -> None:
+        if isinstance(s.target, ast.Name) and s.value is not None:
+            self.assign_name(s.target.id, s.value, s)
 
     def s_Assign(self, s) -> None:
         tgt = s.targets[0]
@@ -1403,7 +1427,11 @@ class FnGen:
             self.memcpy(ep, val_addr, t.elem.size)
             b.store(b.add(n, ci(1, I64T)), hp(1))
             return
-        val = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), t.elem)
+        arg_t = self.ty(e.args[0])
+        if t.elem == STR_VIEW and is_str(arg_t):
+            val = self.view_of(e.args[0])
+        else:
+            val = self.coerce(self.value(e.args[0]), arg_t, t.elem)
         base = self.addr(recv)
         b = self.b
         hp = lambda i: b.gep(base, [ci(0), ci(i)], inbounds=True, source_etype=VEC)
@@ -1707,6 +1735,13 @@ class FnGen:
             fn = self.mg.get_map_fn(f"pa_map_has_{ksuf}", I32T, [PTR, *ktys])
             r = self.b.call(fn, [mv, *kargs])
             return self.b.icmp_signed("==" if isinstance(op, ast.NotIn) else "!=", r, ci(0, I32T))
+        if isinstance(op, (ast.In, ast.NotIn)) and is_str(at) and is_str(bt):
+            self.mg.stdlib_used = True
+            hp, hn, _ = self.seq_view(bnode)
+            np, nn, _ = self.seq_view(a)
+            fn = self.mg.get_map_fn("pa_bytes_find", I64T, [PTR, I64T, PTR, I64T, I64T])
+            pos = self.b.call(fn, [hp, hn, np, nn, ci(0, I64T)])
+            return self.b.icmp_signed("<" if isinstance(op, ast.NotIn) else ">=", pos, ci(0, I64T))
         if is_str(at) and is_str(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
             return self.str_equal(a, bnode, isinstance(op, ast.NotEq))
         if is_bytes(at) and is_bytes(bt) and isinstance(op, (ast.Eq, ast.NotEq)):
@@ -1852,6 +1887,12 @@ class FnGen:
                     return ci(0, I32T)
             if isinstance(rt, MapT):
                 return self.map_method(e, rt)
+            if rt == STR_BUF_T:
+                return self.strbuf_method(e)
+            if rt == PROC_CMD_T:
+                return self.proccmd_method(e)
+            if is_str(rt) and f.attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+                return self.str_method(e)
             self.err(f"method call '.{f.attr}()' is not supported", e)
         name = f.id
         if name in self.info.funcs:
@@ -2415,16 +2456,13 @@ class FnGen:
     def a_Subscript(self, e): return self.addr_of(e)
     def a_Attribute(self, e): return self.addr_of(e)
 
-    def a_JoinedStr(self, e: ast.JoinedStr):
+    def emit_joined_str_into_sb(self, sb, e: ast.JoinedStr) -> None:
+        self.mg.stdlib_used = True
         b = self.b
-        fn_new = self.mg.get_map_fn("pa_sb_new", PTR, [I64T])
         fn_push = self.mg.get_map_fn("pa_sb_push", VOIDT, [PTR, PTR, I64T])
         fn_i64 = self.mg.get_map_fn("pa_sb_push_i64", VOIDT, [PTR, I64T])
         fn_f64 = self.mg.get_map_fn("pa_sb_push_f64", VOIDT, [PTR, F64T])
         fn_bool = self.mg.get_map_fn("pa_sb_push_bool", VOIDT, [PTR, I32T])
-        fn_to_str = self.mg.get_map_fn("pa_sb_to_str", VOIDT, [PTR, PTR])
-        fn_free = self.mg.get_map_fn("pa_sb_free", VOIDT, [PTR])
-        sb = b.call(fn_new, [ci(32, I64T)])
         for part in e.values:
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
                 if part.value:
@@ -2442,6 +2480,124 @@ class FnGen:
                     b.call(fn_f64, [sb, self.coerce(self.value(part.value), vt, F64)])
                 else:
                     b.call(fn_i64, [sb, self.coerce(self.value(part.value), vt, I64)])
+
+    def strbuf_method(self, e: ast.Call, *, want_addr: bool = False):
+        self.mg.stdlib_used = True
+        b = self.b
+        attr = e.func.attr
+        sb = self.value(e.func.value)
+        if attr == "push" and len(e.args) == 1:
+            if isinstance(e.args[0], ast.JoinedStr):
+                self.emit_joined_str_into_sb(sb, e.args[0])
+                return ci(0, I32T)
+            sv = self.view_of(e.args[0])
+            fn = self.mg.get_map_fn("pa_sb_push", VOIDT, [PTR, PTR, I64T])
+            b.call(fn, [sb, b.extract_value(sv, 0), b.extract_value(sv, 1)])
+            return ci(0, I32T)
+        if attr == "push_int" and len(e.args) == 1:
+            fn = self.mg.get_map_fn("pa_sb_push_i64", VOIDT, [PTR, I64T])
+            b.call(fn, [sb, self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)])
+            return ci(0, I32T)
+        if attr == "push_f64" and len(e.args) == 1:
+            fn = self.mg.get_map_fn("pa_sb_push_f64", VOIDT, [PTR, F64T])
+            b.call(fn, [sb, self.coerce(self.value(e.args[0]), self.ty(e.args[0]), F64)])
+            return ci(0, I32T)
+        if attr == "push_byte" and len(e.args) == 1:
+            fn = self.mg.get_map_fn("pa_sb_push_byte", VOIDT, [PTR, I8])
+            b.call(fn, [sb, self.coerce(self.value(e.args[0]), self.ty(e.args[0]), U8)])
+            return ci(0, I32T)
+        if attr == "clear" and not e.args:
+            fn = self.mg.get_map_fn("pa_sb_clear", VOIDT, [PTR])
+            b.call(fn, [sb])
+            return ci(0, I32T)
+        if attr == "len" and not e.args:
+            fn = self.mg.get_map_fn("pa_sb_len", I64T, [PTR])
+            return b.call(fn, [sb])
+        if attr == "view" and not e.args:
+            out = self.alloca(VIEW, "sbv")
+            fn = self.mg.get_map_fn("pa_sb_view", VOIDT, [PTR, PTR])
+            b.call(fn, [out, sb])
+            return b.load(out, typ=VIEW)
+        if attr == "to_str" and not e.args:
+            out = self.alloca(VEC, "sbstr")
+            fn = self.mg.get_map_fn("pa_sb_to_str", VOIDT, [PTR, PTR])
+            b.call(fn, [out, sb])
+            return out if want_addr else b.load(out, typ=VEC)
+        self.err(f"StrBuf.{attr}() signature mismatch", e)
+
+    def proccmd_method(self, e: ast.Call):
+        self.mg.stdlib_used = True
+        b = self.b
+        attr = e.func.attr
+        cmd = self.value(e.func.value)
+        if attr in ("arg", "cwd") and len(e.args) == 1:
+            sv = self.view_of(e.args[0])
+            fn = self.mg.get_map_fn(f"pa_proc_cmd_{attr}", VOIDT, [PTR, PTR, I64T])
+            b.call(fn, [cmd, b.extract_value(sv, 0), b.extract_value(sv, 1)])
+            return ci(0, I32T)
+        if attr == "stdin" and len(e.args) == 1:
+            p, n, _ = self.seq_view(e.args[0])
+            fn = self.mg.get_map_fn("pa_proc_cmd_stdin", VOIDT, [PTR, PTR, I64T])
+            b.call(fn, [cmd, p, n])
+            return ci(0, I32T)
+        if attr == "env" and len(e.args) == 2:
+            kv, vv = self.view_of(e.args[0]), self.view_of(e.args[1])
+            fn = self.mg.get_map_fn("pa_proc_cmd_env", VOIDT, [PTR, PTR, I64T, PTR, I64T])
+            b.call(fn, [cmd, b.extract_value(kv, 0), b.extract_value(kv, 1), b.extract_value(vv, 0), b.extract_value(vv, 1)])
+            return ci(0, I32T)
+        if attr in ("timeout_ms", "max_output") and len(e.args) == 1:
+            fn = self.mg.get_map_fn(f"pa_proc_cmd_{attr}", VOIDT, [PTR, I64T])
+            b.call(fn, [cmd, self.coerce(self.value(e.args[0]), self.ty(e.args[0]), I64)])
+            return ci(0, I32T)
+        if attr == "run" and not e.args:
+            fn = self.mg.get_map_fn("pa_proc_run", PTR, [PTR])
+            return b.call(fn, [cmd])
+        self.err(f"ProcCmd.{attr}() signature mismatch", e)
+
+    def str_method(self, e: ast.Call):
+        self.mg.stdlib_used = True
+        b = self.b
+        attr = e.func.attr
+        sp, sn, _ = self.seq_view(e.func.value)
+        if attr == "find" and len(e.args) in (1, 2):
+            np, nn, _ = self.seq_view(e.args[0])
+            st = self.coerce(self.value(e.args[1]), self.ty(e.args[1]), I64) if len(e.args) == 2 else ci(0, I64T)
+            fn = self.mg.get_map_fn("pa_bytes_find", I64T, [PTR, I64T, PTR, I64T, I64T])
+            return b.call(fn, [sp, sn, np, nn, st])
+        if attr in ("strip", "lstrip", "rstrip") and not e.args:
+            mode = 0 if attr == "strip" else (1 if attr == "lstrip" else 2)
+            out = self.alloca(VIEW, "strim")
+            fn = self.mg.get_map_fn("pa_str_trim", VOIDT, [PTR, PTR, I64T, I64T])
+            b.call(fn, [out, sp, sn, ci(mode, I64T)])
+            return b.load(out, typ=VIEW)
+        if attr in ("startswith", "endswith") and len(e.args) == 1:
+            pp, pn, _ = self.seq_view(e.args[0])
+            ok_len = b.icmp_signed(">=", sn, pn)
+            bb_cmp = self.fn.append_basic_block("str_affix_cmp")
+            bb_end = self.fn.append_basic_block("str_affix_end")
+            bb_pre = b.block
+            b.cbranch(ok_len, bb_cmp, bb_end)
+            b.position_at_end(bb_cmp)
+            off = ci(0, I64T) if attr == "startswith" else b.sub(sn, pn)
+            subp = b.gep(sp, [off], inbounds=True, source_etype=I8)
+            fn = self.mg.get_map_fn("pa_bytes_cmp", I64T, [PTR, I64T, PTR, I64T])
+            eq = b.icmp_signed("==", b.call(fn, [subp, pn, pp, pn]), ci(0, I64T))
+            bb_cmp_end = b.block
+            b.branch(bb_end)
+            b.position_at_end(bb_end)
+            phi = b.phi(I1, "affix")
+            phi.add_incoming(ci(0, I1), bb_pre)
+            phi.add_incoming(eq, bb_cmp_end)
+            return phi
+        self.err(f"str.{attr}() signature mismatch", e)
+
+    def a_JoinedStr(self, e: ast.JoinedStr):
+        b = self.b
+        fn_new = self.mg.get_map_fn("pa_sb_new", PTR, [I64T])
+        fn_to_str = self.mg.get_map_fn("pa_sb_to_str", VOIDT, [PTR, PTR])
+        fn_free = self.mg.get_map_fn("pa_sb_free", VOIDT, [PTR])
+        sb = b.call(fn_new, [ci(32, I64T)])
+        self.emit_joined_str_into_sb(sb, e)
         out = self.alloca(VEC, "fstr")
         b.call(fn_to_str, [out, sb])
         b.call(fn_free, [sb])
@@ -2459,6 +2615,8 @@ class FnGen:
             return self.struct_ctor(e, self.info.structs[f.id])
         if isinstance(f, ast.Name) and f.id in STDLIB_PRIMITIVES:
             return self.emit_stdlib_prim(STDLIB_PRIMITIVES[f.id], e, want_addr=True)
+        if isinstance(f, ast.Attribute) and f.attr == "to_str" and self.ty(f.value) == STR_BUF_T:
+            return self.strbuf_method(e, want_addr=True)
         if isinstance(f, ast.Attribute) and f.attr == "pop" and isinstance(self.ty(f.value), (Vec, StackVec)):
             return self.vec_pop_agg(e)
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.info.paw:

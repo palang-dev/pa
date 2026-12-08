@@ -6,6 +6,7 @@ without loading the full x86-64 machine-code emitter.
 """
 
 from pa_ast import (
+    ND_ANN_ASSIGN,
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
@@ -222,6 +223,42 @@ def _is_fast_builtin(cnm) -> bool:
     return False
 
 
+def _is_fast_vec_map_meth(meth) -> bool:
+    if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve":
+        return True
+    if meth == "set" or meth == "get" or meth == "has" or meth == "delete":
+        return True
+    return meth == "key_at" or meth == "val_at" or meth == "keys" or meth == "values"
+
+
+def _is_fast_sb_meth(meth) -> bool:
+    if meth == "push" or meth == "push_int" or meth == "push_f64" or meth == "push_byte":
+        return True
+    return meth == "clear" or meth == "len" or meth == "view" or meth == "to_str"
+
+
+def _is_fast_proc_meth(meth) -> bool:
+    if meth == "arg" or meth == "cwd" or meth == "env" or meth == "stdin":
+        return True
+    return meth == "timeout_ms" or meth == "max_output" or meth == "run"
+
+
+def _is_fast_str_meth(meth) -> bool:
+    if meth == "find" or meth == "strip" or meth == "lstrip" or meth == "rstrip":
+        return True
+    return meth == "startswith" or meth == "endswith"
+
+
+def _is_fast_sb_proc_str_meth(rty, meth) -> bool:
+    if rty == TY_SB:
+        return _is_fast_sb_meth(meth)
+    if rty == TY_PROC_CMD:
+        return _is_fast_proc_meth(meth)
+    if is_str_ty(rty):
+        return _is_fast_str_meth(meth)
+    return False
+
+
 def _is_fast_call(src, ctx, ic, nd) -> bool:
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_NAME:
@@ -233,9 +270,9 @@ def _is_fast_call(src, ctx, ic, nd) -> bool:
         return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 12
     if int(cal.tag) == ND_ATTR:
         meth = _ts(src, ctx, int(cal.tok_idx))
-        if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve":
+        if _is_fast_vec_map_meth(meth):
             return True
-        return meth == "set" or meth == "get" or meth == "has" or meth == "delete" or meth == "key_at" or meth == "val_at" or meth == "keys" or meth == "values"
+        return _is_fast_sb_proc_str_meth(int(ic.expr_ty[int(cal.a)]), meth)
     return False
 
 
@@ -337,6 +374,11 @@ def _is_fast_stmt(src, ctx, ic, nd) -> bool:
         return True
     if tg == ND_ASSIGN:
         return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.b))
+    if tg == ND_ANN_ASSIGN:
+        if int(nd.extra_len) < 1:
+            return False
+        vid = int(ctx.extra[int(nd.extra_start)])
+        return _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=int(nd.a)) and (vid < 0 or _is_fast_expr(src=src, ctx=ctx, ic=ic, nid=vid))
     if tg == ND_AUG_ASSIGN:
         if int(nd.tok_idx) < 0 or not _is_fast_aug_op(_ts(src, ctx, int(nd.tok_idx))):
             return False
@@ -583,6 +625,10 @@ def _simd_rt_name_col_s19(ic, base, ps, pn, rt) -> str_view:
         return "__rt_col_range_sum_i64"
     if pn == 5 and base == "col_range_count_i64" and rt == TY_I64:
         return "__rt_col_range_count_i64"
+    if pn == 3 and base == "col_min_i64" and rt == TY_I64:
+        return "__rt_col_min_i64"
+    if pn == 3 and base == "col_max_i64" and rt == TY_I64:
+        return "__rt_col_max_i64"
     return ""
 
 
@@ -718,6 +764,19 @@ def _expr_uses_rbp_slot(src, ctx, ic, inline_ok, nid) -> bool:
     return False
 
 
+def _if_uses_rbp_slot(src, ctx, ic, inline_ok, nd) -> bool:
+    if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
+        return True
+    if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
+        return True
+    if int(nd.b) < 0:
+        return False
+    eb = ctx.nodes[int(nd.b)]
+    if int(eb.tag) == ND_IF:
+        return _if_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nd=eb)
+    return _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len))
+
+
 def _block_uses_rbp_slot(src, ctx, ic, inline_ok, ex_start, ex_len) -> bool:
     for i in range(ex_len):
         nd = ctx.nodes[int(ctx.extra[ex_start + i])]
@@ -726,6 +785,9 @@ def _block_uses_rbp_slot(src, ctx, ic, inline_ok, ex_start, ex_len) -> bool:
             return True
         if tg == ND_ASSIGN or tg == ND_AUG_ASSIGN:
             if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)) or _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.b)):
+                return True
+        elif tg == ND_ANN_ASSIGN:
+            if int(nd.extra_len) >= 1 and _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(ctx.extra[int(nd.extra_start)])):
                 return True
         elif tg == ND_EXPR_STMT or tg == ND_RETURN:
             if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
@@ -736,15 +798,29 @@ def _block_uses_rbp_slot(src, ctx, ic, inline_ok, ex_start, ex_len) -> bool:
             if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
                 return True
         elif tg == ND_IF:
-            if _expr_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nid=int(nd.a)):
+            if _if_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, nd=nd):
                 return True
-            if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len)):
-                return True
-            if int(nd.b) >= 0:
-                eb = ctx.nodes[int(nd.b)]
-                if _block_uses_rbp_slot(src=src, ctx=ctx, ic=ic, inline_ok=inline_ok, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len)):
-                    return True
     return False
+
+
+def _detect_rt_needs_name_call(ic, cnm) -> int:
+    if _is_fast_sys_prim(cnm) or cnm == "__pa_io_set_err" or cnm == "__pa_sb_push_f64":
+        return 1
+    if _is_fast_json_or_time_prim(cnm):
+        return 3 if cnm == "__pa_json_parse" else 1
+    if _is_fast_map_arena_prim(cnm):
+        return 4
+    if _is_fast_proc_prim(cnm):
+        return 9
+    if _is_fast_net_prim(cnm):
+        return 64
+    if cnm == "dot" or cnm == "l2_sq":
+        return 16
+    if cnm == "parallel":
+        return 32
+    if sym_has(ic.fn_map, cnm) and len(_simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=sym_get(ic.fn_map, cnm))) > 0:
+        return 16
+    return 0
 
 
 def _detect_rt_needs(src, ctx, ic) -> int:
@@ -754,24 +830,16 @@ def _detect_rt_needs(src, ctx, ic) -> int:
         nd = ctx.nodes[nid]
         if int(nd.tag) == ND_FSTR:
             mask = mask | 1
-        elif int(nd.tag) == ND_CALL and int(ctx.nodes[int(nd.a)].tag) == ND_NAME:
-            cnm = _ts(src, ctx, int(ctx.nodes[int(nd.a)].tok_idx))
-            if _is_fast_sys_prim(cnm) or cnm == "__pa_io_set_err" or cnm == "__pa_sb_push_f64":
-                mask = mask | 1
-            elif _is_fast_json_or_time_prim(cnm):
-                mask = mask | (3 if cnm == "__pa_json_parse" else 1)
-            elif _is_fast_map_arena_prim(cnm):
-                mask = mask | 4
-            elif _is_fast_proc_prim(cnm):
-                mask = mask | 9
-            elif _is_fast_net_prim(cnm):
-                mask = mask | 64
-            elif cnm == "dot" or cnm == "l2_sq":
-                mask = mask | 16
-            elif cnm == "parallel":
-                mask = mask | 32
-            elif sym_has(ic.fn_map, cnm) and len(_simd_rt_name_for_fn(ic=ic, cnm=cnm, fi=sym_get(ic.fn_map, cnm))) > 0:
-                mask = mask | 16
+        elif int(nd.tag) == ND_CALL:
+            cal = ctx.nodes[int(nd.a)]
+            if int(cal.tag) == ND_ATTR:
+                rty = int(ic.expr_ty[int(cal.a)])
+                if rty == TY_PROC_CMD:
+                    mask = mask | 9
+                elif rty == TY_SB and _ts(src, ctx, int(cal.tok_idx)) == "push_f64":
+                    mask = mask | 1
+            elif int(cal.tag) == ND_NAME:
+                mask = mask | _detect_rt_needs_name_call(ic=ic, cnm=_ts(src, ctx, int(cal.tok_idx)))
     return mask
 
 

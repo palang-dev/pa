@@ -43,7 +43,7 @@ from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
 from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
-from pa_ast import ND_CALL, ND_FOR, ND_FSTR, ND_IF, ND_NAME, ND_WHILE
+from pa_ast import ND_ATTR, ND_CALL, ND_COMPARE, ND_FOR, ND_FSTR, ND_IF, ND_NAME, ND_WHILE
 from pa_autofix import autofix_source, autofix_temp_raii
 from pa_borrow import check_borrow_safety, collect_entry_e072_keys
 from pa_cli_cmds import build_test_harness_src, run_init_cmd, run_sig_cmd
@@ -762,7 +762,8 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
 
 def _has_fstr_node(pctx) -> int:
     for nd in pctx.nodes:
-        if int(nd.tag) == ND_FSTR:
+        tg = int(nd.tag)
+        if tg == ND_FSTR or tg == ND_COMPARE or tg == ND_ATTR:
             return 1
     return 0
 

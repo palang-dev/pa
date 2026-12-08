@@ -1505,6 +1505,13 @@ def _exec_a64_leaf(code_words: list[int], start_idx: int, mem: bytearray, regs: 
             vregs[rd] = [M64 if u2f64(vregs[rn][0]) > u2f64(vregs[rm][0]) else 0, M64 if u2f64(vregs[rn][1]) > u2f64(vregs[rm][1]) else 0]
         elif (w & 0xFFE0FC00) == 0x4E201C00:  # AND Vd.16B, Vn.16B, Vm.16B
             vregs[rd] = [vregs[rn][0] & vregs[rm][0], vregs[rn][1] & vregs[rm][1]]
+        elif (w & 0xFFE0FC00) == 0x6EA01C00:  # BIT Vd.16B, Vn.16B, Vm.16B
+            vregs[rd] = [
+                (vregs[rn][0] & vregs[rm][0]) | (vregs[rd][0] & (~vregs[rm][0] & M64)),
+                (vregs[rn][1] & vregs[rm][1]) | (vregs[rd][1] & (~vregs[rm][1] & M64)),
+            ]
+        elif (w & 0xFFFFFC00) == 0x4E183C00:  # UMOV Xd, Vn.D[1]
+            regs[rd] = vregs[rn][1] & M64
         elif (w & 0xFFFFFC00) == 0x0F20A400:  # SSHLL Vd.2D, Vn.2S, #0 (sxtl)
             a, b = struct.unpack("<ii", struct.pack("<Q", vregs[rn][0] & M64))
             vregs[rd] = [a & M64, b & M64]
@@ -2195,6 +2202,251 @@ def test_stage19_arm64_neon_columnar_v2_vm(
     mac_bytes = macho_out.read_bytes()
     wmac = set(struct.unpack_from(f"<{(len(mac_bytes) - 0x1000) // 4}I", mac_bytes, 0x1000))
     assert 0x4EE43C41 in wmac
+
+
+def test_stage20_token_ergonomics_t1_to_t5_and_raii_parity(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 20 Pillars 1-3: T1 (zero-alloc sb.push(f'...')), T2 (StrBuf/ProcCmd methods),
+    T3 (x: Vec[T] = [] PEP 526 without PA_E005), T4 (native str methods + in/not in),
+    T5 (String -> str_view auto-borrow), and Fast scope-exit RAII memory reuse across all 3 compilers."""
+    import shutil
+    from pa_lang.build import compile_pa
+
+    pac_mini_bin, ir2obj = pac_mini_env
+
+    # 1. Confirm T3 preserves PA_E005 on non-empty-Vec body annotations & PA_E050 on mutating StrBuf param
+    bad_ann = tmp_path / "bad_ann.pa"
+    bad_ann.write_text("def main() -> int:\n    x: int = 1\n    return x\n", encoding="utf-8")
+    r_bad_ann = subprocess.run([str(pac_mini_bin), "check", str(bad_ann)], capture_output=True, text=True, timeout=15)
+    assert "PA_E005" in r_bad_ann.stdout, f"Expected PA_E005 on x: int = 1, got: {r_bad_ann.stdout}"
+
+    bad_mut = tmp_path / "bad_mut.pa"
+    bad_mut.write_text(
+        "from libpa.string import sb_new\n"
+        "def f(sb) -> int:\n    sb.push(\"hi\")\n    return sb.len()\n"
+        "def main() -> int:\n    s = sb_new(16)\n    return f(s)\n",
+        encoding="utf-8",
+    )
+    r_bad_mut = subprocess.run([str(pac_mini_bin), "check", str(bad_mut)], capture_output=True, text=True, timeout=15)
+    assert "PA_E050" in r_bad_mut.stdout, f"Expected PA_E050 on non-mut StrBuf param, got: {r_bad_mut.stdout}"
+
+    # 2. Full T1-T5 + Scope-Exit RAII 3-compiler parity program
+    src = (
+        "from libpa.map import map_int_int\n"
+        "from libpa.process import proc_cmd, proc_stdout\n"
+        "from libpa.string import sb_new, sb_push\n"
+        "\n"
+        "@struct\n"
+        "class Box:\n"
+        "    data: Vec[int]\n"
+        "\n"
+        "def make_box(n) -> Box:\n"
+        "    v = [1] * n\n"
+        "    return Box(data=v)\n"
+        "\n"
+        "def accept_view(v) -> int:\n"
+        "    return len(v) + v.find(\"pa\")\n"
+        "\n"
+        "def raii_iter(k) -> int:\n"
+        "    v = [k] * 2048\n"
+        "    sb = sb_new(2048)\n"
+        "    sb.push(f\"iter={k} len={len(v)}\")\n"
+        "    m = map_int_int()\n"
+        "    for i in range(64):\n"
+        "        m.set(i, i + k)\n"
+        "    b = make_box(2048)\n"
+        "    return v[0] + sb.len() + m.get(32, 0) + b.data[0]\n"
+        "\n"
+        "def main() -> int:\n"
+        "    # T3: typed empty list initialization without PA_E005\n"
+        "    nums: Vec[int] = []\n"
+        "    views: Vec[str_view] = []\n"
+        "    for i in range(4):\n"
+        "        nums.append(i * 5)\n"
+        "    # T1 + T2: StrBuf methods & zero-alloc fused f-string push\n"
+        "    sb = sb_new(32)\n"
+        "    sb.push(\"  hello_pa\")\n"
+        "    sb.push_int(42)\n"
+        "    sb_push(mut(sb), f\"_{nums[3]}  \")\n"
+        "    owned = sb.to_str()\n"
+        "    sb.clear()\n"
+        "    n_clr = sb.len()\n"
+        "    sb.push(f\"cleared={n_clr}\")\n"
+        "    # T4 + T5: String -> str_view auto-borrow + native str methods + in/not in\n"
+        "    v = \"init\"\n"
+        "    v = owned\n"
+        "    views.append(owned)\n"
+        "    tr = v.strip()\n"
+        "    has_pa = \"pa42\" in tr\n"
+        "    no_zz = \"zz\" not in tr\n"
+        "    sw = tr.startswith(\"hello\")\n"
+        "    ew = tr.endswith(\"_15\")\n"
+        "    av = accept_view(owned)\n"
+        "    # T2: ProcCmd method syntax\n"
+        "    cmd = proc_cmd(\"/bin/echo\")\n"
+        "    cmd.arg(\"t2_proc_ok\")\n"
+        "    res = cmd.run()\n"
+        "    out_p = proc_stdout(res).strip()\n"
+        "    # Pillar 3: 500x RAII allocation loop (500 * ~34KB = ~17MB raw if leaked; <2MB with RAII)\n"
+        "    tot = 0\n"
+        "    for k in range(500):\n"
+        "        tot += raii_iter(k)\n"
+        "    print(f\"{len(views[0])} {tr.find('42')} {av} {has_pa} {no_zz} {sw} {ew} {sb.view()} {out_p} {tot}\")\n"
+        "    return 0\n"
+    )
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage20_t1_t5_raii", src)
+    # Also verify exact parity against Python compiler + low Fast RSS
+    py_bin = tmp_path / "bin_stage20_py"
+    compile_pa(str(tmp_path / "stage20_t1_t5_raii.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    fast_bin = tmp_path / "bin_stage20_t1_t5_raii_fast"
+    assert r_py.stdout == out_fast
+    assert "true true true true cleared=0 t2_proc_ok" in out_fast
+    # Measure Peak RSS of Fast binary via /usr/bin/time -v (if available)
+    if shutil.which("/usr/bin/time"):
+        r_tm = subprocess.run(["/usr/bin/time", "-v", str(fast_bin)], capture_output=True, text=True, check=True, timeout=15)
+        rss_lines = [ln for ln in r_tm.stderr.splitlines() if "Maximum resident set size" in ln]
+        assert rss_lines
+        rss_kb = int(rss_lines[0].split(":")[-1].strip())
+        assert rss_kb < 8192, f"Expected RAII loop Peak RSS < 8 MB, got {rss_kb} KB"
+
+
+def test_stage20_columnar_v3_minmax_topk_join_typed_csv_and_arm64_vm(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Verify Stage 20 Pillar 4: AVX2/NEON col_min_i64 & col_max_i64, parallel query_minmax_i64,
+    O(N log K) col_top_k_i64, M:N parallel query_hash_join_sum_i64, one-step table_from_csv_i64_f64
+    across all 3 compilers, plus real ARM64 NEON ELF64/Mach-O64 instruction-level VM execution."""
+    import struct
+    from pa_lang.build import compile_pa
+
+    pac_mini_bin, ir2obj = pac_mini_env
+    l_path = tmp_path / "s20_left.pacol"
+    r_path = tmp_path / "s20_right.pacol"
+    csv_path = tmp_path / "s20_mixed.csv"
+    m_path = tmp_path / "s20_mixed.pacol"
+
+    src = (
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro, fs_write_text\n"
+        "from libpa.table import (\n"
+        "    col_max_i64, col_min_i64, col_sum_f64, col_top_k_i64,\n"
+        "    query_hash_join_sum_i64, query_minmax_i64, table_from_csv_i64_f64,\n"
+        "    table_read_meta, table_write_i64_2,\n"
+        ")\n"
+        "\n"
+        "def main() -> int:\n"
+        "    lk: Vec[int] = []\n"
+        "    lv: Vec[int] = []\n"
+        "    for i in range(4105):\n"
+        "        lk.append(i % 100)\n"
+        "        v = ((i * 37 + 13) % 1000) - 500\n"
+        "        if i == 1001:\n"
+        "            v = -9876543210\n"
+        "        elif i == 3003:\n"
+        "            v = 9876543210\n"
+        "        lv.append(v)\n"
+        f"    table_write_i64_2(\"{l_path}\", lk, lv)\n"
+        "    rk: Vec[int] = []\n"
+        "    rv: Vec[int] = []\n"
+        "    for i in range(120):\n"
+        "        rk.append(i % 50 if i < 100 else i % 20)\n"
+        "        rv.append(i * 10 + 1)\n"
+        f"    table_write_i64_2(\"{r_path}\", rk, rv)\n"
+        f"    bl = fs_mmap_ro(\"{l_path}\")\n"
+        "    ml = table_read_meta(bl)\n"
+        f"    br = fs_mmap_ro(\"{r_path}\")\n"
+        "    mr = table_read_meta(br)\n"
+        "    mn = col_min_i64(bl, ml.col_offs[1], ml.n_rows)\n"
+        "    mx = col_max_i64(bl, ml.col_offs[1], ml.n_rows)\n"
+        "    mm = query_minmax_i64(bl, ml, 1)\n"
+        "    mn5 = col_min_i64(bl, ml.col_offs[1], 5)\n"
+        "    mx5 = col_max_i64(bl, ml.col_offs[1], 5)\n"
+        "    top5 = col_top_k_i64(bl, ml.col_offs[1], ml.n_rows, 5)\n"
+        "    jn = query_hash_join_sum_i64(buf_l=bl, meta_l=ml, col_lk=0, col_lv=1, buf_r=br, meta_r=mr, col_rk=0, col_rv=1)\n"
+        "    fs_munmap_ro(bl)\n"
+        "    fs_munmap_ro(br)\n"
+        f"    fs_write_text(\"{csv_path}\", \"id,score,tag\\n10,1.5,a\\n20,-2.25,b\\n30,4.75,c\\n40,0.0,d\\n\")\n"
+        f"    nr = table_from_csv_i64_f64(csv_path=\"{csv_path}\", out_path=\"{m_path}\", col_i64=0, col_f64=1, delim=44)\n"
+        f"    bm = fs_mmap_ro(\"{m_path}\")\n"
+        "    mm2 = table_read_meta(bm)\n"
+        "    c0_max = col_max_i64(bm, mm2.col_offs[0], mm2.n_rows)\n"
+        "    c1_sum = col_sum_f64(bm, mm2.col_offs[1], mm2.n_rows)\n"
+        "    fs_munmap_ro(bm)\n"
+        "    print(f\"{mn} {mx} {mm.min_val} {mm.max_val} {mn5} {mx5} {top5[0]} {top5[1]} {top5[4]} {jn.match_count} {jn.sum_left} {jn.sum_right} {nr} {mm2.col_types[0]} {mm2.col_types[1]} {c0_max} {int(c1_sum * 100.0 + 0.5)}\")\n"
+        "    return 0\n"
+    )
+    out_fast = _assert_dual_parity(pac_mini_env, tmp_path, "stage20_col3", src)
+    py_bin = tmp_path / "bin_stage20_col3_py"
+    compile_pa(str(tmp_path / "stage20_col3.pa"), str(py_bin))
+    r_py = subprocess.run([str(py_bin)], capture_output=True, text=True, check=True, timeout=15)
+    assert r_py.stdout == out_fast
+    assert out_fast.startswith("-9876543210 9876543210 -9876543210 9876543210")
+
+    # ARM64 NEON 128-bit col_min_i64 & col_max_i64 VM verification (Linux ELF64 + macOS Mach-O64)
+    a64_src = tmp_path / "arm64_stage20.pa"
+    a64_src.write_text(
+        "from libpa.io import fs_mmap_ro, fs_munmap_ro\n"
+        "from libpa.table import col_max_i64, col_min_i64\n"
+        "def main() -> int:\n"
+        "    v = fs_mmap_ro(\"/tmp/nonexistent_s20.pacol\")\n"
+        "    if len(v) >= 64:\n"
+        "        print(col_min_i64(v, 0, 8) + col_max_i64(v, 0, 8))\n"
+        "    fs_munmap_ro(v)\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    elf_out = tmp_path / "arm64_stage20_linux"
+    r_lin = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-linux",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(elf_out), str(a64_src),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_lin.returncode == 0, f"aarch64-linux build failed: {r_lin.stderr}"
+    elf_bytes = elf_out.read_bytes()
+    words = list(struct.unpack_from(f"<{(len(elf_bytes) - 0x100) // 4}I", elf_bytes, 0x100))
+    umov_idxs = [i for i, w in enumerate(words) if w == 0x4E183C0B]
+    assert len(umov_idxs) == 2, f"Expected 2 UMOV X11, V0.D[1] (min & max), found {len(umov_idxs)}"
+    assert 0x6EA41C40 in set(words), "Missing LLVM-confirmed `bit v0.16b, v2.16b, v4.16b`"
+
+    def prev_entry_x2(idx: int) -> int:
+        i = idx
+        while i >= 0:
+            if words[i] == 0xF100005F and i + 2 < len(words) and words[i + 2] == 0xF9400009:
+                return i
+            i -= 1
+        raise AssertionError(f"entry not found before {idx}")
+
+    min_start = prev_entry_x2(umov_idxs[0])
+    max_start = prev_entry_x2(umov_idxs[1])
+    mem = bytearray(4096)
+    vals = [100, -500, 42, 9999999999, -9999999999, 7, -1, 123456, 88]
+    raw = struct.pack(f"<{len(vals)}q", *vals)
+    mem[256 : 256 + len(raw)] = raw
+    struct.pack_into("<QQQ", mem, 0, 256, len(raw), 0)
+    # n=9 (NEON 4x loop + scalar tail) & n=3 (scalar init + tail)
+    assert _exec_a64_leaf(words, min_start, mem, [0, 0, 9] + [0] * 29) == -9999999999
+    assert _exec_a64_leaf(words, max_start, mem, [0, 0, 9] + [0] * 29) == 9999999999
+    assert _exec_a64_leaf(words, min_start, mem, [0, 0, 3] + [0] * 29) == -500
+    assert _exec_a64_leaf(words, max_start, mem, [0, 0, 3] + [0] * 29) == 100
+
+    macho_out = tmp_path / "arm64_stage20_macos"
+    r_mac = subprocess.run(
+        [
+            str(pac_mini_bin), "build", "--backend", "fast", "--target", "aarch64-macos",
+            "--stdlib", str(STDLIB_DIR), "--ir2obj", str(ir2obj),
+            "-o", str(macho_out), str(a64_src),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_mac.returncode == 0, f"aarch64-macos build failed: {r_mac.stderr}"
+    mac_bytes = macho_out.read_bytes()
+    wmac = set(struct.unpack_from(f"<{(len(mac_bytes) - 0x1000) // 4}I", mac_bytes, 0x1000))
+    assert 0x4E183C0B in wmac and 0x6EA41C40 in wmac
+
 
 
 

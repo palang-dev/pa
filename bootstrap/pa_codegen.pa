@@ -18,6 +18,7 @@ from pa_tables import (
     sym_set,
 )
 from pa_ast import (
+    ND_ANN_ASSIGN,
     ND_ASSIGN,
     ND_ATTR,
     ND_AUG_ASSIGN,
@@ -784,7 +785,7 @@ def _mark_priv_in_block(src, ctx, cg, ex_start, ex_len, priv_flags) -> void:
         sid = int(ctx.extra[ex_start + i])
         nd = ctx.nodes[sid]
         tg = int(nd.tag)
-        if tg == ND_ASSIGN or tg == ND_FOR:
+        if tg == ND_ASSIGN or tg == ND_ANN_ASSIGN or tg == ND_FOR:
             _mark_priv_target(src=src, ctx=ctx, cg=cg, tnid=int(nd.a), priv_flags=mut(priv_flags))
         if tg == ND_IF or tg == ND_WHILE or tg == ND_FOR:
             _mark_priv_in_block(src=src, ctx=ctx, cg=cg, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), priv_flags=mut(priv_flags))
@@ -1037,6 +1038,11 @@ def emit_block(src, ctx, ic, cg, ex_start, ex_len) -> void:
         tg = int(nd.tag)
         if tg == ND_ASSIGN:
             emit_assign(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=sid)
+        elif tg == ND_ANN_ASSIGN:
+            if int(nd.extra_len) >= 1 and int(ctx.extra[int(nd.extra_start)]) >= 0:
+                rhs_id = int(ctx.extra[int(nd.extra_start)])
+                vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=rhs_id)
+                _emit_store_assign_target(src=src, ctx=ctx, ic=ic, cg=mut(cg), lhs_nid=int(nd.a), rhs_nid=rhs_id, vr=vr, vt=int(ic.expr_ty[rhs_id]))
         elif tg == ND_AUG_ASSIGN:
             emit_aug_assign(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=sid)
         elif tg == ND_EXPR_STMT:

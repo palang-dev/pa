@@ -75,11 +75,13 @@ def _is_mut_call(src, ctx, nid) -> bool:
 
 
 def _is_mut_method(name) -> bool:
-    return (
-        name == "append" or name == "extend" or name == "insert" or name == "pop"
-        or name == "remove" or name == "clear" or name == "sort" or name == "reverse"
-        or name == "reserve" or name == "set" or name == "delete"
-    )
+    if name == "append" or name == "extend" or name == "insert" or name == "pop" or name == "remove" or name == "clear":
+        return True
+    if name == "sort" or name == "reverse" or name == "reserve" or name == "set" or name == "delete":
+        return True
+    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte":
+        return True
+    return name == "arg" or name == "cwd" or name == "env" or name == "stdin" or name == "timeout_ms" or name == "max_output"
 
 
 def _push_ab(ctx, nid, stack) -> void:

@@ -699,17 +699,12 @@ def _emit_rt_str_trim(b) -> void:
 
 
 def _emit_rt_sb_core(b) -> void:
-    # __rt_sb_new(cap=rdi) -> rax = hdr {buf, 0, cap}
+    # __rt_sb_new(cap=rdi) -> rax = hdr {buf, 0, pow2_cap}
     sym_set(mut(b.fn_offs), "__rt_sb_new", len(b.code))
     x64_prologue(mut(b), 16)
-    lbl_cap_ok = x64_new_lbl(mut(b))
-    x64_cmp_ri(mut(b), RDI, 16)
-    x64_jcc(mut(b), CC_GE, lbl_cap_ok)
-    x64_mov_ri(mut(b), RDI, 16)
-    x64_bind_lbl(mut(b), lbl_cap_ok)
-    x64_store_mem64(mut(b), RBP, -8, RDI)
-    x64_call_name(mut(b), "__rt_alloc_buf")
+    x64_call_name(mut(b), "__rt_alloc_pow2_buf")
     x64_store_mem64(mut(b), RBP, -16, RAX)
+    x64_store_mem64(mut(b), RBP, -8, RDX)
     x64_mov_ri(mut(b), RDI, 24)
     x64_call_name(mut(b), "__rt_alloc")
     x64_load_mem64(mut(b), R8, RBP, -16)
@@ -1330,6 +1325,43 @@ def _emit_rt_sym_find_slot(b) -> void:
     x64_ret(mut(b))
 
 
+def _emit_rt_str_affix(b) -> void:
+    # Zero-frame leaf __rt_str_affix(s=rdi, p=rsi, is_end=rdx) -> rax (0/1)
+    sym_set(mut(b.fn_offs), "__rt_str_affix", len(b.code))
+    x64_load_mem64(mut(b), R8, RDI, 8)
+    x64_load_mem64(mut(b), R9, RSI, 8)
+    lbl_no = x64_new_lbl(mut(b))
+    lbl_yes = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R8, R9)
+    x64_jcc(mut(b), CC_L, lbl_no)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_E, lbl_yes)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_test_rr(mut(b), RDX, RDX)
+    lbl_go = x64_new_lbl(mut(b))
+    x64_jcc(mut(b), CC_E, lbl_go)
+    x64_sub_rr(mut(b), R8, R9)
+    x64_add_rr(mut(b), R10, R8)
+    x64_bind_lbl(mut(b), lbl_go)
+    x64_load_mem64(mut(b), R11, RSI, 0)
+    x64_mov_ri(mut(b), RCX, 0)
+    lbl_lp = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_lp)
+    x64_load_indexed8z(mut(b), RAX, R10, RCX)
+    x64_load_indexed8z(mut(b), RDX, R11, RCX)
+    x64_cmp_rr(mut(b), RAX, RDX)
+    x64_jcc(mut(b), CC_NE, lbl_no)
+    x64_add_ri(mut(b), RCX, 1)
+    x64_cmp_rr(mut(b), RCX, R9)
+    x64_jcc(mut(b), CC_L, lbl_lp)
+    x64_bind_lbl(mut(b), lbl_yes)
+    x64_mov_ri(mut(b), RAX, 1)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_no)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_ret(mut(b))
+
+
 def elf64_emit_stage6f_rt(b) -> void:
     """Emit Stage 6f string, bytes, StrBuf, span, and SSE2 floor/ceil micro-runtime."""
     _emit_rt_print_u64(mut(b))
@@ -1340,6 +1372,7 @@ def elf64_emit_stage6f_rt(b) -> void:
     _emit_rt_str_find(mut(b))
     _emit_rt_str_rfind(mut(b))
     _emit_rt_str_trim(mut(b))
+    _emit_rt_str_affix(mut(b))
     _emit_rt_sb_core(mut(b))
     _emit_rt_sb_push(mut(b))
     _emit_rt_sb_format_and_parse(mut(b))

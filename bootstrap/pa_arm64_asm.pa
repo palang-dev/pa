@@ -595,6 +595,16 @@ def a64_and_16b(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x4E201C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_bit_16b(b, vd, vn, vm) -> void:
+    """Emit `BIT Vd.16B, Vn.16B, Vm.16B` (`Vd = (Vn & Vm) | (Vd & ~Vm)`, `0x6EA01C00`)."""
+    a64_u32(mut(b), 0x6EA01C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_umov_x_d1(b, xd, vn) -> void:
+    """Emit `UMOV Xd, Vn.D[1]` (extract high 64-bit lane to GPR, `0x4E183C00`)."""
+    a64_u32(mut(b), 0x4E183C00 | ((vn & 31) << 5) | (xd & 31))
+
+
 def a64_sxtl_2d(b, vd, vn) -> void:
     """Emit `SSHLL Vd.2D, Vn.2S, #0` (sign-extend 2x i32 -> 2x i64, LLVM-22 verified)."""
     a64_u32(mut(b), 0x0F20A400 | ((vn & 31) << 5) | (vd & 31))

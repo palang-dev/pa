@@ -263,11 +263,13 @@ def is_mut_call_node(src, ctx, nid) -> bool:
 
 
 def is_list_mutator(name) -> bool:
-    return (
-        name == "append" or name == "extend" or name == "insert" or name == "pop"
-        or name == "remove" or name == "clear" or name == "sort" or name == "reverse"
-        or name == "reserve" or name == "set" or name == "delete"
-    )
+    if name == "append" or name == "extend" or name == "insert" or name == "pop" or name == "remove" or name == "clear":
+        return True
+    if name == "sort" or name == "reverse" or name == "reserve" or name == "set" or name == "delete":
+        return True
+    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte":
+        return True
+    return name == "arg" or name == "cwd" or name == "env" or name == "stdin" or name == "timeout_ms" or name == "max_output"
 
 
 def param_index_of(src, ctx, fn_nid, name) -> int:
@@ -895,6 +897,22 @@ def check_func_sig(src, ctx, vctx, fn_nid, is_exp) -> void:
     check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(fn.b))
 
 
+def _is_empty_vec_ann(src, ctx, nid) -> bool:
+    nd = ctx.nodes[nid]
+    if int(nd.a) < 0 or int(ctx.nodes[int(nd.a)].tag) != ND_NAME:
+        return False
+    if int(nd.extra_len) < 1:
+        return False
+    val_id = int(ctx.extra[int(nd.extra_start)])
+    if val_id < 0 or int(ctx.nodes[val_id].tag) != ND_LIST or int(ctx.nodes[val_id].extra_len) != 0:
+        return False
+    ann_id = int(nd.b)
+    if ann_id < 0 or int(ctx.nodes[ann_id].tag) != ND_SUBSCRIPT:
+        return False
+    base_id = int(ctx.nodes[ann_id].a)
+    return base_id >= 0 and int(ctx.nodes[base_id].tag) == ND_NAME and tok_text(src=src, ctx=ctx, tok_idx=int(ctx.nodes[base_id].tok_idx)) == "Vec"
+
+
 def check_func_body_nodes(src, ctx, vctx, fn_nid, work_stack) -> void:
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
@@ -909,7 +927,10 @@ def check_func_body_nodes(src, ctx, vctx, fn_nid, work_stack) -> void:
             emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E003, is_err=1, val_a=0)
             continue
         if tg == ND_ANN_ASSIGN:
-            emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E005, is_err=1, val_a=0)
+            if _is_empty_vec_ann(src=src, ctx=ctx, nid=nid):
+                check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(ctx.nodes[nid].b))
+            else:
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E005, is_err=1, val_a=0)
         elif tg == ND_DICT_SET:
             emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=nid, code_id=DG_E031, is_err=1, val_a=0)
         elif tg == ND_CALL:

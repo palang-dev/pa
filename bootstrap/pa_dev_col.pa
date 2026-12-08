@@ -121,6 +121,15 @@ def _c_vpcmpgtq_r(b, yd, ys, ym) -> void:
     x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=1, pp=1, op=0x37, reg=yd, rm=ym)
 
 
+def _c_vpcmpgtq_128(b, yd, ys, ym) -> void:
+    x64_vex_rr(b=mut(b), m=2, w=0, vvvv=ys, l=0, pp=1, op=0x37, reg=yd, rm=ym)
+
+
+def _c_vblendvpd_r(b, yd, ysrc1, ysrc2, ymask, is_256) -> void:
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=ysrc1, l=is_256, pp=1, op=0x4B, reg=yd, rm=ysrc2)
+    x64_u8(mut(b), (ymask & 15) << 4)
+
+
 def _c_vpand_r(b, yd, ys, ym) -> void:
     x64_vex_rr(b=mut(b), m=1, w=0, vvvv=ys, l=1, pp=1, op=0xDB, reg=yd, rm=ym)
 
@@ -1118,12 +1127,98 @@ def _emit_col_write_i64_chunks_2(b) -> void:
     x64_epilogue(mut(b))
 
 
+def _c_minmax_step_256(b, yacc, yval, ymsk, is_max) -> void:
+    if is_max == 1:
+        _c_vpcmpgtq_r(mut(b), ymsk, yval, yacc)
+    else:
+        _c_vpcmpgtq_r(mut(b), ymsk, yacc, yval)
+    _c_vblendvpd_r(b=mut(b), yd=yacc, ysrc1=yacc, ysrc2=yval, ymask=ymsk, is_256=1)
+
+
+def _c_minmax_step_128(b, xacc, xval, xmsk, is_max) -> void:
+    if is_max == 1:
+        _c_vpcmpgtq_128(mut(b), xmsk, xval, xacc)
+    else:
+        _c_vpcmpgtq_128(mut(b), xmsk, xacc, xval)
+    _c_vblendvpd_r(b=mut(b), yd=xacc, ysrc1=xacc, ysrc2=xval, ymask=xmsk, is_256=0)
+
+
+def _emit_col_minmax_i64(b, is_max) -> void:
+    # Zero-frame AVX2 256-bit __rt_col_{min|max}_i64(buf=rdi, byte_off=rsi, n=rdx) -> rax
+    sym_set(mut(b.fn_offs), "__rt_col_max_i64" if is_max == 1 else "__rt_col_min_i64", len(b.code))
+    lbl_zero = x64_new_lbl(mut(b))
+    lbl_oob = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_zero)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    x64_load_mem64(mut(b), R9, RDI, 8)
+    _emit_check_col_range(mut(b), R9, RSI, RDX, lbl_oob)
+    x64_mov_rr(mut(b), RDI, R8)
+    x64_add_rr(mut(b), RDI, RSI)
+    lbl_sc_init = x64_new_lbl(mut(b))
+    lbl_tail = x64_new_lbl(mut(b))
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_L, lbl_sc_init)
+    _c_vmovdqu_ld(mut(b), 0, RDI, 0)
+    _c_vmovdqu_ld(mut(b), 1, RDI, 32)
+    x64_add_ri(mut(b), RDI, 64)
+    x64_sub_ri(mut(b), RDX, 8)
+    lbl_v8 = x64_new_lbl(mut(b))
+    lbl_red = x64_new_lbl(mut(b))
+    x64_align_loop(mut(b), 32)
+    x64_bind_lbl(mut(b), lbl_v8)
+    x64_cmp_ri(mut(b), RDX, 8)
+    x64_jcc(mut(b), CC_L, lbl_red)
+    _c_vmovdqu_ld(mut(b), 2, RDI, 0)
+    _c_vmovdqu_ld(mut(b), 3, RDI, 32)
+    _c_minmax_step_256(mut(b), 0, 2, 4, is_max)
+    _c_minmax_step_256(mut(b), 1, 3, 5, is_max)
+    x64_add_ri(mut(b), RDI, 64)
+    x64_sub_ri(mut(b), RDX, 8)
+    x64_jmp(mut(b), lbl_v8)
+    x64_bind_lbl(mut(b), lbl_red)
+    _c_minmax_step_256(mut(b), 0, 1, 4, is_max)
+    x64_vex_rr(b=mut(b), m=3, w=0, vvvv=0, l=1, pp=1, op=0x39, reg=0, rm=1)
+    x64_u8(mut(b), 1)
+    _c_minmax_step_128(mut(b), 0, 1, 4, is_max)
+    x64_vex_rr(b=mut(b), m=1, w=0, vvvv=1, l=0, pp=1, op=0x73, reg=3, rm=0)
+    x64_u8(mut(b), 8)
+    _c_minmax_step_128(mut(b), 0, 1, 4, is_max)
+    x64_vzeroupper(mut(b))
+    x64_movq_gpr_xmm(mut(b), RAX, 0)
+    x64_jmp(mut(b), lbl_tail)
+    x64_bind_lbl(mut(b), lbl_sc_init)
+    x64_load_mem64(mut(b), RAX, RDI, 0)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RDX, 1)
+    lbl_done = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_tail)
+    x64_cmp_ri(mut(b), RDX, 0)
+    x64_jcc(mut(b), CC_LE, lbl_done)
+    x64_load_mem64(mut(b), R8, RDI, 0)
+    lbl_nx = x64_new_lbl(mut(b))
+    x64_cmp_rr(mut(b), R8, RAX)
+    x64_jcc(mut(b), CC_LE if is_max == 1 else CC_GE, lbl_nx)
+    x64_mov_rr(mut(b), RAX, R8)
+    x64_bind_lbl(mut(b), lbl_nx)
+    x64_add_ri(mut(b), RDI, 8)
+    x64_sub_ri(mut(b), RDX, 1)
+    x64_jmp(mut(b), lbl_tail)
+    x64_bind_lbl(mut(b), lbl_zero)
+    x64_mov_ri(mut(b), RAX, 0)
+    x64_bind_lbl(mut(b), lbl_done)
+    x64_ret(mut(b))
+    x64_bind_lbl(mut(b), lbl_oob)
+    x64_call_name(mut(b), "__rt_fault_oob")
+
+
 def emit_stage17_col_rt(b) -> void:
-    """Emit Stage 17-19 AVX2 256-bit zero-copy columnar table kernels."""
+    """Emit Stage 17-20 AVX2 256-bit zero-copy columnar table kernels."""
     _emit_col_sum_i64(mut(b))
     _emit_col_sum_f64(mut(b))
     _emit_col_sum_i32(mut(b))
     _emit_col_sum_f32(mut(b))
+    _emit_col_min_or_max_wrap(mut(b))
     _emit_col_filter_i64(mut(b), 0)
     _emit_col_filter_i64(mut(b), 1)
     _emit_col_filter_sum_f64(mut(b))
@@ -1135,3 +1230,8 @@ def emit_stage17_col_rt(b) -> void:
     _emit_col_groupby_sum_f64(mut(b))
     _emit_col_write_i64_2(mut(b))
     _emit_col_write_i64_chunks_2(mut(b))
+
+
+def _emit_col_min_or_max_wrap(b) -> void:
+    _emit_col_minmax_i64(mut(b), 0)
+    _emit_col_minmax_i64(mut(b), 1)
