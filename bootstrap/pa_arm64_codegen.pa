@@ -381,7 +381,65 @@ def _a64_simd_rt_col6(base, rt) -> str_view:
     return ""
 
 
+def _a64_simd_rt_col_s23_bm(ic, base, ps, pn, rt) -> str_view:
+    if pn < 2:
+        return ""
+    if pn == 2 and base == "col_bitmap_and" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_bitmap_and" if (_a64_is_i64_seq(int(ic.params[ps].ty)) and _a64_is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_or" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_bitmap_or" if (_a64_is_i64_seq(int(ic.params[ps].ty)) and _a64_is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_and_in" and rt == TY_VOID:
+        return "__rt_col_bitmap_and_in" if (_a64_is_i64_seq(int(ic.params[ps].ty)) and _a64_is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_or_in" and rt == TY_VOID:
+        return "__rt_col_bitmap_or_in" if (_a64_is_i64_seq(int(ic.params[ps].ty)) and _a64_is_i64_seq(int(ic.params[ps + 1].ty))) else ""
+    if pn == 2 and base == "col_bitmap_count" and rt == TY_I64:
+        return "__rt_col_bitmap_count" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
+    if not _a64_is_byte_seq(int(ic.params[ps].ty)):
+        return ""
+    if pn == 5 and base == "col_pred_bitmap_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_i64"
+    if pn == 5 and base == "col_pred_bitmap_range_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_range_i64"
+    if pn == 4 and base == "col_pred_bitmap_i32" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_pred_bitmap_i32"
+    if pn == 5 and base == "col_bitmap_sum_range_i64" and rt == TY_I64:
+        return "__rt_col_bitmap_sum_range_i64"
+    return ""
+
+
+def _a64_simd_rt_col_s23(ic, base, ps, pn, rt) -> str_view:
+    rb = _a64_simd_rt_col_s23_bm(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(rb) > 0:
+        return rb
+    if pn < 2:
+        return ""
+    if pn == 5 and base == "col_merge4_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_merge4_i64" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
+    if pn == 2 and base == "col_reserve_u8" and rt == TY_VOID:
+        return "__rt_col_reserve_u8" if int(ic.params[ps].ty) == TY_VEC_BASE + TY_U8 else ""
+    if pn == 3 and base == "col_pack_i32_chunk" and rt == TY_VOID:
+        return "__rt_col_pack_i32_chunk" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
+    if pn == 4 and base == "col_encode_delta_i64_chunk" and rt == TY_VOID:
+        return "__rt_col_encode_delta_i64_chunk" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
+    if not _a64_is_byte_seq(int(ic.params[ps].ty)):
+        return ""
+    if pn == 4 and base == "col_radix_sort_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_radix_sort_i64"
+    if pn == 4 and base == "col_hash_join_2k_build_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_2k_build_i64"
+    if pn == 5 and base == "col_hash_join_2k_probe_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_2k_probe_i64"
+    if pn == 5 and base == "csv_parse_chunk_str_i64" and rt == TY_I64:
+        return "__rt_csv_parse_str_i64_chunk"
+    if pn == 6 and base == "col_dict_intern_chunk" and rt == TY_I64:
+        return "__rt_col_dict_intern_chunk"
+    return ""
+
+
 def _a64_simd_rt_col_v34(ic, base, ps, pn, rt) -> str_view:
+    r23 = _a64_simd_rt_col_s23(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r23) > 0:
+        return r23
     if pn == 1 and base == "col_encode_delta_i64" and rt == TY_VEC_BASE + TY_U8:
         return "__rt_col_encode_delta_i64" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
     if pn < 4 or not _a64_is_byte_seq(int(ic.params[ps].ty)):
@@ -453,7 +511,9 @@ def _a64_simd_rt_name_for_fn(ic, cnm, fi) -> str_view:
 
 
 def _a64_is_fast_builtin_name(cnm) -> bool:
-    if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "abs" or cnm == "ord":
+    if cnm == "print" or cnm == "len" or cnm == "int" or cnm == "float" or cnm == "bool" or cnm == "abs" or cnm == "ord":
+        return True
+    if cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "int32" or cnm == "i32":
         return True
     if cnm == "min" or cnm == "max" or cnm == "range" or cnm == "mut" or cnm == "sqrt":
         return True
@@ -944,6 +1004,23 @@ def _a64_emit_vec_repeat(src, ctx, ic, cg, nd) -> void:
     a64_pop(mut(cg.buf), A64_X10)
 
 
+def _a64_is_cast_builtin(cnm) -> bool:
+    if cnm == "int" or cnm == "float" or cnm == "bool":
+        return True
+    return cnm == "u8" or cnm == "u32" or cnm == "u64" or cnm == "int32" or cnm == "i32"
+
+
+def _a64_emit_cast_builtin(src, ctx, ic, cg, cnm, a0) -> void:
+    emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
+    _a64_coerce_x0(mut(cg.buf), int(ic.expr_ty[a0]), TY_F64 if cnm == "float" else TY_I64)
+    if cnm == "u8":
+        a64_mov_ri(mut(cg.buf), A64_X1, 255)
+        a64_and_rr(mut(cg.buf), A64_X0, A64_X0, A64_X1)
+    elif cnm == "bool":
+        a64_cmp_ri(mut(cg.buf), A64_X0, 0)
+        a64_cset(mut(cg.buf), A64_X0, A64_NE)
+
+
 def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
     ex = int(nd.extra_start)
     nargs = int(nd.extra_len)
@@ -969,10 +1046,8 @@ def _a64_emit_builtin(src, ctx, ic, cg, nd, cnm) -> int:
         a64_ldr(mut(cg.buf), A64_X9, A64_X0, 0)
         a64_ldrb(mut(cg.buf), A64_X0, A64_X9, 0)
         return 1
-    if cnm == "int" or cnm == "float":
-        a0 = int(ctx.extra[ex])
-        emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=a0)
-        _a64_coerce_x0(mut(cg.buf), int(ic.expr_ty[a0]), TY_F64 if cnm == "float" else TY_I64)
+    if _a64_is_cast_builtin(cnm):
+        _a64_emit_cast_builtin(src=src, ctx=ctx, ic=ic, cg=mut(cg), cnm=cnm, a0=int(ctx.extra[ex]))
         return 1
     if cnm == "sqrt":
         a0 = int(ctx.extra[ex])

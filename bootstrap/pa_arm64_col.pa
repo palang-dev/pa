@@ -112,6 +112,8 @@ from pa_arm64_asm import (
     a64_uaddlp_2d_4s,
     a64_umov_x_d1,
 )
+from pa_arm64_col2 import emit_stage23_a64_sort_join_rt
+from pa_arm64_col3 import emit_stage23_a64_bitmap_rt
 from pa_tables import sym_set
 
 
@@ -2068,3 +2070,5 @@ def emit_stage18_a64_col_rt(b) -> void:
     _emit_a64_col_group_hash_i64(mut(b))
     _emit_a64_col_encode_delta_i64(mut(b))
     _emit_a64_col_decode_delta_i64(mut(b))
+    emit_stage23_a64_sort_join_rt(mut(b))
+    emit_stage23_a64_bitmap_rt(mut(b))

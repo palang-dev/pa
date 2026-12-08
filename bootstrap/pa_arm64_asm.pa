@@ -630,6 +630,31 @@ def a64_orr_16b(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x4EA01C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_eor_16b(b, vd, vn, vm) -> void:
+    """Emit `EOR Vd.16B, Vn.16B, Vm.16B` (128-bit bitwise XOR, LLVM-verified)."""
+    a64_u32(mut(b), 0x6E201C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_cnt_16b(b, vd, vn) -> void:
+    """Emit `CNT Vd.16B, Vn.16B` (128-bit per-byte popcount, LLVM-verified)."""
+    a64_u32(mut(b), 0x4E205800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_addv_16b(b, vd, vn) -> void:
+    """Emit `ADDV Bd, Vn.16B` (sum 16 unsigned bytes into Bd [0..128], LLVM-verified)."""
+    a64_u32(mut(b), 0x4E31B800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_cnt_8b(b, vd, vn) -> void:
+    """Emit `CNT Vd.8B, Vn.8B` (64-bit per-byte popcount, LLVM-verified)."""
+    a64_u32(mut(b), 0x0E205800 | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_addv_8b(b, vd, vn) -> void:
+    """Emit `ADDV Bd, Vn.8B` (sum 8 unsigned bytes into Bd [0..64], LLVM-verified)."""
+    a64_u32(mut(b), 0x0E31B800 | ((vn & 31) << 5) | (vd & 31))
+
+
 def a64_bit_16b(b, vd, vn, vm) -> void:
     """Emit `BIT Vd.16B, Vn.16B, Vm.16B` (`Vd = (Vn & Vm) | (Vd & ~Vm)`, `0x6EA01C00`)."""
     a64_u32(mut(b), 0x6EA01C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))

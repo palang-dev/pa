@@ -2489,7 +2489,7 @@ def _fill_bitmap_all_ones(out, w_base, b_rows) -> void:
         out[w_base + j] = -1
     rem = b_rows & 63
     if rem > 0:
-        out[w_base + bw - 1] = int((u64(1) << u64(rem)) - u64(1))
+        out[w_base + bw - 1] = 9223372036854775807 if rem == 63 else ((1 << rem) - 1)
 
 
 def query_pred_bitmap_i64(buf, meta, col_idx, op, target) -> Vec[int]:
