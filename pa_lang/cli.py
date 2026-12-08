@@ -40,8 +40,8 @@ def cmd_check(args) -> int:
     files = collect(args.paths)
     want_native = _use_native(args) and not args.allow_unsafe
     if want_native and not _native_explicit(args):
-        # Preserve rich Python diagnostic tickets (rule_doc/fix_hint/summary/PA_E071 autofix)
-        if args.ai_diagnostic or args.compact or args.max_tickets is not None or args.fix or args.include:
+        # Preserve rich Python diagnostic tickets (PA_E030 @struct surgery / source_context / PA_E071 autofix)
+        if args.ai_diagnostic or args.compact or args.max_tickets is not None or args.fix:
             want_native = False
     if want_native:
         from .native_backend import native_check
@@ -52,6 +52,7 @@ def cmd_check(args) -> int:
             ai_diagnostic=args.ai_diagnostic,
             compact=args.compact,
             max_tickets=args.max_tickets,
+            include_dirs=args.include or None,
         )
         if rc is not None:
             return rc
@@ -94,6 +95,8 @@ def cmd_check(args) -> int:
 
 
 def cmd_build(args) -> int:
+    backend = getattr(args, "backend", "auto")
+    target = getattr(args, "target", None)
     if (
         _use_native(args)
         and not args.allow_unsafe
@@ -110,7 +113,8 @@ def cmd_build(args) -> int:
             abi3=args.abi3,
             emit_ir=args.emit_ir,
             mode=args.mode,
-            backend=getattr(args, "backend", "auto"),
+            backend=backend,
+            target=target,
             include_dirs=args.include or None,
             strict=args.strict,
         )
@@ -122,6 +126,14 @@ def cmd_build(args) -> int:
                 return rc
             print(out_val, end="" if (args.emit_ir and out_val.endswith("\n")) else "\n")
             return 0
+    if target or backend == "fast":
+        what = f"--target {target}" if target else "--backend fast"
+        print(
+            f"error: {what} requires the self-hosted pac_mini native backend "
+            "(unavailable or incompatible with Python-only flags/.paw imports)",
+            file=sys.stderr,
+        )
+        return 1
     from .build import BuildError, compile_pa
     try:
         py_mode = "prod" if args.mode == "auto" else args.mode
@@ -148,25 +160,34 @@ def cmd_run(args) -> int:
     prog_args = list(args.prog_args or [])
     if prog_args and prog_args[0] == "--":
         prog_args = prog_args[1:]
+    backend = getattr(args, "backend", "auto")
     if _use_native(args) and not args.allow_unsafe and not args.bounds_check:
         from .native_backend import native_run
         rc = native_run(
             args.file,
             mode=args.mode,
-            backend=getattr(args, "backend", "auto"),
+            backend=backend,
             include_dirs=args.include or None,
             strict=args.strict,
             prog_args=prog_args,
         )
         if rc is not None:
             return rc
+    if backend == "fast":
+        print(
+            "error: --backend fast requires the self-hosted pac_mini native backend "
+            "(unavailable or incompatible with Python-only flags/.paw imports)",
+            file=sys.stderr,
+        )
+        return 1
     with tempfile.TemporaryDirectory(prefix="pac_run_") as tmp:
         out_bin = os.path.join(tmp, f"{stem}{exe_ext}")
         try:
+            py_mode = "prod" if args.mode == "auto" else args.mode
             built = compile_pa(
                 args.file,
                 out=out_bin,
-                mode=args.mode,
+                mode=py_mode,
                 include_dirs=args.include or None,
                 bounds_check=args.bounds_check,
                 allow_unsafe=args.allow_unsafe,
@@ -231,19 +252,26 @@ def cmd_sig(args) -> int:
 
 
 def cmd_test(args) -> int:
-    from .native_backend import native_test
-    rc = native_test(args.file, mode=args.mode, include_dirs=args.include or None)
-    if rc is None:
-        print("error: self-hosted pac_mini backend unavailable for `pac test`", file=sys.stderr)
-        return 1
-    return rc
+    if _use_native(args):
+        from .native_backend import native_test
+        rc = native_test(
+            args.file,
+            mode=args.mode,
+            backend=getattr(args, "backend", "auto"),
+            include_dirs=args.include or None,
+        )
+        if rc is not None:
+            return rc
+    print("error: self-hosted pac_mini backend unavailable for `pac test`", file=sys.stderr)
+    return 1
 
 
 def cmd_init(args) -> int:
-    from .native_backend import native_init
-    rc = native_init(args.dir)
-    if rc is not None:
-        return rc
+    if _use_native(args):
+        from .native_backend import native_init
+        rc = native_init(args.dir)
+        if rc is not None:
+            return rc
     target = args.dir or "."
     os.makedirs(target, exist_ok=True)
     main_pa = os.path.join(target, "main.pa")
@@ -281,9 +309,11 @@ def main(argv=None) -> int:
     b.add_argument("file")
     b.add_argument("-o", "--output")
     b.add_argument("--mode", choices=("dev", "prod", "auto"), default="dev",
-                   help="dev: fast zero-toolchain x86-64 / deep .paw lint + bounds checks; prod: LLVM -O2; auto: tiered fast/LLVM routing")
+                   help="dev: fast zero-libc native / deep .paw lint + bounds checks; prod: LLVM -O2; auto: tiered fast/LLVM routing")
     b.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
-                   help="codegen backend: auto (fast in dev on Linux x86-64, llvm in prod), fast (zero-toolchain x86-64), or llvm")
+                   help="codegen backend: auto (fast in dev on Linux x86-64/ARM64, llvm in prod), fast (zero-libc native), or llvm")
+    b.add_argument("--target", choices=("x86_64-linux", "aarch64-linux", "arm64-linux", "aarch64-macos", "arm64-macos"),
+                   help="cross-compile target for zero-libc fast backend (x86_64-linux | aarch64-linux | aarch64-macos)")
     b.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     b.add_argument("--bounds-check", action="store_true",
                    help="keep runtime array/Vec/span index bounds checks even in --mode prod")
@@ -351,10 +381,16 @@ def main(argv=None) -> int:
     ts = sub.add_parser("test", help="discover and run `def test_*()` functions in a .pa file")
     ts.add_argument("file", help="path to .pa test file")
     ts.add_argument("--mode", choices=("dev", "prod", "auto"), default="dev")
+    ts.add_argument("--backend", choices=("auto", "fast", "llvm"), default="auto",
+                    help="codegen backend: auto (fast in dev on Linux, llvm in prod), fast, or llvm")
     ts.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
+    ts.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX)")
+    ts.add_argument("--python-backend", action="store_true", help="disable the self-hosted pac_mini backend")
     ts.set_defaults(fn=cmd_test)
     ini = sub.add_parser("init", help="scaffold a starter Pa project")
     ini.add_argument("dir", nargs="?", default=".", help="target directory (default: current directory)")
+    ini.add_argument("--native", action="store_true", help="use the zero-Python self-hosted pac_mini backend (default on POSIX)")
+    ini.add_argument("--python-backend", action="store_true", help="use the Python fallback implementation")
     ini.set_defaults(fn=cmd_init)
     args = ap.parse_args(argv)
     return args.fn(args)

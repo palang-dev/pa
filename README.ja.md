@@ -96,8 +96,9 @@ def main() -> int:
 ### 3. ネイティブ実行
 
 ```bash
-pac run hello.pa               # dev モード（境界チェック有効・一時成果物を自動削除）
-pac run --mode prod hello.pa   # prod モード（AOT LLVM -O2 最適化）
+pac run hello.pa               # dev モード：セルフホスト pac_mini 高速パス（約 5 ms コンパイル・一時成果物を自動削除）
+pac run --mode auto hello.pa   # auto モード：高速バックエンド / LLVM -O2 の自動ルーティング
+pac run --mode prod hello.pa   # prod モード：AOT LLVM -O2 最適化
 ```
 
 ### 4. 次のステップ（任意）
@@ -112,11 +113,12 @@ pac run --mode prod hello.pa   # prod モード（AOT LLVM -O2 最適化）
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（20 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
-- **Python 不要セルフホストコンパイラバックエンド（`bootstrap/pac_mini.pa`、3世代ビット一致固定点）**：POSIX 環境の純 Pa ビルドでデフォルト有効（`.paw` ブリッジ時は自動的に Python バックエンドへフォールバック、`--python-backend` または `PA_NATIVE=0` で切替可）：
+- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（21 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
+- **Python 不要セルフホストコンパイラバックエンド（`bootstrap/pac_mini.pa`、3世代ビット一致固定点、ピーク RSS `< 100 MB`）**：POSIX 環境の純 Pa 向け `check`/`run`/`build`/`test`/`sig`/`init` は標準で `pac_mini` 高速パスを使用します（同梱 `pa-toolchain` LLVM 連携、ゼロ libc `--backend fast` / `--target` クロス出力に対応、`.paw` ブリッジ時は自動的に Python バックエンドへフォールバック、`--python-backend` または `PA_NATIVE=0` で切替可。単体 POSIX 配布物は `scripts/build_standalone_pac.py` で生成できます）：
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode prod hello.pa -o hello
+  pac check hello.pa && pac build --mode auto hello.pa -o hello
+  pac build --target aarch64-linux hello.pa -o hello_arm64
   ```
 - **AI コーディングスキル導入と構造化自己修復チェック**：
   ```bash
@@ -182,8 +184,8 @@ pytest -q                          # コンパイラ、ランタイム、並列�
 
 ## 現在のステータスとロードマップ
 
-**現在（`v0.1.2` alpha + `main`）：**
-- **対応環境**：Linux x86-64、macOS（arm64 / x86-64）、Windows x64、CPython 3.10–3.14。プラットフォーム wheel にホスト向け軽量 LLVM ツールチェイン（`clang` + `lld`）を同梱し、ソースインストール時は `llvmlite` / システム `clang` / `gcc` / MSVC `cl` へ自動フォールバックします。
+**現在（`v0.2.0` alpha + `main`）：**
+- **対応環境**：Linux x86-64 / ARM64、macOS（arm64 / x86-64）、Windows x64、CPython 3.10–3.14。プラットフォーム wheel として `pa-toolchain`（ホスト向け軽量 LLVM 19 `clang` + `lld` および POSIX 向けビルド済み `pac_mini`）を提供し、ソースインストール時は `llvmlite` / システム `clang` / `gcc` / MSVC `cl` へ自動フォールバックします。
 - **実装済み機能**：アノテーションレス `.pa` コンパイラ（`int`/`uint`/`float`/`bool`、明示幅 `int32`/`uint8`/`uint32`/`uint64`/`float32` および短縮エイリアス `i32`/`u8`/`u32`/`u64`/`f32`、`**`、ゼロコピー `str_view` スライス、`@struct`、スタック／RAII `Vec`、フラット CSR `Vec[Vec[T]]`、`String`、`libm`、`@parallel`/`parallel()` データ並列ループと静的競合検査 `PA_E042`、`zeroize(mut(buf))`、`ct_eq(a, b)`、マルチファイル `.pa` モジュールインポート）、Python Fast Lane（`from pa_lang import pa`）、双方向境界検査・静的セキュリティ監査（`PA_E091`）付き `.paw` ゼロコピー CPython ブリッジ、Python Buffer Protocol・`__array_interface__` v3・DLPack v0.8/v1.0 による `--shared` / `--abi3` 双方向ゼロコピー NumPy/AI 連携（`PaBuffer` / `PaCSR` 返却および連続 `ndarray` のインプレース処理）、`--bounds-check` / `--allow-unsafe`、`pac check --fix` / `--ai-diagnostic --compact`、`pac sig`、`pac doctor` / `pac bundle`、`pac skill`、`pac lsp`、VS Code 拡張。
 
 **予定：**

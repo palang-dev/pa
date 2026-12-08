@@ -164,11 +164,21 @@ jobs:
             PAC=smoke_venv/bin/pac
           fi
           $PY -m pip install --find-links build/smoke_findlinks pa-compiler
-          $PY -c "import importlib.util, pa_toolchain; assert importlib.util.find_spec('llvmlite') is None; assert pa_toolchain.toolchain_dir() is not None"
+          $PY -c "import importlib.util, sys, pa_toolchain; assert importlib.util.find_spec('llvmlite') is None; assert pa_toolchain.toolchain_dir() is not None; assert sys.platform == 'win32' or pa_toolchain.pac_mini_path() is not None"
           $PAC doctor
-          printf 'def main() -> int:\n    print(40 + 2)\n    return 0\n' > smoke_hello.pa
-          OUT=$($PAC run --mode prod smoke_hello.pa | tr -d '\r')
-          test "$OUT" = "42"
+          printf 'def add(a, b) -> int:\n    return a + b\n\ndef test_add() -> bool:\n    return add(40, 2) == 42\n\ndef main() -> int:\n    print(add(40, 2))\n    return 0\n' > smoke_hello.pa
+          $PAC check smoke_hello.pa
+          OUT_DEV=$($PAC run smoke_hello.pa | tr -d '\r')
+          test "$OUT_DEV" = "42"
+          OUT_PROD=$($PAC run --mode prod smoke_hello.pa | tr -d '\r')
+          test "$OUT_PROD" = "42"
+          $PAC sig smoke_hello.pa
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            $PAC test smoke_hello.pa
+            $PAC build --mode auto smoke_hello.pa -o smoke_auto
+            OUT_AUTO=$(./smoke_auto | tr -d '\r')
+            test "$OUT_AUTO" = "42"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
