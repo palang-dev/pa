@@ -62,8 +62,34 @@ def str_to_upper(s) -> String:
     return __pa_str_to_upper(s)
 
 
+def str_empty() -> String:
+    sb = __pa_sb_new(1)
+    return __pa_sb_to_str(sb)
+
+
+def str_from_view(v) -> String:
+    sb = __pa_sb_new(len(v) + 1)
+    __pa_sb_push(mut(sb), v)
+    return __pa_sb_to_str(sb)
+
+
 def str_replace(s, old, new) -> String:
-    return __pa_str_replace(s, old, new)
+    sn = len(s)
+    on = len(old)
+    sb = __pa_sb_new(sn + 16)
+    if on == 0:
+        __pa_sb_push(mut(sb), s)
+        return __pa_sb_to_str(sb)
+    pos = 0
+    while pos <= sn:
+        hit = __pa_bytes_find(s, old, pos)
+        if hit < 0:
+            __pa_sb_push(mut(sb), span(s, pos, sn - pos))
+            break
+        __pa_sb_push(mut(sb), span(s, pos, hit - pos))
+        __pa_sb_push(mut(sb), new)
+        pos = hit + on
+    return __pa_sb_to_str(sb)
 
 
 def str_parse_i64(s) -> int:

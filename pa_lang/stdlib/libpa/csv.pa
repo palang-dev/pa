@@ -242,6 +242,37 @@ def csv_next_row_cols(buf, start, end, delim, cols) -> int:
     return p
 
 
+def csv_col_str(buf, row_start, cols, idx) -> str_view:
+    """Zero-copy field slice for column `idx` using delimiter offsets filled by `csv_next_row_cols`."""
+    s = row_start if idx <= 0 else cols[idx - 1] + 1
+    e = cols[idx]
+    if e > s and int(buf[e - 1]) == 13:
+        e = e - 1
+    return span(buf, s, e - s)
+
+
+def csv_col_i64(buf, row_start, cols, idx) -> int:
+    """Zero-alloc integer parse for column `idx` using delimiter offsets filled by `csv_next_row_cols`."""
+    s = row_start if idx <= 0 else cols[idx - 1] + 1
+    e = cols[idx]
+    if e > s and int(buf[e - 1]) == 13:
+        e = e - 1
+    while s < e and int(buf[s]) == 32:
+        s = s + 1
+    neg = 0
+    if s < e and int(buf[s]) == 45:
+        neg = 1
+        s = s + 1
+    acc = 0
+    while s < e:
+        d = int(buf[s]) - 48
+        if d < 0 or d > 9:
+            break
+        acc = acc * 10 + d
+        s = s + 1
+    return -acc if neg == 1 else acc
+
+
 @struct
 class CsvBatch2:
     pos: int

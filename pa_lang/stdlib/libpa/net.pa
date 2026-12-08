@@ -23,3 +23,27 @@ def tcp_read(sock, max_bytes) -> Bytes:
 
 def tcp_close(sock) -> void:
     __pa_tcp_close(mut(sock))
+
+
+def net_listen(host, port, backlog) -> int:
+    return __pa_net_listen(host, port, backlog)
+
+
+def net_accept(listen_fd) -> int:
+    return __pa_net_accept(listen_fd)
+
+
+def net_connect_v4(host, port) -> int:
+    return __pa_net_connect_v4(host, port)
+
+
+def net_read(fd, max_bytes) -> Bytes:
+    return __pa_net_read(fd, max_bytes)
+
+
+def net_write(fd, data) -> int:
+    return __pa_net_write(fd, data)
+
+
+def net_close(fd) -> void:
+    __pa_net_close(fd)
