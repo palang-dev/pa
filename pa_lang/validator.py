@@ -753,9 +753,24 @@ class Validator:
                     self.sink.report("PA_E005", x, "Any/Union/Optional is not allowed in annotations",
                                      inferred_context={"function": fn.name})
 
+    @staticmethod
+    def _is_empty_vec_ann(n: ast.AnnAssign) -> bool:
+        """True for PEP 526 empty-list type hint `x: Vec[T] = []` (T3)."""
+        return (
+            isinstance(n.target, ast.Name)
+            and isinstance(n.value, ast.List)
+            and len(n.value.elts) == 0
+            and isinstance(n.annotation, ast.Subscript)
+            and isinstance(n.annotation.value, ast.Name)
+            and n.annotation.value.id == "Vec"
+        )
+
     def check_body_annotations(self, fn) -> None:
         for n in walk_code(fn):
             if isinstance(n, ast.AnnAssign):
+                if self._is_empty_vec_ann(n):
+                    self.check_ann_nodes([n.annotation], fn)
+                    continue
                 self.sink.report("PA_E005", n, "annotation inside a function body is redundant noise",
                                  inferred_context={"target": ast.unparse(n.target), "annotation": ast.unparse(n.annotation)},
                                  causal_chain=["types in bodies are statically inferred"],

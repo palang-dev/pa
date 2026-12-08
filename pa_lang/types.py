@@ -479,7 +479,12 @@ FORBIDDEN_CALLS = {
     "eval", "exec", "compile", "getattr", "setattr", "hasattr", "delattr",
     "globals", "locals", "vars", "type", "__import__", "isinstance",
 }
-LIST_MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "reserve", "set", "delete"}
+LIST_MUTATORS = {
+    "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+    "reserve", "set", "delete",
+    "push", "push_int", "push_f64", "push_byte",
+    "arg", "cwd", "env", "stdin", "timeout_ms", "max_output",
+}
 ALLOWED_IMPORT_ROOTS = {"pa", "pa_lang"}  # plus project-local .paw and stdlib .pa modules
 
 
