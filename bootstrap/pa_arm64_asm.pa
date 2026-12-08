@@ -568,6 +568,11 @@ def a64_cmgt_2d(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x4EE03400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_cmge_2d(b, vd, vn, vm) -> void:
+    """Emit `CMGE Vd.2D, Vn.2D, Vm.2D` (signed >=, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x4EE03C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
 def a64_fcmgt_2d(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x6EE0E400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 

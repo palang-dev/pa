@@ -1,11 +1,16 @@
 """Fast x86-64 codegen state (`DevCg`), register/slot/BCE helpers, rodata unescaping, and scalar ALU emitters."""
 
 from pa_ast import (
+    ND_ATTR,
+    ND_BINOP,
     ND_BOOL,
     ND_BYTES,
+    ND_CALL,
     ND_INT,
     ND_NAME,
     ND_STR,
+    ND_SUBSCRIPT,
+    ND_UNARY,
     TK_AMP,
     TK_CARET,
     TK_DSLASH,
@@ -20,7 +25,7 @@ from pa_ast import (
 )
 from pa_dev_check import _ts, _unwrap_simple_arg
 from pa_dev_opt import DevOptFunc, opt_eval_const_int
-from pa_infer import TY_F64, TY_I64, is_float_ty, parse_pa_int
+from pa_infer import TY_F64, TY_I64, is_float_ty, is_struct_ty, parse_pa_int
 from pa_tables import SymTab, lut_hex_val, lut_x64_f64_cc, lut_x64_int_cc, sym_get, sym_get_or, sym_has, sym_set
 from pa_x64_asm import (
     CC_NE,
@@ -154,6 +159,26 @@ def _load_vec_data_ptr(dcg, vnm, fallback_reg) -> int:
     return fallback_reg
 
 
+def _expr_is_pure_no_call(src, ctx, nid) -> bool:
+    if nid < 0:
+        return True
+    nd = ctx.nodes[nid]
+    tg = int(nd.tag)
+    if tg == ND_INT or tg == ND_BOOL or tg == ND_NAME:
+        return True
+    if tg == ND_ATTR or tg == ND_UNARY:
+        return _expr_is_pure_no_call(src, ctx, int(nd.a))
+    if tg == ND_BINOP or tg == ND_SUBSCRIPT:
+        return _expr_is_pure_no_call(src, ctx, int(nd.a)) and _expr_is_pure_no_call(src, ctx, int(nd.b))
+    if tg == ND_CALL and int(nd.extra_len) == 1:
+        cal = ctx.nodes[int(nd.a)]
+        if int(cal.tag) == ND_NAME:
+            cnm = _ts(src, ctx, int(cal.tok_idx))
+            if cnm == "int" or cnm == "int32" or cnm == "i32" or cnm == "len":
+                return _expr_is_pure_no_call(src, ctx, int(ctx.extra[int(nd.extra_start)]))
+    return False
+
+
 def _is_callsafe_direct(src, ctx, ic, dcg, nid) -> bool:
     """True when `nid` can be loaded directly AFTER evaluating a sibling expression (safe across calls)."""
     u = _unwrap_simple_arg(src, ctx, nid)
@@ -169,6 +194,21 @@ def _is_callsafe_direct(src, ctx, ic, dcg, nid) -> bool:
                 return True
             return False
         return sym_has(ic.const_map, nm)
+    return False
+
+
+def _is_callsafe_direct_for(src, ctx, ic, dcg, nid, sib_nid) -> bool:
+    if _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=nid):
+        return True
+    u = _unwrap_simple_arg(src, ctx, nid)
+    nd = ctx.nodes[u]
+    if int(nd.tag) == ND_ATTR:
+        base = ctx.nodes[int(nd.a)]
+        if int(base.tag) == ND_NAME and is_struct_ty(int(ic.expr_ty[int(nd.a)])):
+            bnm = _ts(src, ctx, int(base.tok_idx))
+            if _has_local(dcg, bnm) and _expr_is_pure_no_call(src, ctx, sib_nid):
+                br = _var_gpr(dcg, bnm)
+                return br < 0 or br == 3 or br >= 12 or dcg.opt.is_leaf == 1
     return False
 
 

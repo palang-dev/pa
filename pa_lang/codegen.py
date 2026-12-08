@@ -1390,18 +1390,29 @@ class FnGen:
             return self.csr_append_row(self.addr(recv), t, e.args[0])
         if not isinstance(t, (Vec, StackVec)):
             self.err("append() requires a list built from []", e)
+        if is_agg(t.elem):
+            val_addr = self.addr(e.args[0])
+            base = self.addr(recv)
+            b = self.b
+            hp = lambda i: b.gep(base, [ci(0), ci(i)], inbounds=True, source_etype=VEC)
+            n = b.load(hp(1), typ=I64T)
+            if isinstance(t, Vec):
+                self.grow_if_full(base, hp, n, t)
+            ptr = b.load(hp(0), typ=PTR)
+            ep = b.gep(ptr, [n], inbounds=True, source_etype=self.lt(t.elem))
+            self.memcpy(ep, val_addr, t.elem.size)
+            b.store(b.add(n, ci(1, I64T)), hp(1))
+            return
+        val = self.coerce(self.value(e.args[0]), self.ty(e.args[0]), t.elem)
         base = self.addr(recv)
         b = self.b
         hp = lambda i: b.gep(base, [ci(0), ci(i)], inbounds=True, source_etype=VEC)
-        n, ptr = b.load(hp(1), typ=I64T), None
+        n = b.load(hp(1), typ=I64T)
         if isinstance(t, Vec):
             self.grow_if_full(base, hp, n, t)
         ptr = b.load(hp(0), typ=PTR)
         ep = b.gep(ptr, [n], inbounds=True, source_etype=self.lt(t.elem))
-        if is_agg(t.elem):
-            self.memcpy(ep, self.addr(e.args[0]), t.elem.size)
-        else:
-            b.store(self.coerce(self.value(e.args[0]), self.ty(e.args[0]), t.elem), ep)
+        b.store(val, ep)
         b.store(b.add(n, ci(1, I64T)), hp(1))
 
     def csr_nrows(self, base):

@@ -2,6 +2,7 @@
 
 from libpa.map import map_str_int
 from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
+from pa_tables import sym_get_or
 from pa_infer import (
     TY_BOOL,
     TY_F32,
@@ -95,8 +96,9 @@ def _py_ret_ok(ic, rt) -> bool:
 
 
 def _lookup_mut_mask(vctx, fnm) -> int:
-    if vctx.fn_index.has(fnm):
-        return vctx.funcs[vctx.fn_index[fnm]].mut_mask
+    cidx = sym_get_or(vctx.fn_index, fnm, -1)
+    if cidx >= 0:
+        return vctx.funcs[cidx].mut_mask
     return 0
 
 

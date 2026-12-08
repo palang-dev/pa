@@ -27,6 +27,7 @@ from pa_x64_asm import (
     RSI,
     RSP,
     RT_ARGC,
+    RT_FREE_LISTS,
     RT_HEAP_CUR,
     RT_HEAP_END,
     RT_HEAP_LOCK,
@@ -36,6 +37,7 @@ from pa_x64_asm import (
     x64_add_rodata_raw,
     x64_add_rr,
     x64_bind_lbl,
+    x64_bsr_rr,
     x64_call_name,
     x64_cmp_ri,
     x64_cmp_rr,
@@ -46,6 +48,7 @@ from pa_x64_asm import (
     x64_jcc,
     x64_jmp,
     x64_lea_disp,
+    x64_load_indexed64,
     x64_load_mem8z,
     x64_load_mem64,
     x64_mov_data_addr,
@@ -332,7 +335,7 @@ def _emit_rt_alloc_mt_and_grow(b, lbl_mt, lbl_grow) -> void:
     x64_bind_lbl(mut(b), lbl_grow)
     x64_prologue(mut(b), 32)
     x64_store_mem64(mut(b), RBP, -8, RDI)
-    # Progressive Arena slabs: 256 KB first slab (low RSS for small CLI/W1-W3), 16 MB + THP thereafter
+    # Progressive Arena slabs: 256 KB first slab (low RSS for small CLI/W1-W3), 4 MB + THP thereafter
     x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
     x64_load_mem64(mut(b), RAX, R8, 0)
     x64_store_mem64(mut(b), RBP, -32, RAX)
@@ -340,7 +343,7 @@ def _emit_rt_alloc_mt_and_grow(b, lbl_mt, lbl_grow) -> void:
     lbl_slab_sz = x64_new_lbl(mut(b))
     x64_test_rr(mut(b), RAX, RAX)
     x64_jcc(mut(b), CC_E, lbl_slab_sz)
-    x64_mov_ri(mut(b), R11, 16777216)
+    x64_mov_ri(mut(b), R11, 4194304)
     x64_bind_lbl(mut(b), lbl_slab_sz)
     x64_mov_rr(mut(b), RSI, RDI)
     x64_add_ri(mut(b), RSI, 4096)
@@ -382,8 +385,64 @@ def _emit_rt_alloc_mt_and_grow(b, lbl_mt, lbl_grow) -> void:
     x64_epilogue(mut(b))
 
 
+def _emit_rt_buf_freelist(b, lbl_alloc) -> void:
+    # Zero-frame lock-free power-of-2 buffer free list (64B..512MB, 24 buckets at RT_FREE_LISTS)
+    # __rt_free_buf(ptr=rdi, nbytes=rsi) -> void
+    sym_set(mut(b.fn_offs), "__rt_free_buf", len(b.code))
+    lbl_fr = x64_new_lbl(mut(b))
+    x64_test_rr(mut(b), RDI, RDI)
+    x64_jcc(mut(b), CC_E, lbl_fr)
+    x64_cmp_ri(mut(b), RSI, 64)
+    x64_jcc(mut(b), CC_L, lbl_fr)
+    x64_mov_rr(mut(b), RCX, RSI)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_test_rr(mut(b), RSI, RCX)
+    x64_jcc(mut(b), CC_NE, lbl_fr)
+    x64_bsr_rr(mut(b), RAX, RSI)
+    x64_sub_ri(mut(b), RAX, 6)
+    x64_cmp_ri(mut(b), RAX, 24)
+    x64_jcc(mut(b), CC_AE, lbl_fr)
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), R9, R8, RT_MT_ACTIVE)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_NE, lbl_fr)
+    x64_mov_data_addr(mut(b), R8, RT_FREE_LISTS)
+    x64_load_indexed64(mut(b), R9, R8, RAX)
+    x64_store_mem64(mut(b), RDI, 0, R9)
+    x64_store_indexed64(mut(b), R8, RAX, RDI)
+    x64_bind_lbl(mut(b), lbl_fr)
+    x64_u8(mut(b), 0xC3)
+
+    # __rt_alloc_buf(nbytes=rdi) -> rax: pops matching power-of-2 bucket or tail-jumps to __rt_alloc
+    sym_set(mut(b.fn_offs), "__rt_alloc_buf", len(b.code))
+    x64_cmp_ri(mut(b), RDI, 64)
+    x64_jcc(mut(b), CC_L, lbl_alloc)
+    x64_mov_rr(mut(b), RCX, RDI)
+    x64_sub_ri(mut(b), RCX, 1)
+    x64_test_rr(mut(b), RDI, RCX)
+    x64_jcc(mut(b), CC_NE, lbl_alloc)
+    x64_bsr_rr(mut(b), RAX, RDI)
+    x64_sub_ri(mut(b), RAX, 6)
+    x64_cmp_ri(mut(b), RAX, 24)
+    x64_jcc(mut(b), CC_AE, lbl_alloc)
+    x64_mov_data_addr(mut(b), R8, RT_HEAP_CUR)
+    x64_load_mem64(mut(b), R9, R8, RT_MT_ACTIVE)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_NE, lbl_alloc)
+    x64_mov_data_addr(mut(b), R8, RT_FREE_LISTS)
+    x64_load_indexed64(mut(b), R9, R8, RAX)
+    x64_test_rr(mut(b), R9, R9)
+    x64_jcc(mut(b), CC_E, lbl_alloc)
+    x64_load_mem64(mut(b), R10, R9, 0)
+    x64_store_indexed64(mut(b), R8, RAX, R10)
+    x64_mov_rr(mut(b), RAX, R9)
+    x64_u8(mut(b), 0xC3)
+
+
 def _emit_rt_alloc_and_faults(b) -> void:
     # __rt_alloc(nbytes=rdi) & malloc(nbytes=rdi): zero-frame leaf bump allocator via SYS_mmap(9)
+    lbl_alloc = x64_new_lbl(mut(b))
+    x64_bind_lbl(mut(b), lbl_alloc)
     sym_set(mut(b.fn_offs), "__rt_alloc", len(b.code))
     sym_set(mut(b.fn_offs), "malloc", len(b.code))
     x64_add_ri(mut(b), RDI, 7)
@@ -408,6 +467,7 @@ def _emit_rt_alloc_and_faults(b) -> void:
     x64_store_mem64(mut(b), R8, 0, R10)
     x64_u8(mut(b), 0xC3)
     _emit_rt_alloc_mt_and_grow(mut(b), lbl_mt, lbl_grow)
+    _emit_rt_buf_freelist(mut(b), lbl_alloc)
 
     # free(ptr=rdi): no-op for dev bump allocator
     sym_set(mut(b.fn_offs), "free", len(b.code))
@@ -455,9 +515,12 @@ def _emit_rt_vec_helpers(b) -> void:
     x64_store_mem64(mut(b), RDI, 8, R8)
     x64_u8(mut(b), 0xC3)
     x64_bind_lbl(mut(b), lbl_slow)
-    x64_prologue(mut(b), 32)
+    x64_prologue(mut(b), 48)
     x64_store_mem64(mut(b), RBP, -8, RDI)
     x64_store_mem64(mut(b), RBP, -16, RSI)
+    x64_load_mem64(mut(b), R10, RDI, 0)
+    x64_store_mem64(mut(b), RBP, -32, R10)
+    x64_store_mem64(mut(b), RBP, -40, R9)
     lbl_ok = x64_new_lbl(mut(b))
     # new_cap = cap * 2 if cap > 0 else 8
     x64_mov_ri(mut(b), RAX, 8)
@@ -470,7 +533,7 @@ def _emit_rt_vec_helpers(b) -> void:
     x64_store_mem64(mut(b), RBP, -24, RAX)
     x64_mov_rr(mut(b), RDI, RAX)
     x64_shl_imm(mut(b), RDI, 3)
-    x64_call_name(mut(b), "__rt_alloc")
+    x64_call_name(mut(b), "__rt_alloc_buf")
     # Copy old elements via ERMS `rep movsb` (rdi=new_ptr, rsi=old_ptr, rcx=len*8)
     x64_mov_rr(mut(b), R11, RAX)
     x64_load_mem64(mut(b), R8, RBP, -8)
@@ -483,6 +546,11 @@ def _emit_rt_vec_helpers(b) -> void:
     x64_load_mem64(mut(b), RAX, RBP, -24)
     x64_store_mem64(mut(b), RDI, 0, R11)
     x64_store_mem64(mut(b), RDI, 16, RAX)
+    # Recycle old Vec buffer into power-of-2 free list
+    x64_load_mem64(mut(b), RDI, RBP, -32)
+    x64_load_mem64(mut(b), RSI, RBP, -40)
+    x64_shl_imm(mut(b), RSI, 3)
+    x64_call_name(mut(b), "__rt_free_buf")
     x64_bind_lbl(mut(b), lbl_ok)
     x64_load_mem64(mut(b), RDI, RBP, -8)
     x64_load_mem64(mut(b), RSI, RBP, -16)

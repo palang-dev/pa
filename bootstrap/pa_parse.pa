@@ -117,6 +117,7 @@ from pa_ast import (
     TK_TILDE,
     add_node,
     add_node_extra,
+    flush_extra_from_tmp,
     new_parser_ctx,
     push_extra_list,
     record_error,
@@ -206,7 +207,8 @@ def parse_expr(ctx) -> int:
         cond = parse_or(mut(ctx))
         expect(mut(ctx), KW_ELSE)
         else_v = parse_expr(mut(ctx))
-        ex = push_extra_list(mut(ctx), [else_v])
+        ex = len(ctx.extra)
+        ctx.extra.append(else_v)
         return add_node_extra(ctx=mut(ctx), tag=ND_IFEXP, tok_idx=if_ti, a=lhs, b=cond, ex_start=ex, ex_len=1)
     return lhs
 
@@ -287,20 +289,23 @@ def parse_unary(ctx) -> int:
 
 
 def parse_call_args(ctx, callee, lp_ti) -> int:
-    args = [0] * 0
+    mark = len(ctx.tmp)
     while peek(ctx) != TK_RPAREN and peek(ctx) != TK_EOF:
         if peek(ctx) == TK_IDENT and peek_at(ctx, 1) == TK_EQ:
             k_ti = advance(mut(ctx))
             advance(mut(ctx))
             val = parse_expr(mut(ctx))
-            args.append(add_node(ctx=mut(ctx), tag=ND_KW_ARG, tok_idx=k_ti, a=val, b=0))
+            kw_id = add_node(ctx=mut(ctx), tag=ND_KW_ARG, tok_idx=k_ti, a=val, b=0)
+            ctx.tmp.append(kw_id)
         else:
-            args.append(parse_expr(mut(ctx)))
+            arg_id = parse_expr(mut(ctx))
+            ctx.tmp.append(arg_id)
         if not match_tok(mut(ctx), TK_COMMA):
             break
     expect(mut(ctx), TK_RPAREN)
-    ex = push_extra_list(mut(ctx), args)
-    return add_node_extra(ctx=mut(ctx), tag=ND_CALL, tok_idx=lp_ti, a=callee, b=0, ex_start=ex, ex_len=len(args))
+    nargs = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_CALL, tok_idx=lp_ti, a=callee, b=0, ex_start=ex, ex_len=nargs)
 
 
 def parse_slice_or_index_item(ctx) -> int:
@@ -325,16 +330,21 @@ def parse_slice_or_index_item(ctx) -> int:
 
 
 def parse_subscript(ctx, target, lb_ti) -> int:
-    items = [0] * 0
+    first = parse_slice_or_index_item(mut(ctx))
+    if not match_tok(mut(ctx), TK_COMMA):
+        expect(mut(ctx), TK_RBRACK)
+        return add_node(ctx=mut(ctx), tag=ND_SUBSCRIPT, tok_idx=lb_ti, a=target, b=first)
+    mark = len(ctx.tmp)
+    ctx.tmp.append(first)
     while peek(ctx) != TK_RBRACK and peek(ctx) != TK_EOF:
-        items.append(parse_slice_or_index_item(mut(ctx)))
+        item_id = parse_slice_or_index_item(mut(ctx))
+        ctx.tmp.append(item_id)
         if not match_tok(mut(ctx), TK_COMMA):
             break
     expect(mut(ctx), TK_RBRACK)
-    if len(items) == 1:
-        return add_node(ctx=mut(ctx), tag=ND_SUBSCRIPT, tok_idx=lb_ti, a=target, b=items[0])
-    ex = push_extra_list(mut(ctx), items)
-    tup = add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=lb_ti, a=0, b=0, ex_start=ex, ex_len=len(items))
+    nitems = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    tup = add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=lb_ti, a=0, b=0, ex_start=ex, ex_len=nitems)
     return add_node(ctx=mut(ctx), tag=ND_SUBSCRIPT, tok_idx=lb_ti, a=target, b=tup)
 
 
@@ -358,14 +368,16 @@ def parse_postfix(ctx) -> int:
 
 
 def parse_list_lit(ctx, lb_ti) -> int:
-    elts = [0] * 0
+    mark = len(ctx.tmp)
     while peek(ctx) != TK_RBRACK and peek(ctx) != TK_EOF:
-        elts.append(parse_expr(mut(ctx)))
+        elt_id = parse_expr(mut(ctx))
+        ctx.tmp.append(elt_id)
         if not match_tok(mut(ctx), TK_COMMA):
             break
     expect(mut(ctx), TK_RBRACK)
-    ex = push_extra_list(mut(ctx), elts)
-    return add_node_extra(ctx=mut(ctx), tag=ND_LIST, tok_idx=lb_ti, a=0, b=0, ex_start=ex, ex_len=len(elts))
+    nelts = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_LIST, tok_idx=lb_ti, a=0, b=0, ex_start=ex, ex_len=nelts)
 
 
 def parse_paren_expr(ctx, lp_ti) -> int:
@@ -375,32 +387,37 @@ def parse_paren_expr(ctx, lp_ti) -> int:
     if not match_tok(mut(ctx), TK_COMMA):
         expect(mut(ctx), TK_RPAREN)
         return first
-    elts = [0] * 0
-    elts.append(first)
+    mark = len(ctx.tmp)
+    ctx.tmp.append(first)
     while peek(ctx) != TK_RPAREN and peek(ctx) != TK_EOF:
-        elts.append(parse_expr(mut(ctx)))
+        elt_id = parse_expr(mut(ctx))
+        ctx.tmp.append(elt_id)
         if not match_tok(mut(ctx), TK_COMMA):
             break
     expect(mut(ctx), TK_RPAREN)
-    ex = push_extra_list(mut(ctx), elts)
-    return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=lp_ti, a=0, b=0, ex_start=ex, ex_len=len(elts))
+    nelts = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=lp_ti, a=0, b=0, ex_start=ex, ex_len=nelts)
 
 
 def parse_fstr(ctx, beg_ti) -> int:
-    parts = [0] * 0
+    mark = len(ctx.tmp)
     while peek(ctx) != TK_FSTR_END and peek(ctx) != TK_EOF:
         pk = peek(ctx)
         if pk == TK_FSTR_LIT:
-            parts.append(add_node(ctx=mut(ctx), tag=ND_FSTR_LIT, tok_idx=advance(mut(ctx)), a=0, b=0))
+            lit_id = add_node(ctx=mut(ctx), tag=ND_FSTR_LIT, tok_idx=advance(mut(ctx)), a=0, b=0)
+            ctx.tmp.append(lit_id)
         elif pk == TK_FSTR_EXPR:
             advance(mut(ctx))
-            parts.append(parse_expr(mut(ctx)))
+            ex_id = parse_expr(mut(ctx))
+            ctx.tmp.append(ex_id)
             expect(mut(ctx), TK_FSTR_EXPR_END)
         else:
             break
     expect(mut(ctx), TK_FSTR_END)
-    ex = push_extra_list(mut(ctx), parts)
-    return add_node_extra(ctx=mut(ctx), tag=ND_FSTR, tok_idx=beg_ti, a=0, b=0, ex_start=ex, ex_len=len(parts))
+    nparts = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_FSTR, tok_idx=beg_ti, a=0, b=0, ex_start=ex, ex_len=nparts)
 
 
 def parse_atom(ctx) -> int:
@@ -482,12 +499,12 @@ def parse_expr_or_tuple(ctx) -> int:
     return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=comma_ti, a=0, b=0, ex_start=ex, ex_len=len(elts))
 
 
-def parse_suite(ctx) -> Vec[int]:
-    stmts = [0] * 0
+def parse_suite_into(ctx) -> void:
     expect(mut(ctx), TK_COLON)
     if peek(ctx) != TK_NL:
-        stmts.append(parse_simple_stmt(mut(ctx)))
-        return stmts
+        sid = parse_simple_stmt(mut(ctx))
+        ctx.tmp.append(sid)
+        return
     skip_newlines(mut(ctx))
     expect(mut(ctx), TK_INDENT)
     while peek(ctx) != TK_DEDENT and peek(ctx) != TK_EOF:
@@ -495,73 +512,84 @@ def parse_suite(ctx) -> Vec[int]:
         if peek(ctx) == TK_DEDENT or peek(ctx) == TK_EOF:
             break
         before = ctx.pos
-        stmts.append(parse_stmt(mut(ctx)))
+        sid = parse_stmt(mut(ctx))
+        ctx.tmp.append(sid)
         if ctx.pos == before:
             sync_to_stmt_end(mut(ctx))
     match_tok(mut(ctx), TK_DEDENT)
-    return stmts
 
 
 def parse_if(ctx, kw_ti) -> int:
     cond = parse_expr(mut(ctx))
-    body = parse_suite(mut(ctx))
-    body_ex = push_extra_list(mut(ctx), body)
+    mark = len(ctx.tmp)
+    parse_suite_into(mut(ctx))
+    body_len = len(ctx.tmp) - mark
+    body_ex = flush_extra_from_tmp(mut(ctx), mark)
     else_nd = -1
     if peek(ctx) == KW_ELIF:
         else_nd = parse_if(ctx=mut(ctx), kw_ti=advance(mut(ctx)))
     elif peek(ctx) == KW_ELSE:
         el_ti = advance(mut(ctx))
-        el_body = parse_suite(mut(ctx))
-        el_ex = push_extra_list(mut(ctx), el_body)
-        else_nd = add_node_extra(ctx=mut(ctx), tag=ND_MODULE, tok_idx=el_ti, a=0, b=0, ex_start=el_ex, ex_len=len(el_body))
-    return add_node_extra(ctx=mut(ctx), tag=ND_IF, tok_idx=kw_ti, a=cond, b=else_nd, ex_start=body_ex, ex_len=len(body))
+        el_mark = len(ctx.tmp)
+        parse_suite_into(mut(ctx))
+        el_len = len(ctx.tmp) - el_mark
+        el_ex = flush_extra_from_tmp(mut(ctx), el_mark)
+        else_nd = add_node_extra(ctx=mut(ctx), tag=ND_MODULE, tok_idx=el_ti, a=0, b=0, ex_start=el_ex, ex_len=el_len)
+    return add_node_extra(ctx=mut(ctx), tag=ND_IF, tok_idx=kw_ti, a=cond, b=else_nd, ex_start=body_ex, ex_len=body_len)
 
 
 def parse_for_target(ctx) -> int:
     first = parse_postfix(mut(ctx))
     if peek(ctx) != TK_COMMA:
         return first
-    elts = [0] * 0
-    elts.append(first)
+    mark = len(ctx.tmp)
+    ctx.tmp.append(first)
     comma_ti = ctx.pos
     while match_tok(mut(ctx), TK_COMMA):
         if peek(ctx) == KW_IN or peek(ctx) == TK_EOF:
             break
-        elts.append(parse_postfix(mut(ctx)))
-    ex = push_extra_list(mut(ctx), elts)
-    return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=comma_ti, a=0, b=0, ex_start=ex, ex_len=len(elts))
+        tid = parse_postfix(mut(ctx))
+        ctx.tmp.append(tid)
+    nelts = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_TUPLE, tok_idx=comma_ti, a=0, b=0, ex_start=ex, ex_len=nelts)
 
 
 def parse_for(ctx, kw_ti) -> int:
     target = parse_for_target(mut(ctx))
     expect(mut(ctx), KW_IN)
     it = parse_expr(mut(ctx))
-    body = parse_suite(mut(ctx))
-    ex = push_extra_list(mut(ctx), body)
-    return add_node_extra(ctx=mut(ctx), tag=ND_FOR, tok_idx=kw_ti, a=target, b=it, ex_start=ex, ex_len=len(body))
+    mark = len(ctx.tmp)
+    parse_suite_into(mut(ctx))
+    blen = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_FOR, tok_idx=kw_ti, a=target, b=it, ex_start=ex, ex_len=blen)
 
 
 def parse_while(ctx, kw_ti) -> int:
     cond = parse_expr(mut(ctx))
-    body = parse_suite(mut(ctx))
-    ex = push_extra_list(mut(ctx), body)
-    return add_node_extra(ctx=mut(ctx), tag=ND_WHILE, tok_idx=kw_ti, a=cond, b=0, ex_start=ex, ex_len=len(body))
+    mark = len(ctx.tmp)
+    parse_suite_into(mut(ctx))
+    blen = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_WHILE, tok_idx=kw_ti, a=cond, b=0, ex_start=ex, ex_len=blen)
 
 
 def parse_import_stmt(ctx, kw_ti) -> int:
-    names = [0] * 0
+    mark = len(ctx.tmp)
     while True:
         n_ti = expect(mut(ctx), TK_IDENT)
         while match_tok(mut(ctx), TK_DOT):
             expect(mut(ctx), TK_IDENT)
         if match_tok(mut(ctx), KW_AS):
             expect(mut(ctx), TK_IDENT)
-        names.append(n_ti)
+        ctx.tmp.append(n_ti)
         if not match_tok(mut(ctx), TK_COMMA):
             break
     match_tok(mut(ctx), TK_NL)
-    ex = push_extra_list(mut(ctx), names)
-    return add_node_extra(ctx=mut(ctx), tag=ND_IMPORT, tok_idx=kw_ti, a=len(names), b=0, ex_start=ex, ex_len=len(names))
+    nnames = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_IMPORT, tok_idx=kw_ti, a=nnames, b=0, ex_start=ex, ex_len=nnames)
 
 
 def parse_from_import(ctx, kw_ti) -> int:
@@ -574,12 +602,12 @@ def parse_from_import(ctx, kw_ti) -> int:
             expect(mut(ctx), TK_IDENT)
     expect(mut(ctx), KW_IMPORT)
     grouped = match_tok(mut(ctx), TK_LPAREN)
-    names = [0] * 0
+    mark = len(ctx.tmp)
     while peek(ctx) != TK_NL and peek(ctx) != TK_EOF and peek(ctx) != TK_RPAREN:
         if match_tok(mut(ctx), TK_STAR):
-            names.append(ctx.pos - 1)
+            ctx.tmp.append(ctx.pos - 1)
             break
-        names.append(expect(mut(ctx), TK_IDENT))
+        ctx.tmp.append(expect(mut(ctx), TK_IDENT))
         if match_tok(mut(ctx), KW_AS):
             expect(mut(ctx), TK_IDENT)
         if not match_tok(mut(ctx), TK_COMMA):
@@ -587,12 +615,12 @@ def parse_from_import(ctx, kw_ti) -> int:
     if grouped:
         expect(mut(ctx), TK_RPAREN)
     match_tok(mut(ctx), TK_NL)
-    ex = push_extra_list(mut(ctx), names)
-    return add_node_extra(ctx=mut(ctx), tag=ND_IMPORT_FROM, tok_idx=kw_ti, a=mod_ti, b=len(names), ex_start=ex, ex_len=len(names))
+    nnames = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_IMPORT_FROM, tok_idx=kw_ti, a=mod_ti, b=nnames, ex_start=ex, ex_len=nnames)
 
 
-def parse_func_params(ctx) -> Vec[int]:
-    params = [0] * 0
+def parse_func_params_into(ctx) -> void:
     expect(mut(ctx), TK_LPAREN)
     while peek(ctx) != TK_RPAREN and peek(ctx) != TK_EOF:
         p_ti = expect(mut(ctx), TK_IDENT)
@@ -601,27 +629,24 @@ def parse_func_params(ctx) -> Vec[int]:
             ann = parse_expr(mut(ctx))
         if match_tok(mut(ctx), TK_EQ):
             parse_expr(mut(ctx))
-        params.append(add_node(ctx=mut(ctx), tag=ND_PARAM, tok_idx=p_ti, a=ann, b=0))
+        ctx.tmp.append(add_node(ctx=mut(ctx), tag=ND_PARAM, tok_idx=p_ti, a=ann, b=0))
         if not match_tok(mut(ctx), TK_COMMA):
             break
     expect(mut(ctx), TK_RPAREN)
-    return params
 
 
 def parse_func_def(ctx, def_ti, dec_count) -> int:
     name_ti = expect(mut(ctx), TK_IDENT)
-    params = parse_func_params(mut(ctx))
+    mark = len(ctx.tmp)
+    parse_func_params_into(mut(ctx))
+    pcount = len(ctx.tmp) - mark
     ret_ann = -1
     if match_tok(mut(ctx), TK_ARROW):
         ret_ann = parse_expr(mut(ctx))
-    body = parse_suite(mut(ctx))
-    all_kids = [0] * 0
-    for p in params:
-        all_kids.append(p)
-    for st in body:
-        all_kids.append(st)
-    ex = push_extra_list(mut(ctx), all_kids)
-    return add_node_extra(ctx=mut(ctx), tag=ND_FUNC_DEF, tok_idx=name_ti, a=len(params), b=ret_ann, ex_start=ex, ex_len=len(all_kids))
+    parse_suite_into(mut(ctx))
+    total = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_FUNC_DEF, tok_idx=name_ti, a=pcount, b=ret_ann, ex_start=ex, ex_len=total)
 
 
 def parse_struct_def(ctx, cls_ti, dec_count) -> int:
@@ -630,9 +655,11 @@ def parse_struct_def(ctx, cls_ti, dec_count) -> int:
         while peek(ctx) != TK_RPAREN and peek(ctx) != TK_EOF:
             advance(mut(ctx))
         expect(mut(ctx), TK_RPAREN)
-    body = parse_suite(mut(ctx))
-    ex = push_extra_list(mut(ctx), body)
-    return add_node_extra(ctx=mut(ctx), tag=ND_STRUCT_DEF, tok_idx=name_ti, a=len(body), b=dec_count, ex_start=ex, ex_len=len(body))
+    mark = len(ctx.tmp)
+    parse_suite_into(mut(ctx))
+    blen = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    return add_node_extra(ctx=mut(ctx), tag=ND_STRUCT_DEF, tok_idx=name_ti, a=blen, b=dec_count, ex_start=ex, ex_len=blen)
 
 
 def parse_decorated(ctx) -> int:
@@ -696,7 +723,8 @@ def parse_assign_or_expr_stmt(ctx) -> int:
         ann = parse_expr(mut(ctx))
         rhs = parse_expr(mut(ctx)) if match_tok(mut(ctx), TK_EQ) else -1
         match_tok(mut(ctx), TK_NL)
-        ex = push_extra_list(mut(ctx), [rhs])
+        ex = len(ctx.extra)
+        ctx.extra.append(rhs)
         return add_node_extra(ctx=mut(ctx), tag=ND_ANN_ASSIGN, tok_idx=col_ti, a=lhs, b=ann, ex_start=ex, ex_len=1)
     match_tok(mut(ctx), TK_SEMI)
     match_tok(mut(ctx), TK_NL)
@@ -707,7 +735,10 @@ def parse_banned_stmt(ctx, kw_ti) -> int:
     while peek(ctx) != TK_NL and peek(ctx) != TK_COLON and peek(ctx) != TK_EOF:
         advance(mut(ctx))
     if peek(ctx) == TK_COLON:
-        parse_suite(mut(ctx))
+        mark = len(ctx.tmp)
+        parse_suite_into(mut(ctx))
+        while len(ctx.tmp) > mark:
+            ctx.tmp.pop()
     else:
         match_tok(mut(ctx), TK_NL)
     return add_node(ctx=mut(ctx), tag=ND_BANNED, tok_idx=kw_ti, a=0, b=0)
@@ -740,15 +771,17 @@ def parse_source(src) -> ParserCtx:
     """Lex and parse a Pa source string into an owned RAII ParserCtx (Flat AST pool)."""
     ctx = new_parser_ctx()
     ctx.eof_idx = lex_pa(src=src, toks=mut(ctx.toks))
-    top_stmts = [0] * 0
+    mark = len(ctx.tmp)
     while peek(ctx) != TK_EOF:
         skip_newlines(mut(ctx))
         if peek(ctx) == TK_EOF:
             break
         before = ctx.pos
-        top_stmts.append(parse_stmt(mut(ctx)))
+        sid = parse_stmt(mut(ctx))
+        ctx.tmp.append(sid)
         if ctx.pos == before:
             sync_to_stmt_end(mut(ctx))
-    ex = push_extra_list(mut(ctx), top_stmts)
-    add_node_extra(ctx=mut(ctx), tag=ND_MODULE, tok_idx=0, a=len(top_stmts), b=0, ex_start=ex, ex_len=len(top_stmts))
+    n = len(ctx.tmp) - mark
+    ex = flush_extra_from_tmp(mut(ctx), mark)
+    add_node_extra(ctx=mut(ctx), tag=ND_MODULE, tok_idx=0, a=n, b=0, ex_start=ex, ex_len=n)
     return ctx

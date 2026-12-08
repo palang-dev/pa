@@ -52,6 +52,7 @@ RT_SIMD_CAPS = 72
 RT_HEAP_LOCK = 80
 RT_MT_ACTIVE = 88
 RT_GLOBALS_BASE = 128
+RT_FREE_LISTS = 48896
 RT_MT_POOL = 49152
 
 
@@ -877,6 +878,14 @@ def x64_store_indexed64(b, base, idx, src) -> void:
     else:
         x64_u8(mut(b), _modrm(0, src, 4))
         x64_u8(mut(b), sib)
+
+
+def x64_bsr_rr(b, dst, src) -> void:
+    """Emit `bsr dst, src` (64-bit bit scan reverse: index of highest set bit)."""
+    x64_u8(mut(b), _rex(1, dst, src))
+    x64_u8(mut(b), 0x0F)
+    x64_u8(mut(b), 0xBD)
+    x64_u8(mut(b), _modrm(3, dst, src))
 
 
 def x64_prologue(b, frame_bytes) -> void:

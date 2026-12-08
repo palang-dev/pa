@@ -570,7 +570,26 @@ def _simd_rt_name_f64(ic, base, ps, pn, rt) -> str_view:
     return ""
 
 
+def _simd_rt_name_col_s19(ic, base, ps, pn, rt) -> str_view:
+    if pn == 4 and base == "table_write_i64_chunks_2" and rt == TY_I64 and is_str_ty(int(ic.params[ps].ty)):
+        return "__rt_col_write_i64_chunks_2"
+    if not _is_byte_seq_ty(int(ic.params[ps].ty)):
+        return ""
+    if pn == 6 and base == "col_filter_sum_i32" and rt == TY_I64:
+        return "__rt_col_filter_sum_i32"
+    if pn == 6 and base == "col_filter_sum_f32" and rt == TY_F64:
+        return "__rt_col_filter_sum_f32"
+    if pn == 5 and base == "col_range_sum_i64" and rt == TY_I64:
+        return "__rt_col_range_sum_i64"
+    if pn == 5 and base == "col_range_count_i64" and rt == TY_I64:
+        return "__rt_col_range_count_i64"
+    return ""
+
+
 def _simd_rt_name_col_ext(ic, base, ps, pn, rt) -> str_view:
+    r19 = _simd_rt_name_col_s19(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r19) > 0:
+        return r19
     if base == "col_sum_i32" and pn == 3 and rt == TY_I64:
         return "__rt_col_sum_i32" if _is_byte_seq_ty(int(ic.params[ps].ty)) else ""
     if base == "col_sum_f32" and pn == 3 and rt == TY_F64:

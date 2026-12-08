@@ -352,6 +352,14 @@ def _a64_simd_rt_col3(base, rt) -> str_view:
     return ""
 
 
+def _a64_simd_rt_col5(base, rt) -> str_view:
+    if base == "col_range_sum_i64" and rt == TY_I64:
+        return "__rt_col_range_sum_i64"
+    if base == "col_range_count_i64" and rt == TY_I64:
+        return "__rt_col_range_count_i64"
+    return ""
+
+
 def _a64_simd_rt_col6(base, rt) -> str_view:
     if base == "col_filter_sum_i64" and rt == TY_I64:
         return "__rt_col_filter_sum_i64"
@@ -359,6 +367,10 @@ def _a64_simd_rt_col6(base, rt) -> str_view:
         return "__rt_col_filter_count_i64"
     if base == "col_filter_sum_f64" and rt == TY_F64:
         return "__rt_col_filter_sum_f64"
+    if base == "col_filter_sum_i32" and rt == TY_I64:
+        return "__rt_col_filter_sum_i32"
+    if base == "col_filter_sum_f32" and rt == TY_F64:
+        return "__rt_col_filter_sum_f32"
     if base == "col_groupby_sum_i64" and rt == TY_VOID:
         return "__rt_col_groupby_sum_i64"
     return ""
@@ -368,12 +380,14 @@ def _a64_simd_rt_col(ic, base, ps, pn, rt) -> str_view:
     if base == "csv_next_batch_i64_2" and pn == 2 and rt == TY_I64:
         ok2 = _a64_is_byte_seq(int(ic.params[ps].ty)) and is_struct_ty(int(ic.params[ps + 1].ty))
         return "__rt_simd_csv_batch2" if ok2 else ""
-    if pn != 3 and pn != 6:
+    if pn != 3 and pn != 5 and pn != 6:
         return ""
     if not (_a64_is_byte_seq(int(ic.params[ps].ty)) and is_int_ty(int(ic.params[ps + 1].ty)) and is_int_ty(int(ic.params[ps + 2].ty))):
         return ""
     if pn == 3:
         return _a64_simd_rt_col3(base, rt)
+    if pn == 5:
+        return _a64_simd_rt_col5(base, rt)
     return _a64_simd_rt_col6(base, rt)
 
 

@@ -191,12 +191,57 @@ def kw_len_6_plus(s) -> int:
     return TK_IDENT
 
 
+def _kw_2(c0, c1) -> int:
+    if c0 == 105:
+        if c1 == 102:
+            return KW_IF
+        if c1 == 110:
+            return KW_IN
+        if c1 == 115:
+            return KW_IS
+        return TK_IDENT
+    if c0 == 111 and c1 == 114:
+        return KW_OR
+    if c0 == 97 and c1 == 115:
+        return KW_AS
+    return TK_IDENT
+
+
+def _kw_3(c0, c1, c2) -> int:
+    if c0 == 100 and c1 == 101:
+        if c2 == 102:
+            return KW_DEF
+        if c2 == 108:
+            return KW_BANNED
+        return TK_IDENT
+    if c0 == 102 and c1 == 111 and c2 == 114:
+        return KW_FOR
+    if c0 == 97 and c1 == 110 and c2 == 100:
+        return KW_AND
+    if c0 == 110 and c1 == 111 and c2 == 116:
+        return KW_NOT
+    if c0 == 116 and c1 == 114 and c2 == 121:
+        return KW_BANNED
+    return TK_IDENT
+
+
+def _kw_c0_can_start(c0) -> bool:
+    if c0 >= 97 and c0 <= 121:
+        return c0 != 104 and c0 != 106 and c0 != 107 and c0 != 109 and c0 != 113 and c0 != 115 and c0 != 117 and c0 != 118 and c0 != 120
+    return c0 == 70 or c0 == 78 or c0 == 84
+
+
 def classify_kw(src, start, length) -> int:
     if length < 2 or length > 8:
         return TK_IDENT
+    c0 = int(src[start])
+    if length == 2:
+        return _kw_2(c0, int(src[start + 1]))
+    if length == 3:
+        return _kw_3(c0, int(src[start + 1]), int(src[start + 2]))
+    if not _kw_c0_can_start(c0):
+        return TK_IDENT
     s = src[start:start + length]
-    if length <= 3:
-        return kw_len_2_3(s)
     if length <= 5:
         return kw_len_4_5(s)
     return kw_len_6_plus(s)
@@ -206,10 +251,10 @@ def push_tok(toks, kind, start, length, line, col) -> void:
     toks.append(Token(kind=int32(kind), start=int32(start), length=int32(length), line=int32(line), col=int32(col)))
 
 
-def scan_string(src, pos, line, quote, triple) -> ScanPos:
+def scan_string_into(src, st, start_pos, quote, triple) -> void:
     n = len(src)
-    cur = pos
-    cur_line = line
+    cur = start_pos
+    cur_line = st.line
     while cur < n:
         c = int(src[cur])
         if c == 92:
@@ -225,11 +270,16 @@ def scan_string(src, pos, line, quote, triple) -> ScanPos:
             continue
         if c == quote:
             if not triple:
-                return ScanPos(pos=cur + 1, line=cur_line)
+                st.pos = cur + 1
+                st.line = cur_line
+                return
             if cur + 2 < n and int(src[cur + 1]) == quote and int(src[cur + 2]) == quote:
-                return ScanPos(pos=cur + 3, line=cur_line)
+                st.pos = cur + 3
+                st.line = cur_line
+                return
         cur = cur + 1
-    return ScanPos(pos=cur, line=cur_line)
+    st.pos = cur
+    st.line = cur_line
 
 
 def scan_number(src, pos, toks, line, col) -> int:
@@ -257,48 +307,50 @@ def scan_number(src, pos, toks, line, col) -> int:
     return cur
 
 
-def scan_double_op(c, nxt, nxt2) -> OpTok:
+def scan_double_op(c, nxt, nxt2) -> int:
     if c == 42 and nxt == 42:
-        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_DSTAR, adv=3 if nxt2 == 61 else 2)
+        return ((TK_AUG_EQ if nxt2 == 61 else TK_DSTAR) << 4) | (3 if nxt2 == 61 else 2)
     if c == 47 and nxt == 47:
-        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_DSLASH, adv=3 if nxt2 == 61 else 2)
+        return ((TK_AUG_EQ if nxt2 == 61 else TK_DSLASH) << 4) | (3 if nxt2 == 61 else 2)
     if c == 60 and nxt == 60:
-        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_LSHIFT, adv=3 if nxt2 == 61 else 2)
+        return ((TK_AUG_EQ if nxt2 == 61 else TK_LSHIFT) << 4) | (3 if nxt2 == 61 else 2)
     if c == 62 and nxt == 62:
-        return OpTok(kind=TK_AUG_EQ if nxt2 == 61 else TK_RSHIFT, adv=3 if nxt2 == 61 else 2)
-    return OpTok(kind=0, adv=0)
+        return ((TK_AUG_EQ if nxt2 == 61 else TK_RSHIFT) << 4) | (3 if nxt2 == 61 else 2)
+    return 0
 
 
-def scan_eq_op(c, nxt) -> OpTok:
+def scan_eq_op(c, nxt) -> int:
     if c == 45 and nxt == 62:
-        return OpTok(kind=TK_ARROW, adv=2)
+        return (TK_ARROW << 4) | 2
     if nxt != 61:
-        return OpTok(kind=0, adv=0)
+        return 0
     if c == 61:
-        return OpTok(kind=TK_EQEQ, adv=2)
+        return (TK_EQEQ << 4) | 2
     if c == 33:
-        return OpTok(kind=TK_NEQ, adv=2)
+        return (TK_NEQ << 4) | 2
     if c == 60:
-        return OpTok(kind=TK_LE, adv=2)
+        return (TK_LE << 4) | 2
     if c == 62:
-        return OpTok(kind=TK_GE, adv=2)
+        return (TK_GE << 4) | 2
     if lut_is_aug_op(c):
-        return OpTok(kind=TK_AUG_EQ, adv=2)
-    return OpTok(kind=0, adv=0)
+        return (TK_AUG_EQ << 4) | 2
+    return 0
 
 
-def scan_op(src, pos) -> OpTok:
+def scan_op(src, pos) -> int:
     n = len(src)
     c = int(src[pos])
     nxt = int(src[pos + 1]) if pos + 1 < n else 0
-    nxt2 = int(src[pos + 2]) if pos + 2 < n else 0
-    d = scan_double_op(c, nxt, nxt2)
-    if d.adv > 0:
-        return d
-    eq = scan_eq_op(c, nxt)
-    if eq.adv > 0:
-        return eq
-    return OpTok(kind=lut_pa_punct(c), adv=1)
+    if c == 42 or c == 47 or c == 60 or c == 62:
+        nxt2 = int(src[pos + 2]) if pos + 2 < n else 0
+        d = scan_double_op(c, nxt, nxt2)
+        if d != 0:
+            return d
+    if nxt == 61 or (c == 45 and nxt == 62):
+        eq = scan_eq_op(c, nxt)
+        if eq != 0:
+            return eq
+    return (lut_pa_punct(c) << 4) | 1
 
 
 def check_str_pfx(src, pos) -> int:
@@ -314,15 +366,16 @@ def check_str_pfx(src, pos) -> int:
     return 0
 
 
-def lex_string(src, pos, line, col, pfx_len, toks) -> ScanPos:
+def lex_string(src, st, col, pfx_len, toks) -> void:
     n = len(src)
-    qpos = pos + pfx_len
+    p0 = st.pos
+    ln0 = st.line
+    qpos = p0 + pfx_len
     q = int(src[qpos])
     triple = qpos + 2 < n and int(src[qpos + 1]) == q and int(src[qpos + 2]) == q
-    is_bytes = (pfx_len >= 1 and is_b_pfx(int(src[pos]))) or (pfx_len == 2 and is_b_pfx(int(src[pos + 1])))
-    sp = scan_string(src=src, pos=qpos + (3 if triple else 1), line=line, quote=q, triple=triple)
-    push_tok(toks=mut(toks), kind=TK_BYTES if is_bytes else TK_STR, start=pos, length=sp.pos - pos, line=line, col=col)
-    return sp
+    is_bytes = (pfx_len >= 1 and is_b_pfx(int(src[p0]))) or (pfx_len == 2 and is_b_pfx(int(src[p0 + 1])))
+    scan_string_into(src=src, st=mut(st), start_pos=qpos + (3 if triple else 1), quote=q, triple=triple)
+    push_tok(toks=mut(toks), kind=TK_BYTES if is_bytes else TK_STR, start=p0, length=st.pos - p0, line=ln0, col=col)
 
 
 def _lex_fstr_expr_inner(src, st, toks) -> void:
@@ -474,9 +527,7 @@ def lex_one(src, st, toks) -> void:
     c = int(src[st.pos])
     col = st.pos - st.line_start
     if c == 34 or c == 39:
-        sp = lex_string(src=src, pos=st.pos, line=st.line, col=col, pfx_len=0, toks=mut(toks))
-        st.pos = sp.pos
-        st.line = sp.line
+        lex_string(src=src, st=mut(st), col=col, pfx_len=0, toks=mut(toks))
         return
     pfx = check_str_pfx(src, st.pos)
     if pfx > 0:
@@ -484,9 +535,7 @@ def lex_one(src, st, toks) -> void:
         if is_f:
             lex_fstring(src=src, st=mut(st), col=col, pfx_len=pfx, toks=mut(toks))
             return
-        sp = lex_string(src=src, pos=st.pos, line=st.line, col=col, pfx_len=pfx, toks=mut(toks))
-        st.pos = sp.pos
-        st.line = sp.line
+        lex_string(src=src, st=mut(st), col=col, pfx_len=pfx, toks=mut(toks))
         return
     if is_ident_start(c):
         end = st.pos + 1
@@ -499,10 +548,12 @@ def lex_one(src, st, toks) -> void:
     if is_digit(c) or (c == 46 and st.pos + 1 < n and is_digit(int(src[st.pos + 1]))):
         st.pos = scan_number(src=src, pos=st.pos, toks=mut(toks), line=st.line, col=col)
         return
-    ot = scan_op(src, st.pos)
-    push_tok(toks=mut(toks), kind=ot.kind, start=st.pos, length=ot.adv, line=st.line, col=col)
-    st.bdepth = max(0, st.bdepth + bracket_delta(ot.kind))
-    st.pos = st.pos + ot.adv
+    op = scan_op(src, st.pos)
+    okind = op >> 4
+    oadv = op & 15
+    push_tok(toks=mut(toks), kind=okind, start=st.pos, length=oadv, line=st.line, col=col)
+    st.bdepth = max(0, st.bdepth + bracket_delta(okind))
+    st.pos = st.pos + oadv
 
 
 def handle_nl(st, toks) -> void:

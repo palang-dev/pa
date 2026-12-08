@@ -18,10 +18,10 @@ Implements core `pac check` rules directly on Flat AST pools:
 """
 
 from libpa.io import fs_exists
-from libpa.map import map_int_int, map_str_int
+from libpa.map import map_int_int
 from libpa.path import path_dirname, path_join
 from pa_safety import DG_E042, DG_E087, DG_E088, check_definite_assign_with, check_iter_mutation_with, check_parallel_races
-from pa_tables import sym_clear, sym_has, sym_new, sym_set
+from pa_tables import SymTab, sym_clear, sym_get_or, sym_has, sym_new, sym_set
 from pa_ast import (
     KW_AS,
     ND_ANN_ASSIGN,
@@ -137,7 +137,7 @@ class NestRes:
 class ValCtx:
     diags: Vec[Diag]
     funcs: Vec[FuncMeta]
-    fn_index: Map[str_view, int]
+    fn_index: SymTab
     dec_map: Map[int, int]
     strict: int
 
@@ -255,7 +255,11 @@ def is_mut_call_node(src, ctx, nid) -> bool:
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) != ND_NAME:
         return False
-    return tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "mut"
+    t = ctx.toks[int(cal.tok_idx)]
+    if int(t.length) != 3:
+        return False
+    s = int(t.start)
+    return int(src[s]) == 109 and int(src[s + 1]) == 117 and int(src[s + 2]) == 116
 
 
 def is_list_mutator(name) -> bool:
@@ -369,7 +373,7 @@ def collect_decls(src, ctx, vctx) -> void:
             t = ctx.toks[int(nd.tok_idx)]
             nm = src[int(t.start):int(t.start) + int(t.length)]
             fidx = len(vctx.funcs)
-            vctx.fn_index.set(nm, fidx)
+            sym_set(mut(vctx.fn_index), nm, fidx)
             vctx.funcs.append(FuncMeta(
                 node_id=int32(sid),
                 name_start=t.start,
@@ -450,7 +454,7 @@ def _record_mut_call_edges(src, ctx, vctx, fi, fn_nid, call_nid, e_caller, e_cal
     if int(cal.tag) != ND_NAME:
         return
     cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
-    cidx = vctx.fn_index.get(cname, -1)
+    cidx = sym_get_or(vctx.fn_index, cname, -1)
     if cidx < 0:
         return
     cfn_nid = int(vctx.funcs[cidx].node_id)
@@ -625,8 +629,8 @@ def _cx_nonflat_if_node(ctx, if_nid, if_depth) -> int:
     return tot
 
 
-def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
-    """Return NestRes(depth=logical_lines, line=complexity) for a function AST."""
+def calc_func_lines_and_cx(ctx, fn_nid, stack) -> int:
+    """Return packed `(logical_lines << 32) | complexity` for a function AST."""
     fn = ctx.nodes[fn_nid]
     pcount = int(fn.a)
     ex = int(fn.extra_start)
@@ -634,7 +638,7 @@ def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
     lines = 1
     cx = 1 + _cx_nonflat_ifs_list(ctx=ctx, ex_start=ex + pcount, ex_len=total - pcount, if_depth=0)
     guard_discount = 0
-    stack = [0] * 0
+    stack.clear()
     for i in range(pcount, total):
         sid = int(ctx.extra[ex + i])
         if is_guard_if_node(ctx=ctx, nid=sid, allow_loop_ctrl=False):
@@ -655,10 +659,10 @@ def calc_func_lines_and_cx(ctx, fn_nid) -> NestRes:
                 if is_guard_if_node(ctx=ctx, nid=csid, allow_loop_ctrl=True):
                     guard_discount = guard_discount + count_boolops_in_expr(ctx, int(ctx.nodes[csid].a))
         push_stmt_children(ctx=ctx, nid=nid, stack=mut(stack))
-    return NestRes(depth=lines, line=cx - guard_discount)
+    return (lines << 32) | ((cx - guard_discount) & 0xFFFFFFFF)
 
 
-def calc_nesting_list(ctx, ex_start, ex_len, depth) -> NestRes:
+def calc_nesting_list(ctx, ex_start, ex_len, depth) -> int:
     best_d = depth
     best_ln = 0
     for i in range(ex_len):
@@ -667,42 +671,50 @@ def calc_nesting_list(ctx, ex_start, ex_len, depth) -> NestRes:
         tg = int(nd.tag)
         if tg == ND_IF or tg == ND_FOR or tg == ND_WHILE:
             cand = calc_nesting_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth + 1)
-            if cand.depth > best_d:
-                best_d = cand.depth
-                best_ln = int(nd.line) if cand.line == 0 else cand.line
+            cd = cand >> 32
+            cln = cand & 0xFFFFFFFF
+            if cd > best_d:
+                best_d = cd
+                best_ln = int(nd.line) if cln == 0 else cln
             if tg == ND_IF and int(nd.b) >= 0:
                 eb = ctx.nodes[int(nd.b)]
                 if int(eb.tag) == ND_IF:
                     c2 = calc_nesting_single_if(ctx=ctx, if_nid=int(nd.b), depth=depth)
                 else:
                     c2 = calc_nesting_list(ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth + 1)
-                if c2.depth > best_d:
-                    best_d = c2.depth
-                    best_ln = int(nd.line) if c2.line == 0 else c2.line
+                c2d = c2 >> 32
+                c2ln = c2 & 0xFFFFFFFF
+                if c2d > best_d:
+                    best_d = c2d
+                    best_ln = int(nd.line) if c2ln == 0 else c2ln
             if depth + 1 > best_d:
                 best_d = depth + 1
                 best_ln = int(nd.line)
-    return NestRes(depth=best_d, line=best_ln)
+    return (best_d << 32) | (best_ln & 0xFFFFFFFF)
 
 
-def calc_nesting_single_if(ctx, if_nid, depth) -> NestRes:
+def calc_nesting_single_if(ctx, if_nid, depth) -> int:
     nd = ctx.nodes[if_nid]
     best_d = depth + 1
     best_ln = int(nd.line)
     cand = calc_nesting_list(ctx=ctx, ex_start=int(nd.extra_start), ex_len=int(nd.extra_len), depth=depth + 1)
-    if cand.depth > best_d:
-        best_d = cand.depth
-        best_ln = int(nd.line) if cand.line == 0 else cand.line
+    cd = cand >> 32
+    cln = cand & 0xFFFFFFFF
+    if cd > best_d:
+        best_d = cd
+        best_ln = int(nd.line) if cln == 0 else cln
     if int(nd.b) >= 0:
         eb = ctx.nodes[int(nd.b)]
         if int(eb.tag) == ND_IF:
             c2 = calc_nesting_single_if(ctx=ctx, if_nid=int(nd.b), depth=depth)
         else:
             c2 = calc_nesting_list(ctx=ctx, ex_start=int(eb.extra_start), ex_len=int(eb.extra_len), depth=depth + 1)
-        if c2.depth > best_d:
-            best_d = c2.depth
-            best_ln = int(nd.line) if c2.line == 0 else c2.line
-    return NestRes(depth=best_d, line=best_ln)
+        c2d = c2 >> 32
+        c2ln = c2 & 0xFFFFFFFF
+        if c2d > best_d:
+            best_d = c2d
+            best_ln = int(nd.line) if c2ln == 0 else c2ln
+    return (best_d << 32) | (best_ln & 0xFFFFFFFF)
 
 
 # ---- Per-call, per-node, per-import, per-function checks -----------------
@@ -739,9 +751,8 @@ def check_call_alias(src, ctx, vctx, call_nid) -> void:
                 return
 
 
-def check_local_call_rules(src, ctx, vctx, call_nid, cname) -> void:
+def check_local_call_rules(src, ctx, vctx, call_nid, cidx) -> void:
     nd = ctx.nodes[call_nid]
-    cidx = vctx.fn_index[cname]
     cfn_nid = int(vctx.funcs[cidx].node_id)
     cmask = vctx.funcs[cidx].mut_mask
     ex = int(nd.extra_start)
@@ -768,19 +779,25 @@ def check_call_node(src, ctx, vctx, call_nid) -> void:
     nd = ctx.nodes[call_nid]
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_ATTR:
-        if tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "extend":
+        at = ctx.toks[int(cal.tok_idx)]
+        if int(at.length) == 6 and tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx)) == "extend":
             emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E071, is_err=1, val_a=0)
         return
     if int(cal.tag) != ND_NAME:
         return
-    cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
-    if cname == "dict" or cname == "set" or cname == "tuple":
+    ct = ctx.toks[int(cal.tok_idx)]
+    clen = int(ct.length)
+    cs = int(ct.start)
+    if clen == 3 and int(src[cs]) == 109 and int(src[cs + 1]) == 117 and int(src[cs + 2]) == 116:
+        return
+    cname = src[cs:cs + clen]
+    if clen <= 5 and (cname == "dict" or cname == "set" or cname == "tuple"):
         emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=call_nid, code_id=DG_E031, is_err=1, val_a=0)
         return
-    if cname != "mut":
-        check_call_alias(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid)
-    if vctx.fn_index.has(cname):
-        check_local_call_rules(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid, cname=cname)
+    check_call_alias(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid)
+    cidx = sym_get_or(vctx.fn_index, cname, -1)
+    if cidx >= 0:
+        check_local_call_rules(src=src, ctx=ctx, vctx=mut(vctx), call_nid=call_nid, cidx=cidx)
 
 
 def is_neg_literal_expr(ctx, eid) -> bool:
@@ -906,23 +923,27 @@ def check_one_func(src, ctx, vctx, fm, work_stack, da_locals, da_reported, scode
     fn_nid = int(fm.node_id)
     fn = ctx.nodes[fn_nid]
     check_func_sig(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid, is_exp=(int(fm.dec_flags) & DEC_EXPORT) != 0)
-    lc = calc_func_lines_and_cx(ctx=ctx, fn_nid=fn_nid)
-    if lc.depth > MAX_FUNC_LINES:
-        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E060, is_err=1, val_a=lc.depth)
-    elif lc.depth > WARN_FUNC_LINES:
-        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W060, is_err=0, val_a=lc.depth)
-    if lc.line > MAX_COMPLEXITY:
-        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E061, is_err=1, val_a=lc.line)
-    elif lc.line > WARN_COMPLEXITY:
-        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W061, is_err=0, val_a=lc.line)
+    lc = calc_func_lines_and_cx(ctx=ctx, fn_nid=fn_nid, stack=mut(work_stack))
+    lc_lines = lc >> 32
+    lc_cx = lc & 0xFFFFFFFF
+    if lc_lines > MAX_FUNC_LINES:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E060, is_err=1, val_a=lc_lines)
+    elif lc_lines > WARN_FUNC_LINES:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W060, is_err=0, val_a=lc_lines)
+    if lc_cx > MAX_COMPLEXITY:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_E061, is_err=1, val_a=lc_cx)
+    elif lc_cx > WARN_COMPLEXITY:
+        emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=fn_nid, code_id=DG_W061, is_err=0, val_a=lc_cx)
 
     pcount = int(fn.a)
     ex = int(fn.extra_start)
     nr = calc_nesting_list(ctx=ctx, ex_start=ex + pcount, ex_len=int(fn.extra_len) - pcount, depth=0)
-    if nr.depth > MAX_NESTING:
-        emit_diag(vctx=mut(vctx), code_id=DG_E062, is_err=1, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
-    elif nr.depth > WARN_NESTING:
-        emit_diag(vctx=mut(vctx), code_id=DG_W062, is_err=0, line=nr.line, col=1, val_a=nr.depth, n_start=int(fm.name_start), n_len=int(fm.name_len))
+    nr_d = nr >> 32
+    nr_ln = nr & 0xFFFFFFFF
+    if nr_d > MAX_NESTING:
+        emit_diag(vctx=mut(vctx), code_id=DG_E062, is_err=1, line=nr_ln, col=1, val_a=nr_d, n_start=int(fm.name_start), n_len=int(fm.name_len))
+    elif nr_d > WARN_NESTING:
+        emit_diag(vctx=mut(vctx), code_id=DG_W062, is_err=0, line=nr_ln, col=1, val_a=nr_d, n_start=int(fm.name_start), n_len=int(fm.name_len))
     check_func_body_nodes(src=src, ctx=ctx, vctx=mut(vctx), fn_nid=fn_nid, work_stack=mut(work_stack))
     scodes.clear()
     slines.clear()
@@ -995,11 +1016,31 @@ def _is_pa_builtin_c(nm) -> bool:
         return True
     if nm == "ProcCmd" or nm == "ProcResult" or nm == "StrBuf" or nm == "TcpStream" or nm == "CsvDoc":
         return True
-    return len(nm) >= 5 and nm[0:5] == "__pa_"
+    return len(nm) >= 5 and int(nm[0]) == 95 and int(nm[1]) == 95 and int(nm[2]) == 112 and int(nm[3]) == 97 and int(nm[4]) == 95
+
+
+def _seed_builtin_globals(globals_map) -> void:
+    bs = [
+        "print", "len", "ord", "range", "parallel", "mut", "span",
+        "int", "int32", "int64", "i32", "i64", "u8", "u32", "u64",
+        "uint", "uint8", "uint32", "uint64", "float", "float32", "float64",
+        "f32", "f64", "bool", "abs", "min", "max", "True", "False", "None",
+        "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+        "sinh", "cosh", "tanh", "cbrt", "exp", "expm1", "log", "log2",
+        "log10", "log1p", "floor", "ceil", "round", "trunc", "pow", "fma",
+        "hypot", "copysign", "isfinite", "isnan", "isinf", "alloc", "free",
+        "copy", "zeroize", "ct_eq", "dot", "l2_sq", "enumerate", "py_call",
+        "dict", "set", "tuple", "Map", "void", "String", "Bytes", "str_view",
+        "bytes_view", "Vec", "list", "ptr", "Arena", "DirList", "File",
+        "FsDir", "HttpResponse", "JsonDoc", "ProcCmd", "ProcResult", "StrBuf",
+        "TcpStream", "CsvDoc",
+    ]
+    for b in bs:
+        sym_set(mut(globals_map), b, 1)
 
 
 def _is_pa_builtin(nm) -> bool:
-    return _is_pa_builtin_a(nm) or _is_pa_builtin_b(nm) or _is_pa_builtin_c(nm)
+    return len(nm) >= 5 and int(nm[0]) == 95 and int(nm[1]) == 95 and int(nm[2]) == 112 and int(nm[3]) == 97 and int(nm[4]) == 95
 
 
 def _collect_plain_import_globals(src, ctx, nd, globals_map) -> void:
@@ -1147,7 +1188,7 @@ def check_func_undef_names(src, ctx, vctx, fn_nid, globals_map, locals_map, seen
 
 def validate_ast(src, path, ctx, strict) -> ValCtx:
     """Validate a parsed Flat AST and return an owned RAII ValCtx with all diagnostics."""
-    vctx = ValCtx(diags=[], funcs=[], fn_index=map_str_int(), dec_map=map_int_int(), strict=1 if strict else 0)
+    vctx = ValCtx(diags=[], funcs=[], fn_index=sym_new(2048), dec_map=map_int_int(), strict=1 if strict else 0)
     for err in ctx.errors:
         emit_diag(vctx=mut(vctx), code_id=DG_E000, is_err=1, line=int(err.line), col=int(err.col) + 1, val_a=int(err.err_kind), n_start=0, n_len=0)
     if len(ctx.errors) > 0:
@@ -1158,6 +1199,7 @@ def validate_ast(src, path, ctx, strict) -> ValCtx:
 
     file_dir = path_dirname(path)
     globals_map = sym_new(4096)
+    _seed_builtin_globals(mut(globals_map))
     has_star = False
     if len(ctx.nodes) > 0:
         mod_nd = ctx.nodes[len(ctx.nodes) - 1]

@@ -40,7 +40,7 @@ from pa_dev_rt import elf64_emit_stage6f_rt
 from pa_dev_simd import emit_stage12_simd_rt
 from pa_dev_sys import elf64_emit_stage6g_sys
 from pa_elf64 import elf64_emit_runtime_and_start, elf64_write_executable
-from pa_infer import TY_VOID, is_int_ty, is_unsigned_ty
+from pa_infer import TY_JSON_DOC, TY_VOID, is_int_ty, is_unsigned_ty
 from pa_x64_asm import (
     CC_G,
     CC_GE,
@@ -282,6 +282,24 @@ def _emit_sw_loop_body(src, ctx, ic, dcg, sig, fnd, pcount, ex_s, ex_l) -> void:
     _emit_sw_bottom_check(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sig=sig, fnd=fnd, pcount=pcount, lbl_body1=lbl_body1)
 
 
+def _zero_local_json_slots(src, ic, dcg, fi) -> void:
+    if dcg.cur_ret_ty == TY_JSON_DOC:
+        return
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    for j in range(int(sig.param_len)):
+        if int(ic.params[ps + j].ty) == TY_JSON_DOC:
+            return
+    li = int(ic.fn_local_head[fi])
+    while li >= 0:
+        loc = ic.locals[li]
+        if int(loc.ty) == TY_JSON_DOC:
+            nm = src[int(loc.name_start):int(loc.name_start) + int(loc.name_len)]
+            x64_mov_ri(mut(dcg.buf), RAX, 0)
+            _store_var(mut(dcg), nm, RAX)
+        li = int(ic.local_next[li])
+
+
 def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     sig = ic.funcs[fi]
     fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
@@ -350,6 +368,7 @@ def _emit_dev_func(src, ctx, ic, dcg, fi) -> void:
     elif dcg.tail_acc_off != 0:
         x64_mov_ri(mut(dcg.buf), RAX, 0)
         x64_store_mem64(mut(dcg.buf), RBP, dcg.tail_acc_off, RAX)
+    _zero_local_json_slots(src=src, ic=ic, dcg=mut(dcg), fi=fi)
     if did_sw == 1:
         _emit_sw_loop_body(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), sig=sig, fnd=fnd, pcount=pcount, ex_s=ex_s, ex_l=ex_l)
     else:

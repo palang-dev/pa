@@ -41,6 +41,7 @@ from pa_ast import (
     ND_WHILE,
     TK_MINUS,
 )
+from pa_tables import sym_get_or
 from pa_validate import push_stmt_children
 
 FIX_DEL_LINE = 1
@@ -140,9 +141,10 @@ def _collect_mut_fixes(src, ctx, vctx, patches) -> void:
         if int(cal.tag) != ND_NAME:
             continue
         cname = _tok_str(src, ctx, int(cal.tok_idx))
-        if not vctx.fn_index.has(cname):
+        cidx = sym_get_or(vctx.fn_index, cname, -1)
+        if cidx < 0:
             continue
-        mmask = vctx.funcs[vctx.fn_index[cname]].mut_mask
+        mmask = vctx.funcs[cidx].mut_mask
         if mmask == 0:
             continue
         ex = int(nd.extra_start)

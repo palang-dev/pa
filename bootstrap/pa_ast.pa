@@ -162,13 +162,14 @@ class ParserCtx:
     toks: Vec[Token]
     nodes: Vec[AstNode]
     extra: Vec[int32]
+    tmp: Vec[int]
     errors: Vec[ParseError]
     pos: int
     eof_idx: int
 
 
 def new_parser_ctx() -> ParserCtx:
-    return ParserCtx(toks=[], nodes=[], extra=[], errors=[], pos=0, eof_idx=0)
+    return ParserCtx(toks=[], nodes=[], extra=[], tmp=[], errors=[], pos=0, eof_idx=0)
 
 
 def add_node(ctx, tag, tok_idx, a, b) -> int:
@@ -209,6 +210,18 @@ def push_extra_list(ctx, items) -> int:
     start = len(ctx.extra)
     for x in items:
         ctx.extra.append(int32(x))
+    return start
+
+
+def flush_extra_from_tmp(ctx, mark) -> int:
+    start = len(ctx.extra)
+    n = len(ctx.tmp)
+    i = mark
+    while i < n:
+        ctx.extra.append(int32(ctx.tmp[i]))
+        i = i + 1
+    while len(ctx.tmp) > mark:
+        ctx.tmp.pop()
     return start
 
 

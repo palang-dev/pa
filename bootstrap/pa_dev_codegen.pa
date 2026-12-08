@@ -70,6 +70,7 @@ from pa_dev_state import (
     _has_local,
     _is_bce_safe,
     _is_callsafe_direct,
+    _is_callsafe_direct_for,
     _load_f64_var_xmm,
     _load_var,
     _load_vec_data_ptr,
@@ -365,7 +366,7 @@ def _emit_vec_elem_checked_hdr_idx(src, ctx, ic, dcg, sub_nd) -> void:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a))
         x64_mov_rr(mut(dcg.buf), RDI, RAX)
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b), dst_reg=RAX)
-    elif _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.a)):
+    elif _is_callsafe_direct_for(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(sub_nd.a), sib_nid=int(sub_nd.b)):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.b))
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(sub_nd.a), dst_reg=RDI)
     else:
@@ -1466,7 +1467,7 @@ def _emit_dev_binop_operands(src, ctx, ic, dcg, nd, lt, rt, is_f) -> void:
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a))
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b), dst_reg=RCX)
         return
-    if not is_f and _is_callsafe_direct(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a)):
+    if not is_f and _is_callsafe_direct_for(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=int(nd.a), sib_nid=int(nd.b)):
         emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.b))
         x64_mov_rr(mut(dcg.buf), RCX, RAX)
         _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(nd.a), dst_reg=RAX)
@@ -1765,12 +1766,28 @@ def emit_dev_expr(src, ctx, ic, dcg, nid) -> void:
     _emit_dev_expr_ops(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd)
 
 
+def _fn_has_json_param(ic, fi) -> bool:
+    if fi < 0 or fi >= len(ic.funcs):
+        return True
+    sig = ic.funcs[fi]
+    ps = int(sig.param_start)
+    for j in range(int(sig.param_len)):
+        if int(ic.params[ps + j].ty) == TY_JSON_DOC:
+            return True
+    return False
+
+
 def _store_target_from_rax(src, ctx, ic, dcg, tnid, rty) -> void:
     tnd = ctx.nodes[tnid]
     if int(tnd.tag) == ND_NAME:
         nm = _ts(src, ctx, int(tnd.tok_idx))
         vt = _var_type_of(dcg, nm)
-        if is_float_ty(vt) or is_float_ty(rty):
+        if vt == TY_JSON_DOC and dcg.cur_ret_ty != TY_JSON_DOC and not _fn_has_json_param(ic, dcg.cur_fn_fi):
+            x64_push(mut(dcg.buf), RAX)
+            _load_var(mut(dcg), nm, RDI)
+            x64_call_name(mut(dcg.buf), "__rt_json_free")
+            x64_pop(mut(dcg.buf), RAX)
+        elif is_float_ty(vt) or is_float_ty(rty):
             _coerce_rax(mut(dcg.buf), rty, vt)
         _store_var(mut(dcg), nm, RAX)
         return
