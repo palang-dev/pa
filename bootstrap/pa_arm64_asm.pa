@@ -496,6 +496,11 @@ def a64_lsr_imm(b, rd, rn, sh) -> void:
     a64_u32(mut(b), 0xD340FC00 | ((sh & 63) << 16) | ((rn & 31) << 5) | (rd & 31))
 
 
+def a64_asr_imm(b, rd, rn, sh) -> void:
+    """Emit `ASR Xd, Xn, #sh` (`SBFM Xd, Xn, #sh, #63`, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x9340FC00 | ((sh & 63) << 16) | ((rn & 31) << 5) | (rd & 31))
+
+
 def a64_ldr_q(b, vt, rn, off) -> void:
     a64_u32(mut(b), 0x3DC00000 | (((off >> 4) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
 
@@ -506,6 +511,11 @@ def a64_str_q(b, vt, rn, off) -> void:
 
 def a64_ldr_d(b, vt, rn, off) -> void:
     a64_u32(mut(b), 0xFD400000 | (((off >> 3) & 0xFFF) << 10) | ((rn & 31) << 5) | (vt & 31))
+
+
+def a64_ldr_d_idx8(b, dt, rn, rm) -> void:
+    """Emit `LDR Dt, [Xn, Xm, LSL #3]` (scaled 64-bit float load, LLVM-22 verified)."""
+    a64_u32(mut(b), 0xFC607800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (dt & 31))
 
 
 def a64_str_d(b, vt, rn, off) -> void:
@@ -530,6 +540,11 @@ def a64_movi_2d_zero(b, vd) -> void:
 
 def a64_dup_2d_gpr(b, vd, rn) -> void:
     a64_u32(mut(b), 0x4E080C00 | ((rn & 31) << 5) | (vd & 31))
+
+
+def a64_dup_4s_gpr(b, vd, rn) -> void:
+    """Emit `DUP Vd.4S, Wn` (broadcast low 32-bit GPR into 4x i32 lanes, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x4E040C00 | ((rn & 31) << 5) | (vd & 31))
 
 
 def a64_dup_16b_gpr(b, vd, rn) -> void:
@@ -564,6 +579,16 @@ def a64_sub_2d(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x6EE08400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_sub_4s(b, vd, vn, vm) -> void:
+    """Emit `SUB Vd.4S, Vn.4S, Vm.4S` (4x i32 vector subtract, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x6EA08400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_uaddlp_2d_4s(b, vd, vn) -> void:
+    """Emit `UADDLP Vd.2D, Vn.4S` (unsigned pairwise 4x u32 -> 2x u64 add, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x6EA02800 | ((vn & 31) << 5) | (vd & 31))
+
+
 def a64_cmgt_2d(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x4EE03400 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
@@ -590,9 +615,19 @@ def a64_cmeq_2d(b, vd, vn, vm) -> void:
     a64_u32(mut(b), 0x6EE08C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
+def a64_cmeq_4s(b, vd, vn, vm) -> void:
+    """Emit `CMEQ Vd.4S, Vn.4S, Vm.4S` (4x i32 equality mask, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x6EA08C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
 def a64_and_16b(b, vd, vn, vm) -> void:
     """Emit `AND Vd.16B, Vn.16B, Vm.16B` (LLVM-22 verified)."""
     a64_u32(mut(b), 0x4E201C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
+
+
+def a64_orr_16b(b, vd, vn, vm) -> void:
+    """Emit `ORR Vd.16B, Vn.16B, Vm.16B` (LLVM-22 verified)."""
+    a64_u32(mut(b), 0x4EA01C00 | ((vm & 31) << 16) | ((vn & 31) << 5) | (vd & 31))
 
 
 def a64_bit_16b(b, vd, vn, vm) -> void:
@@ -633,6 +668,16 @@ def a64_fsub_d(b, dd, dn, dm) -> void:
 
 def a64_fmul_d(b, dd, dn, dm) -> void:
     a64_u32(mut(b), 0x1E600800 | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_fdiv_d(b, dd, dn, dm) -> void:
+    """Emit `FDIV Dd, Dn, Dm` (scalar IEEE-754 float64 division, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x1E601800 | ((dm & 31) << 16) | ((dn & 31) << 5) | (dd & 31))
+
+
+def a64_scvtf_d_x(b, dd, xn) -> void:
+    """Emit `SCVTF Dd, Xn` (signed int64 -> float64, LLVM-22 verified)."""
+    a64_u32(mut(b), 0x9E620000 | ((xn & 31) << 5) | (dd & 31))
 
 
 def a64_fmadd_d(b, dd, dn, dm, da) -> void:

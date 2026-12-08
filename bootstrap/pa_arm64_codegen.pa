@@ -381,7 +381,36 @@ def _a64_simd_rt_col6(base, rt) -> str_view:
     return ""
 
 
+def _a64_simd_rt_col_v34(ic, base, ps, pn, rt) -> str_view:
+    if pn == 1 and base == "col_encode_delta_i64" and rt == TY_VEC_BASE + TY_U8:
+        return "__rt_col_encode_delta_i64" if _a64_is_i64_seq(int(ic.params[ps].ty)) else ""
+    if pn < 4 or not _a64_is_byte_seq(int(ic.params[ps].ty)):
+        return ""
+    if pn == 4 and base == "csv_parse_chunk_i64_f64" and rt == TY_I64:
+        return "__rt_csv_parse_i64_f64_chunk"
+    if pn == 4 and base == "col_top_k_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_top_k_i64"
+    if pn == 5 and base == "col_hash_join_build_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_build_i64"
+    if pn == 6 and base == "col_hash_join_probe_i64" and rt == TY_VOID:
+        return "__rt_col_hash_join_probe_i64"
+    if pn == 4 and base == "col_i32_filter_count_i64" and rt == TY_I64:
+        return "__rt_col_i32_filter_count_i64"
+    if pn == 5 and base == "col_i32_filter_sum_i64" and rt == TY_I64:
+        return "__rt_col_i32_filter_sum_i64"
+    if pn == 6 and base == "col_group_agg_i32_i64" and rt == TY_VOID:
+        return "__rt_col_group_agg_i32_i64"
+    if pn == 5 and base == "col_group_hash_i64" and rt == TY_I64:
+        return "__rt_col_group_hash_i64"
+    if pn == 4 and base == "col_decode_delta_i64" and rt == TY_VEC_BASE + TY_I64:
+        return "__rt_col_decode_delta_i64"
+    return ""
+
+
 def _a64_simd_rt_col(ic, base, ps, pn, rt) -> str_view:
+    r34 = _a64_simd_rt_col_v34(ic=ic, base=base, ps=ps, pn=pn, rt=rt)
+    if len(r34) > 0:
+        return r34
     if base == "csv_next_batch_i64_2" and pn == 2 and rt == TY_I64:
         ok2 = _a64_is_byte_seq(int(ic.params[ps].ty)) and is_struct_ty(int(ic.params[ps + 1].ty))
         return "__rt_simd_csv_batch2" if ok2 else ""
