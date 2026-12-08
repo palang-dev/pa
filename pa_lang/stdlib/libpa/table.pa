@@ -20,6 +20,7 @@ zero deserialization and zero heap copy, backed by AVX2 256-bit SIMD in `--backe
 from libpa.bytes import bytes_f32_at, bytes_f64_at, bytes_i32_at, bytes_i64_at
 from libpa.csv import csv_batch2_new, csv_next_batch_i64_2
 from libpa.io import fs_mmap_ro, fs_munmap_ro, fs_write_bytes
+from libpa.map import map_str_int
 from libpa.string import sb_new, sb_push, sb_push_byte, sb_view
 from libpa.vec import find_byte, sum_f64, sum_i64
 
@@ -341,15 +342,49 @@ def query_groupby_i64(buf, meta, col_k, col_v, n_groups) -> GroupAggI64:
     return GroupAggI64(sums=sums, counts=counts)
 
 
+def table_write_i64_chunks_2(path, chunks_a, chunks_b, total_rows) -> int:
+    """Write a 2-column 64-byte-aligned `.pacol` file directly from per-chunk `Vec[Vec[int]]` buffers."""
+    off0 = _align64(32 + 2 * 32)
+    len0 = total_rows * 8
+    off1 = _align64(off0 + len0)
+    total_bytes = off1 + len0
+    sb = sb_new(total_bytes)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), total_rows)
+    _push_le64(mut(sb), 2)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 0)
+    _push_le64(mut(sb), off0)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 1)
+    _push_le64(mut(sb), off1)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    while len(sb_view(sb)) < off0:
+        sb_push_byte(mut(sb), u8(0))
+    for c in range(len(chunks_a)):
+        for i in range(len(chunks_a[c])):
+            _push_le64(mut(sb), chunks_a[c][i])
+    while len(sb_view(sb)) < off1:
+        sb_push_byte(mut(sb), u8(0))
+    for c in range(len(chunks_b)):
+        for i in range(len(chunks_b[c])):
+            _push_le64(mut(sb), chunks_b[c][i])
+    return fs_write_bytes(path, sb_view(sb))
+
+
 def table_from_csv_i64_2(csv_path, out_path, delim, col_a, col_b) -> int:
-    """Fast zero-copy-input CSV -> 64B-aligned `.pacol` converter for two int64 columns.
+    """Fast parallel zero-copy-input CSV -> 64B-aligned `.pacol` converter for two int64 columns.
     Returns total rows converted (or -1 on empty/missing CSV)."""
     raw = fs_mmap_ro(csv_path)
     rn = len(raw)
     if rn <= 0:
         fs_munmap_ro(raw)
         return -1
-    # Pass 1: parallel exact newline count to pre-allocate exact flat output arrays (half RSS!)
+    # Pass 1: parallel exact newline count to pre-allocate exact per-chunk output arrays
     chunks = 64 if rn >= 65536 else 1
     starts = [0] * chunks
     ends = [0] * chunks
@@ -378,19 +413,221 @@ def table_from_csv_i64_2(csv_path, out_path, delim, col_a, col_b) -> int:
             p = nl_pos + 1
         chunk_n[c] = cnt
     total_rows = sum_i64(chunk_n)
-    all_a = [0] * total_rows
-    all_b = [0] * total_rows
-    batch = csv_batch2_new(start=0, end=rn, delim=delim, col_a=col_a, col_b=col_b, batch_size=4096)
-    pos_r = 0
-    while batch.pos < batch.end:
-        nr = csv_next_batch_i64_2(raw, mut(batch))
-        oa = batch.out_a
-        ob = batch.out_b
-        for i in range(nr):
-            if pos_r < total_rows:
-                all_a[pos_r] = oa[i]
-                all_b[pos_r] = ob[i]
-                pos_r += 1
+    row_a = [[0] * 0] * 0
+    row_b = [[0] * 0] * 0
+    for c in range(chunks):
+        row_a.append([0] * chunk_n[c])
+        row_b.append([0] * chunk_n[c])
+    # Pass 2: parallel lock-free parse writing directly into disjoint per-chunk Vecs (PA_E042 safe!)
+    for c in parallel(chunks):
+        batch = csv_batch2_new(start=starts[c], end=ends[c], delim=delim, col_a=col_a, col_b=col_b, batch_size=4096)
+        dst = 0
+        lim = chunk_n[c]
+        while batch.pos < batch.end:
+            nr = csv_next_batch_i64_2(raw, mut(batch))
+            for i in range(nr):
+                if dst < lim:
+                    row_a[c][dst] = batch.out_a[i]
+                    row_b[c][dst] = batch.out_b[i]
+                    dst += 1
     fs_munmap_ro(raw)
-    table_write_i64_2(out_path, all_a, all_b)
-    return pos_r
+    table_write_i64_chunks_2(path=out_path, chunks_a=row_a, chunks_b=row_b, total_rows=total_rows)
+    return total_rows
+
+
+# ---- Stage 19 Multi-Column Writers, Typed/Range Filters & String Dictionary ----
+
+def table_write_i64_cols(path, flat_cols, n_rows, n_cols) -> int:
+    """Write `n_cols` contiguous 64-byte-aligned `COL_I64` columns from flat row-major-per-col `flat_cols`."""
+    if n_rows < 0 or n_cols <= 0 or len(flat_cols) < n_rows * n_cols:
+        return -1
+    col_len = n_rows * 8
+    cur_off = _align64(32 + n_cols * 32)
+    offs = [0] * n_cols
+    for c in range(n_cols):
+        offs[c] = cur_off
+        cur_off = _align64(cur_off + col_len)
+    sb = sb_new(cur_off)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), n_rows)
+    _push_le64(mut(sb), n_cols)
+    _push_le64(mut(sb), 0)
+    for c in range(n_cols):
+        _push_le32(mut(sb), COL_I64)
+        _push_le32(mut(sb), c)
+        _push_le64(mut(sb), offs[c])
+        _push_le64(mut(sb), col_len)
+        _push_le64(mut(sb), 0)
+    for c in range(n_cols):
+        while len(sb_view(sb)) < offs[c]:
+            sb_push_byte(mut(sb), u8(0))
+        base = c * n_rows
+        for i in range(n_rows):
+            _push_le64(mut(sb), flat_cols[base + i])
+    return fs_write_bytes(path, sb_view(sb))
+
+
+def table_write_i32_cols(path, flat_cols, n_rows, n_cols) -> int:
+    """Write `n_cols` contiguous 64-byte-aligned `COL_I32` columns from flat `flat_cols`."""
+    if n_rows < 0 or n_cols <= 0 or len(flat_cols) < n_rows * n_cols:
+        return -1
+    col_len = n_rows * 4
+    cur_off = _align64(32 + n_cols * 32)
+    offs = [0] * n_cols
+    for c in range(n_cols):
+        offs[c] = cur_off
+        cur_off = _align64(cur_off + col_len)
+    sb = sb_new(cur_off)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), n_rows)
+    _push_le64(mut(sb), n_cols)
+    _push_le64(mut(sb), 0)
+    for c in range(n_cols):
+        _push_le32(mut(sb), COL_I32)
+        _push_le32(mut(sb), c)
+        _push_le64(mut(sb), offs[c])
+        _push_le64(mut(sb), col_len)
+        _push_le64(mut(sb), 0)
+    for c in range(n_cols):
+        while len(sb_view(sb)) < offs[c]:
+            sb_push_byte(mut(sb), u8(0))
+        base = c * n_rows
+        for i in range(n_rows):
+            _push_le32(mut(sb), flat_cols[base + i])
+    return fs_write_bytes(path, sb_view(sb))
+
+
+def col_filter_sum_i32(buf, off_k, off_v, eq_k, gt_v, n) -> int:
+    """Zero-copy AVX2/NEON filter-aggregate on mixed `(int64 key, int32 val)` columns:
+    sums `val[i]` (promoted to int64) where `key[i] == eq_k and val[i] > gt_v`."""
+    acc = 0
+    for i in range(n):
+        if bytes_i64_at(buf, off_k + i * 8) == eq_k:
+            v = bytes_i32_at(buf, off_v + i * 4)
+            if v > gt_v:
+                acc += v
+    return acc
+
+
+def col_filter_sum_f32(buf, off_k, off_v, eq_k, gt_v, n) -> float:
+    """Zero-copy AVX2/NEON filter-aggregate on mixed `(int64 key, float32 val)` columns:
+    sums `val[i]` (in float64) where `key[i] == eq_k and val[i] > gt_v`."""
+    acc = 0.0
+    for i in range(n):
+        if bytes_i64_at(buf, off_k + i * 8) == eq_k:
+            v = bytes_f32_at(buf, off_v + i * 4)
+            if v > gt_v:
+                acc += v
+    return acc
+
+
+def col_range_sum_i64(buf, off_v, lo, hi, n) -> int:
+    """Zero-copy AVX2/NEON range sum: `SUM(val[i]) WHERE lo <= val[i] AND val[i] <= hi`."""
+    acc = 0
+    for i in range(n):
+        v = bytes_i64_at(buf, off_v + i * 8)
+        if v >= lo and v <= hi:
+            acc += v
+    return acc
+
+
+def col_range_count_i64(buf, off_v, lo, hi, n) -> int:
+    """Zero-copy AVX2/NEON range count: `COUNT(*) WHERE lo <= val[i] AND val[i] <= hi`."""
+    cnt = 0
+    for i in range(n):
+        v = bytes_i64_at(buf, off_v + i * 8)
+        if v >= lo and v <= hi:
+            cnt += 1
+    return cnt
+
+
+def query_filter_sum_i32(buf, meta, col_k, eq_k, col_v, gt_v) -> int:
+    """Parallel SQL `SELECT SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v` (int32)."""
+    n = meta.n_rows
+    if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return 0
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_sum[c] = col_filter_sum_i32(buf=buf, off_k=off_k + s * 8, off_v=off_v + s * 4, eq_k=eq_k, gt_v=gt_v, n=e - s)
+    return sum_i64(p_sum)
+
+
+def query_filter_sum_f32(buf, meta, col_k, eq_k, col_v, gt_v) -> float:
+    """Parallel SQL `SELECT SUM(col_v) FROM tbl WHERE col_k == eq_k AND col_v > gt_v` (float32)."""
+    n = meta.n_rows
+    if n <= 0 or col_k < 0 or col_k >= meta.n_cols or col_v < 0 or col_v >= meta.n_cols:
+        return 0.0
+    off_k = meta.col_offs[col_k]
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_sum = [0.0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_sum[c] = col_filter_sum_f32(buf=buf, off_k=off_k + s * 8, off_v=off_v + s * 4, eq_k=eq_k, gt_v=gt_v, n=e - s)
+    return sum_f64(p_sum)
+
+
+def query_range_agg_i64(buf, meta, col_v, lo, hi) -> QueryAggI64:
+    """Parallel SQL `SELECT COUNT(*), SUM(col_v) FROM tbl WHERE col_v BETWEEN lo AND hi`."""
+    n = meta.n_rows
+    if n <= 0 or col_v < 0 or col_v >= meta.n_cols:
+        return QueryAggI64(count=0, total=0)
+    off_v = meta.col_offs[col_v]
+    chunks = 64 if n >= 4096 else 1
+    p_cnt = [0] * chunks
+    p_sum = [0] * chunks
+    for c in parallel(chunks):
+        s = (n * c) // chunks
+        e = (n * (c + 1)) // chunks
+        p_cnt[c] = col_range_count_i64(buf=buf, off_v=off_v + s * 8, lo=lo, hi=hi, n=e - s)
+        p_sum[c] = col_range_sum_i64(buf=buf, off_v=off_v + s * 8, lo=lo, hi=hi, n=e - s)
+    return QueryAggI64(count=sum_i64(p_cnt), total=sum_i64(p_sum))
+
+
+@struct
+class DictCol:
+    dict_vals: Vec[str_view]
+    codes: Vec[int]
+
+
+def col_dict_encode(vals) -> DictCol:
+    """Dictionary-encode a string column into compact integer codes via O(N) hash table."""
+    n = len(vals)
+    seen = map_str_int()
+    dvals = [""] * 0
+    codes = [0] * n
+    for i in range(n):
+        s = vals[i]
+        code = seen.get(s, -1)
+        if code < 0:
+            code = len(dvals)
+            seen.set(s, code)
+            dvals.append(s)
+        codes[i] = code
+    return DictCol(dict_vals=dvals, codes=codes)
+
+
+def col_dict_lookup_code(dc, target) -> int:
+    """Return dictionary integer code for `target`, or -1 if absent."""
+    for i in range(len(dc.dict_vals)):
+        if dc.dict_vals[i] == target:
+            return i
+    return -1
+
+
+def col_dict_count_eq(dc, target) -> int:
+    """Count rows matching `target` by scanning integer `codes` directly."""
+    code = col_dict_lookup_code(dc, target)
+    if code < 0:
+        return 0
+    cnt = 0
+    for i in range(len(dc.codes)):
+        if dc.codes[i] == code:
+            cnt += 1
+    return cnt
