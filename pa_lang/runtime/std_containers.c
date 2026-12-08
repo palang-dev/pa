@@ -157,6 +157,15 @@ double pa_bytes_f64_at(const uint8_t *p, int64_t n, int64_t off) {
     return v;
 }
 
+int64_t pa_bytes_i64_at(const uint8_t *p, int64_t n, int64_t off) {
+    if (off < 0 || off + 8 > n) {
+        pa_rt_index_fault(off, n, 0, "bytes_i64_at");
+    }
+    int64_t v = 0;
+    memcpy(&v, p + off, 8);
+    return v;
+}
+
 /* Thin error-channel setter for pure-Pa stdlib codecs/parsers. */
 void pa_io_set_err_str(int64_t code, const char *p, int64_t n) {
     if (code == 0) {

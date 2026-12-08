@@ -1,0 +1,176 @@
+"""Zero-copy binary columnar table engine (`PaCol v1` format) over `fs_mmap_ro`.
+
+Layout of a 64-byte-aligned `.pacol` file:
+  - Bytes 0..7   : ASCII magic `"PACOL001"`
+  - Bytes 8..15  : `n_rows` (little-endian int64)
+  - Bytes 16..23 : `n_cols` (little-endian int64)
+  - Bytes 24..31 : `flags` (little-endian int64, 0)
+  - Directory (`n_cols * 32` bytes starting at offset 32):
+      +0..3  : `dtype` (int32: COL_I64=1, COL_F64=2, COL_I32=3, COL_F32=4, COL_U16=5)
+      +4..7  : `col_id` (int32)
+      +8..15 : `byte_offset` (int64, 64-byte aligned offset into file)
+      +16..23: `byte_len` (int64)
+      +24..31: reserved (int64, 0)
+  - Column payloads: contiguous little-endian arrays starting at `byte_offset`.
+
+All scan/filter/GroupBy kernels operate directly on mmap `bytes_view` offsets with
+zero deserialization and zero heap copy, backed by AVX2 256-bit SIMD in `--backend fast`.
+"""
+
+from libpa.bytes import bytes_f64_at, bytes_i32_at, bytes_i64_at
+from libpa.io import fs_write_bytes
+from libpa.string import sb_new, sb_push, sb_push_byte, sb_view
+
+COL_I64 = 1
+COL_F64 = 2
+COL_I32 = 3
+COL_F32 = 4
+COL_U16 = 5
+
+
+@struct
+class TableMeta:
+    valid: int
+    n_rows: int
+    n_cols: int
+    col_types: Vec[int]
+    col_offs: Vec[int]
+    col_lens: Vec[int]
+
+
+def _align64(x) -> int:
+    return ((x + 63) // 64) * 64
+
+
+def _push_le32(sb, v) -> void:
+    sb_push_byte(mut(sb), u8(v & 255))
+    sb_push_byte(mut(sb), u8((v >> 8) & 255))
+    sb_push_byte(mut(sb), u8((v >> 16) & 255))
+    sb_push_byte(mut(sb), u8((v >> 24) & 255))
+
+
+def _push_le64(sb, v) -> void:
+    sb_push_byte(mut(sb), u8(v & 255))
+    sb_push_byte(mut(sb), u8((v >> 8) & 255))
+    sb_push_byte(mut(sb), u8((v >> 16) & 255))
+    sb_push_byte(mut(sb), u8((v >> 24) & 255))
+    sb_push_byte(mut(sb), u8((v >> 32) & 255))
+    sb_push_byte(mut(sb), u8((v >> 40) & 255))
+    sb_push_byte(mut(sb), u8((v >> 48) & 255))
+    sb_push_byte(mut(sb), u8((v >> 56) & 255))
+
+
+def table_read_meta(buf) -> TableMeta:
+    """Parse a `.pacol` file header directly from an mmap `bytes_view` in O(n_cols)."""
+    empty_t = [0] * 0
+    empty_o = [0] * 0
+    empty_l = [0] * 0
+    n = len(buf)
+    if n < 32:
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+    # Check ASCII magic "PACOL001"
+    if int(buf[0]) != 80 or int(buf[1]) != 65 or int(buf[2]) != 67 or int(buf[3]) != 79:
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+    if int(buf[4]) != 76 or int(buf[5]) != 48 or int(buf[6]) != 48 or int(buf[7]) != 49:
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+    n_rows = bytes_i64_at(buf, 8)
+    n_cols = bytes_i64_at(buf, 16)
+    if n_rows < 0 or n_cols < 0 or 32 + n_cols * 32 > n:
+        return TableMeta(valid=0, n_rows=0, n_cols=0, col_types=empty_t, col_offs=empty_o, col_lens=empty_l)
+    ctypes = [0] * n_cols
+    coffs = [0] * n_cols
+    clens = [0] * n_cols
+    for c in range(n_cols):
+        base = 32 + c * 32
+        ctypes[c] = bytes_i32_at(buf, base)
+        coffs[c] = bytes_i64_at(buf, base + 8)
+        clens[c] = bytes_i64_at(buf, base + 16)
+    return TableMeta(valid=1, n_rows=n_rows, n_cols=n_cols, col_types=ctypes, col_offs=coffs, col_lens=clens)
+
+
+def table_write_i64_2(path, col0, col1) -> int:
+    """Write a 2-column 64-byte-aligned `.pacol` file of int64 columns."""
+    n = len(col0)
+    if len(col1) < n:
+        n = len(col1)
+    off0 = _align64(32 + 2 * 32)
+    len0 = n * 8
+    off1 = _align64(off0 + len0)
+    len1 = n * 8
+    total = off1 + len1
+    sb = sb_new(total)
+    sb_push(mut(sb), "PACOL001")
+    _push_le64(mut(sb), n)
+    _push_le64(mut(sb), 2)
+    _push_le64(mut(sb), 0)
+    # Column 0 directory entry
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 0)
+    _push_le64(mut(sb), off0)
+    _push_le64(mut(sb), len0)
+    _push_le64(mut(sb), 0)
+    # Column 1 directory entry
+    _push_le32(mut(sb), COL_I64)
+    _push_le32(mut(sb), 1)
+    _push_le64(mut(sb), off1)
+    _push_le64(mut(sb), len1)
+    _push_le64(mut(sb), 0)
+    for _ in range(off0 - 96):
+        sb_push_byte(mut(sb), u8(0))
+    for i in range(n):
+        _push_le64(mut(sb), col0[i])
+    for _ in range(off1 - (off0 + len0)):
+        sb_push_byte(mut(sb), u8(0))
+    for i in range(n):
+        _push_le64(mut(sb), col1[i])
+    view = sb_view(sb)
+    return fs_write_bytes(path, view)
+
+
+def col_sum_i64(buf, byte_off, n) -> int:
+    """Zero-copy sum of `n` little-endian int64 elements starting at `buf[byte_off]`."""
+    acc = 0
+    for i in range(n):
+        acc += bytes_i64_at(buf, byte_off + i * 8)
+    return acc
+
+
+def col_sum_f64(buf, byte_off, n) -> float:
+    """Zero-copy sum of `n` little-endian float64 elements starting at `buf[byte_off]`."""
+    acc = 0.0
+    for i in range(n):
+        acc += bytes_f64_at(buf, byte_off + i * 8)
+    return acc
+
+
+def col_filter_sum_i64(buf, off_a, off_b, eq_a, gt_b, n) -> int:
+    """Zero-copy vectorized filter-aggregate: sum `col_b[i]` where `col_a[i] == eq_a and col_b[i] > gt_b`."""
+    acc = 0
+    for i in range(n):
+        if bytes_i64_at(buf, off_a + i * 8) == eq_a:
+            v = bytes_i64_at(buf, off_b + i * 8)
+            if v > gt_b:
+                acc += v
+    return acc
+
+
+def col_filter_count_i64(buf, off_a, off_b, eq_a, gt_b, n) -> int:
+    """Zero-copy vectorized filter-count: count rows where `col_a[i] == eq_a and col_b[i] > gt_b`."""
+    cnt = 0
+    for i in range(n):
+        if bytes_i64_at(buf, off_a + i * 8) == eq_a and bytes_i64_at(buf, off_b + i * 8) > gt_b:
+            cnt += 1
+    return cnt
+
+
+def col_groupby_sum_i64(buf, off_k, off_v, n, sums, counts) -> void:
+    """Zero-copy GroupBy aggregation: for `i in 0..n`, if `0 <= k < len(sums)`,
+    adds `val[i]` into `sums[k]` and increments `counts[k]`."""
+    ng = len(sums)
+    if len(counts) < ng:
+        ng = len(counts)
+    for i in range(n):
+        k = bytes_i64_at(buf, off_k + i * 8)
+        if k >= 0 and k < ng:
+            sums[k] = sums[k] + bytes_i64_at(buf, off_v + i * 8)
+            counts[k] = counts[k] + 1
