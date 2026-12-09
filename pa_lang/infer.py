@@ -432,14 +432,31 @@ class FuncInferer:
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id in ("range", "parallel"):
             ts = [self.expr(a) for a in it.args]
             vt = I64
+            if isinstance(s.target, ast.Name):
+                self.bind(s.target.id, vt, s.lineno)
+        elif isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate" and len(it.args) in (1, 2):
+            lt = resolve(self.expr(it.args[0]))
+            if len(it.args) == 2:
+                self.expr(it.args[1])
+            if is_csr(lt):
+                vt = Span(resolve(lt.elem).elem)
+            else:
+                vt = U8 if lt in (STR_VIEW, BYTES_VIEW) else getattr(lt, "elem", UNKNOWN)
+            if isinstance(s.target, ast.Tuple) and len(s.target.elts) == 2:
+                if isinstance(s.target.elts[0], ast.Name):
+                    self.bind(s.target.elts[0].id, I64, s.lineno)
+                if isinstance(s.target.elts[1], ast.Name):
+                    self.bind(s.target.elts[1].id, vt, s.lineno)
+            elif isinstance(s.target, ast.Name):
+                self.bind(s.target.id, vt, s.lineno)
         else:
             lt = resolve(self.expr(it))
             if is_csr(lt):
                 vt = Span(resolve(lt.elem).elem)
             else:
                 vt = U8 if lt in (STR_VIEW, BYTES_VIEW) else getattr(lt, "elem", UNKNOWN)
-        if isinstance(s.target, ast.Name):
-            self.bind(s.target.id, vt, s.lineno)
+            if isinstance(s.target, ast.Name):
+                self.bind(s.target.id, vt, s.lineno)
         self.block(s.body)
 
     @staticmethod
@@ -1113,7 +1130,7 @@ class FuncInferer:
                 kw_ts = {k.arg: self.expr(k.value) for k in e.keywords if k.arg}
                 return self.local_call(mname, [rt] + arg_ts, kw_ts)
         if is_str(rt):
-            if attr == "find":
+            if attr in ("find", "rfind"):
                 return I64
             if attr in ("strip", "lstrip", "rstrip"):
                 return STR_VIEW

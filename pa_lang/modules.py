@@ -167,8 +167,13 @@ def _collect_local_bindings(fn: ast.FunctionDef) -> set[str]:
                             names.add(elt.id)
         elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
             names.add(n.target.id)
-        elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
-            names.add(n.target.id)
+        elif isinstance(n, ast.For):
+            if isinstance(n.target, ast.Name):
+                names.add(n.target.id)
+            elif isinstance(n.target, ast.Tuple):
+                for elt in n.target.elts:
+                    if isinstance(elt, ast.Name):
+                        names.add(elt.id)
     return names
 
 

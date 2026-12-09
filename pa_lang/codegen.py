@@ -886,7 +886,7 @@ class FnGen:
             if isinstance(rt, StructT) and f"{rt.name}__{attr}" in self.info.funcs:
                 self.local_call(e, f"{rt.name}__{attr}", prefix_args=(e.func.value,))
                 return
-            if is_str(rt) and attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+            if is_str(rt) and attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith"):
                 self.str_method(e)
                 return
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) \
@@ -1226,10 +1226,43 @@ class FnGen:
         self.b.position_at_end(eb)
 
     def s_For(self, s) -> None:
+        it = s.iter
+        if (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "enumerate"
+                and isinstance(s.target, ast.Tuple) and len(s.target.elts) == 2
+                and all(isinstance(e, ast.Name) for e in s.target.elts)
+                and len(it.args) in (1, 2)):
+            idx_slot, idx_vt = self.slots[s.target.elts[0].id]
+            val_slot, val_vt = self.slots[s.target.elts[1].id]
+            seq_ast = it.args[0]
+            start_v = self.coerce(self.value(it.args[1]), self.ty(it.args[1]), I64) if len(it.args) == 2 else ci(0, I64T)
+            if is_csr(self.ty(seq_ast)):
+                base = self.addr(seq_ast)
+                elem_t = resolve(self.ty(seq_ast).elem).elem
+                nrows = self.csr_nrows(base)
+                idx = self.alloca(I64T, "enum_row_i")
+                self.b.store(ci(0, I64T), idx)
+                def _bind_csr():
+                    cur = self.b.load(idx, typ=I64T)
+                    self.b.store(self.coerce(self.b.add(cur, start_v), I64, idx_vt), idx_slot)
+                    self.b.store(self.csr_row_view_val(base, elem_t, cur, s, check=False), val_slot)
+                self.loop(s, lambda: self.b.icmp_signed("<", self.b.load(idx, typ=I64T), nrows),
+                          _bind_csr,
+                          lambda: self.b.store(self.b.add(self.b.load(idx, typ=I64T), ci(1, I64T)), idx))
+                return
+            ptr, n, elem = self.seq_view(seq_ast)
+            idx = self.alloca(I64T, "enum_i")
+            self.b.store(ci(0, I64T), idx)
+            def _bind_seq():
+                cur = self.b.load(idx, typ=I64T)
+                self.b.store(self.coerce(self.b.add(cur, start_v), I64, idx_vt), idx_slot)
+                self.bind_elem(val_slot, val_vt, ptr, idx, elem)
+            self.loop(s, lambda: self.b.icmp_signed("<", self.b.load(idx, typ=I64T), n),
+                      _bind_seq,
+                      lambda: self.b.store(self.b.add(self.b.load(idx, typ=I64T), ci(1, I64T)), idx))
+            return
         if not isinstance(s.target, ast.Name):
             self.err("for-target must be a simple name", s)
         slot, vt = self.slots[s.target.id]
-        it = s.iter
         if (isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "parallel") \
                 or id(s) in self.parallel_top_loops:
             return self.for_parallel(s)
@@ -1283,8 +1316,13 @@ class FnGen:
                                 priv_names.add(elt.id)
             elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
                 priv_names.add(n.target.id)
-            elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
-                priv_names.add(n.target.id)
+            elif isinstance(n, ast.For):
+                if isinstance(n.target, ast.Name):
+                    priv_names.add(n.target.id)
+                elif isinstance(n.target, ast.Tuple):
+                    for elt in n.target.elts:
+                        if isinstance(elt, ast.Name):
+                            priv_names.add(elt.id)
             elif isinstance(n, ast.Name) and n.id in self.slots:
                 referenced.add(n.id)
         captured_names = sorted(n for n in referenced if n not in priv_names)
@@ -1905,7 +1943,7 @@ class FnGen:
                 return self.proccmd_method(e)
             if isinstance(rt, StructT) and f"{rt.name}__{f.attr}" in self.info.funcs:
                 return self.local_call(e, f"{rt.name}__{f.attr}", prefix_args=(f.value,))
-            if is_str(rt) and f.attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+            if is_str(rt) and f.attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith"):
                 return self.str_method(e)
             self.err(f"method call '.{f.attr}()' is not supported", e)
         name = f.id
@@ -2476,6 +2514,7 @@ class FnGen:
         fn_push = self.mg.get_map_fn("pa_sb_push", VOIDT, [PTR, PTR, I64T])
         fn_i64 = self.mg.get_map_fn("pa_sb_push_i64", VOIDT, [PTR, I64T])
         fn_f64 = self.mg.get_map_fn("pa_sb_push_f64", VOIDT, [PTR, F64T])
+        fn_f64_fix = self.mg.get_map_fn("pa_sb_push_f64_fixed", VOIDT, [PTR, F64T, I64T])
         fn_bool = self.mg.get_map_fn("pa_sb_push_bool", VOIDT, [PTR, I32T])
         for part in e.values:
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
@@ -2485,7 +2524,16 @@ class FnGen:
                     b.call(fn_push, [sb, gp, ci(len(raw), I64T)])
             elif isinstance(part, ast.FormattedValue):
                 vt = self.ty(part.value)
-                if is_str(vt):
+                fspec = ""
+                if (isinstance(part.format_spec, ast.JoinedStr)
+                        and len(part.format_spec.values) == 1
+                        and isinstance(part.format_spec.values[0], ast.Constant)
+                        and isinstance(part.format_spec.values[0].value, str)):
+                    fspec = part.format_spec.values[0].value.strip()
+                if len(fspec) >= 3 and fspec[0] == "." and fspec[-1] == "f" and fspec[1:-1].isdigit():
+                    prec = int(fspec[1:-1])
+                    b.call(fn_f64_fix, [sb, self.coerce(self.value(part.value), vt, F64), ci(prec, I64T)])
+                elif is_str(vt):
                     sv = self.view_of(part.value)
                     b.call(fn_push, [sb, b.extract_value(sv, 0), b.extract_value(sv, 1)])
                 elif vt == BOOL:
@@ -2586,6 +2634,10 @@ class FnGen:
             st = self.coerce(self.value(e.args[1]), self.ty(e.args[1]), I64) if len(e.args) == 2 else ci(0, I64T)
             fn = self.mg.get_map_fn("pa_bytes_find", I64T, [PTR, I64T, PTR, I64T, I64T])
             return b.call(fn, [sp, sn, np, nn, st])
+        if attr == "rfind" and len(e.args) == 1:
+            np, nn, _ = self.seq_view(e.args[0])
+            fn = self.mg.get_map_fn("pa_bytes_rfind", I64T, [PTR, I64T, PTR, I64T])
+            return b.call(fn, [sp, sn, np, nn])
         if attr in ("strip", "lstrip", "rstrip") and not e.args:
             mode = 0 if attr == "strip" else (1 if attr == "lstrip" else 2)
             out = self.alloca(VIEW, "strim")
