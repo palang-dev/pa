@@ -575,7 +575,7 @@ def _emit_vec_clone(src, ic, cg, vr, vty) -> int:
 
 def emit_vec_pop(src, ctx, ic, cg, recv_nid) -> int:
     vty = int(ic.expr_ty[recv_nid])
-    el_ty = vec_elem_ty(vty)
+    el_ty = TY_U8 if vty == TY_BYTES else vec_elem_ty(vty)
     vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=recv_nid)
     p_len = cg_next_reg(mut(cg))
     n_r = cg_next_reg(mut(cg))
@@ -704,7 +704,7 @@ def _cg_is_bce_safe(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
 
 
 def _emit_one_elem_ptr(src, ctx, ic, cg, vp, vty, recv_nid, idx_nid) -> int:
-    el_ty = seq_elem_ty(vty)
+    el_ty = TY_U8 if is_str_ty(vty) else seq_elem_ty(vty)
     ir_ = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=idx_nid)
     ir_ = cg_coerce(cg=mut(cg), r=ir_, from_ty=int(ic.expr_ty[idx_nid]), to_ty=TY_I64)
     if cg.dev_mode == 1 and _cg_is_bce_safe(src=src, ctx=ctx, ic=ic, cg=cg, recv_nid=recv_nid, idx_nid=idx_nid) == 0:
@@ -743,7 +743,7 @@ def emit_vec_elem_ptr(src, ctx, ic, cg, recv_nid, idx_nid) -> int:
         ex = int(ind.extra_start)
         for k in range(int(ind.extra_len)):
             cur_p = _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, recv_nid=recv_nid if k == 0 else -1, idx_nid=int(ctx.extra[ex + k]))
-            cur_ty = seq_elem_ty(cur_ty)
+            cur_ty = TY_U8 if is_str_ty(cur_ty) else seq_elem_ty(cur_ty)
         return cur_p
     return _emit_one_elem_ptr(src=src, ctx=ctx, ic=ic, cg=mut(cg), vp=cur_p, vty=cur_ty, recv_nid=recv_nid, idx_nid=idx_nid)
 
@@ -1349,7 +1349,7 @@ def _cast_target_ty(cname) -> int:
 
 def _emit_seq_ptr_len(src, ctx, ic, cg, nid, out_p, out_n) -> int:
     ty = int(ic.expr_ty[nid])
-    el_ty = seq_elem_ty(ty)
+    el_ty = TY_U8 if is_str_ty(ty) else seq_elem_ty(ty)
     vp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid)
     p0 = cg_next_reg(mut(cg))
     dp = cg_next_reg(mut(cg))

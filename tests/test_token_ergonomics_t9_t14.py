@@ -347,3 +347,34 @@ def main() -> int:
         )
         assert r.returncode == 0, f"{tgt} failed: {r.stderr}"
         assert out.read_bytes()[:4] == magic
+
+
+def test_bytes_subscript_assign_and_pop_3way(
+    pac_mini_env: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Regression: `Bytes[i] = u8(...)` uses `i8` GEP stride (not `i64`) and `Bytes.pop()` returns `u8`."""
+    src = tmp_path / "bytes_idx_pop.pa"
+    src.write_text(
+        """\
+from libpa.bytes import bytes_new
+
+def main() -> int:
+    b = bytes_new(16)
+    for i in range(8):
+        b.append(u8(0))
+    for i in range(8):
+        b[i] = u8(10 + i * 3)
+    b[2] += u8(5)
+    last = b.pop()
+    acc = 0
+    for i in range(len(b)):
+        acc = acc * 100 + int(b[i])
+    print(int(last), len(b), acc)
+    return 0
+""",
+        encoding="utf-8",
+    )
+    outs = _build_and_run_3way(pac_mini_env, src, tmp_path, "bidxpop")
+    # b = [10, 13, 21, 19, 22, 25, 28], popped = 31
+    assert outs["fast"] == "31 7 10132119222528\n"
+

@@ -1017,7 +1017,7 @@ def _infer_builtin_call(ic, cname, nargs, arg_tys) -> int:
 
 def _infer_method_call(recv_ty, meth) -> int:
     if meth == "pop":
-        return vec_elem_ty(recv_ty)
+        return TY_U8 if recv_ty == TY_BYTES else vec_elem_ty(recv_ty)
     if meth == "has" or meth == "delete":
         return TY_BOOL
     if meth == "get" or meth == "val_at":
@@ -1162,7 +1162,7 @@ def _infer_subscript(src, ctx, ic, fn_idx, nd, changed_box) -> int:
         ex = int(sub.extra_start)
         for k in range(int(sub.extra_len)):
             infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(ctx.extra[ex + k]), changed_box=mut(changed_box))
-            cur = seq_elem_ty(cur)
+            cur = TY_U8 if is_str_ty(cur) else seq_elem_ty(cur)
         return cur
     infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=int(nd.b), changed_box=mut(changed_box))
     if is_str_ty(bt):
