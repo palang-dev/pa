@@ -32,6 +32,18 @@ RUNTIME_CORE_C = PKG_DIR / "runtime_core.c"
 RUNTIME_STDLIB_C = PKG_DIR / "runtime_stdlib.c"
 STDLIB_DIR = PKG_DIR / "stdlib"
 
+
+def _resolve_bootstrap_dir() -> Path | None:
+    """Return the native compiler source dir from `PA_BOOTSTRAP_DIR` or legacy `bootstrap/`."""
+    env_dir = os.environ.get("PA_BOOTSTRAP_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir).expanduser().resolve()
+        if (p / "pac_mini.pa").is_file():
+            return p
+    if PAC_MINI_PA.is_file():
+        return BOOTSTRAP_DIR
+    return None
+
 _IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
@@ -42,9 +54,10 @@ def _default_cache_dir() -> Path:
     return Path.home() / ".cache" / "pa-lang"
 
 
-def _bootstrap_fingerprint() -> str:
+def _bootstrap_fingerprint(bdir: Path | None = None) -> str:
+    root = bdir or _resolve_bootstrap_dir() or BOOTSTRAP_DIR
     h = hashlib.sha256()
-    for p in sorted(BOOTSTRAP_DIR.glob("*.pa")):
+    for p in sorted(root.glob("*.pa")):
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
         h.update(p.read_bytes())
@@ -195,12 +208,14 @@ def pac_mini_status(cache_dir: Path | None = None) -> dict:
                 return {"enabled": True, "source": "pa-toolchain", "path": str(bp), "fast_backend_host": fast_host}
     except Exception:
         pass
-    if PAC_MINI_PA.is_file():
+    bdir = _resolve_bootstrap_dir()
+    if bdir is not None:
+        pac_mini_pa = bdir / "pac_mini.pa"
         cdir = cache_dir or _default_cache_dir()
-        cached = cdir / f"pac_mini-{_bootstrap_fingerprint()}"
+        cached = cdir / f"pac_mini-{_bootstrap_fingerprint(bdir)}"
         if cached.is_file() and os.access(cached, os.X_OK):
             return {"enabled": True, "source": "cache", "path": str(cached), "fast_backend_host": fast_host}
-        return {"enabled": True, "source": "source-buildable", "path": str(PAC_MINI_PA), "fast_backend_host": fast_host}
+        return {"enabled": True, "source": "source-buildable", "path": str(pac_mini_pa), "fast_backend_host": fast_host}
     return {"enabled": True, "source": "unavailable", "path": None, "fast_backend_host": fast_host}
 
 
@@ -223,14 +238,16 @@ def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: b
                 return bp
     except Exception:
         pass
-    if not PAC_MINI_PA.is_file():
+    bdir = _resolve_bootstrap_dir()
+    if bdir is None:
         return None
+    pac_mini_pa = bdir / "pac_mini.pa"
     cdir = cache_dir or _default_cache_dir()
     try:
         cdir.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
-    fp = _bootstrap_fingerprint()
+    fp = _bootstrap_fingerprint(bdir)
     cached = cdir / f"pac_mini-{fp}"
     if cached.is_file() and os.access(cached, os.X_OK):
         return cached
@@ -251,7 +268,7 @@ def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: b
                         "fast",
                         "--stdlib",
                         str(STDLIB_DIR),
-                        str(PAC_MINI_PA),
+                        str(pac_mini_pa),
                         "-o",
                         str(tmp_out),
                     ],
@@ -274,7 +291,7 @@ def find_or_build_pac_mini(cache_dir: Path | None = None, *, build_if_missing: b
     from .build import compile_pa
 
     try:
-        built = Path(compile_pa(str(PAC_MINI_PA), out=str(tmp_out), mode="prod"))
+        built = Path(compile_pa(str(pac_mini_pa), out=str(tmp_out), mode="prod"))
         os.replace(built, cached)
         _prune_cached_pac_mini(cdir)
         return cached

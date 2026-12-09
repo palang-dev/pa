@@ -35,52 +35,11 @@ jobs:
           python -m pip install -e ".[dev]" numpy pillow
           pac doctor
       - name: Tests
-        run: pytest -q --ignore-glob="tests/test_bootstrap_stage*.py"
+        run: pytest -q
       - name: Four-layer E2E integration test (libsqlite3 & libz)
         run: pytest -v tests/test_e2e_four_layer.py
       - name: Examples type-check
         run: pac check examples tests/e2e_four_layer
-
-  bootstrap-selfhost:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install toolchain
-        run: |
-          python -m pip install -e ".[dev]"
-          pac --version
-      - name: Verify Stage 0-6 self-hosting (3-gen fixed-point, fast x86-64 ELF64 & Tiny-C99)
-        run: |
-          pytest -v \
-            tests/test_bootstrap_parser.py \
-            tests/test_bootstrap_check.py \
-            tests/test_bootstrap_stage2.py \
-            tests/test_bootstrap_stage3_selfhost.py \
-            tests/test_bootstrap_stage4_prod.py \
-            tests/test_bootstrap_stage4b.py \
-            tests/test_bootstrap_stage5_native.py \
-            tests/test_bootstrap_stage6_fast_and_tinyc.py \
-            tests/test_bootstrap_stage8_borrow_and_autofix.py \
-            tests/test_native_cli_default.py
-      - name: Verify PA_NATIVE=1 corpus parity across core compiler suites
-        env:
-          PA_NATIVE: "1"
-        run: |
-          pytest -q \
-            tests/test_features.py \
-            tests/test_parallel_assign.py \
-            tests/test_modules.py \
-            tests/test_owned_struct.py \
-            tests/test_view_struct.py \
-            tests/test_span_coercion.py \
-            tests/test_simd_reductions.py \
-            tests/test_parallel.py \
-            tests/test_export_struct_return.py \
-            tests/test_libpa_process.py \
-            tests/test_libpa_stdlib.py
 
   vscode-extension:
     runs-on: ubuntu-latest

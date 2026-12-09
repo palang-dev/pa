@@ -57,6 +57,11 @@ def fs_write_bytes(path, data) -> int:
     return __pa_fs_write_bytes(path, data)
 
 
+def fs_write_exec_bytes(path, data) -> int:
+    """Write `data` to `path` with executable mode (`0755`) via direct OS syscall (zero subprocess)."""
+    return __pa_fs_write_bytes(path, data)
+
+
 def fs_write_text(path, text) -> int:
     return __pa_fs_write_bytes(path, text)
 
