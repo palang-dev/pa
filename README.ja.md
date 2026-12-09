@@ -113,12 +113,11 @@ pac run --mode prod hello.pa   # prod モード：AOT LLVM -O2 最適化
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（21 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`、`pac sig libpa.json` で API 参照可）。
-- **Python 不要セルフホストコンパイラバックエンド（`bootstrap/pac_mini.pa`、3世代ビット一致固定点、ピーク RSS `< 100 MB`）**：POSIX 環境の純 Pa 向け `check`/`run`/`build`/`test`/`sig`/`init` は標準で `pac_mini` 高速パスを使用します（同梱 `pa-toolchain` LLVM 連携、ゼロ libc `--backend fast` / `--target` クロス出力に対応、`.paw` ブリッジ時は自動的に Python バックエンドへフォールバック、`--python-backend` または `PA_NATIVE=0` で切替可。単体 POSIX 配布物は `scripts/build_standalone_pac.py` で生成できます）：
+- **同梱 [`libpa.*` ネイティブ標準ライブラリ](https://palang.dev/ja/libpa.html#stdlib)で Python 不要の単体バイナリを構築**（22 モジュール：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`/`nn`、`pac sig libpa.json` で API 参照可）。
+- **外部ネイティブコンパイラ連携フック（`PA_NATIVE_BIN` / `pa-toolchain`）**：オープンソース版 `pac` CLI は標準でリファレンス Python フロントエンド＋同梱軽量 LLVM `-O2` バックエンドを内蔵しており、`PA_NATIVE_BIN` またはオプションの `pa-toolchain` を指定すると純 `.pa` の `check`/`run`/`build`/`test`/`sig`/`init` を外部ネイティブエンジンへ透過的にルーティングします（`.paw` ブリッジ時や `--python-backend` / `PA_NATIVE=0` 指定時は Python/LLVM バックエンドへ自動フォールバック）：
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode auto hello.pa -o hello
-  pac build --target aarch64-linux hello.pa -o hello_arm64
+  pac check hello.pa && pac build --mode prod hello.pa -o hello
   ```
 - **AI コーディングスキル導入と構造化自己修復チェック**：
   ```bash
@@ -148,13 +147,12 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/)、同梱軽量 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 障害/出力コア、pthread/Win32 プール、組込み CPython .paw ブリッジ
 │   ├── runtime_interop.h                  # 双方向ゼロコピー Buffer Protocol・__array_interface__ v3・DLPack（PaBuffer/PaCSR）
-│   ├── runtime_stdlib.c, stdlib/libpa/    # 同梱 Python 不要ネイティブ標準ライブラリ（20 .pa モジュール + runtime/std_*.c）
-│   ├── cli.py, native_backend.py          # `pac` CLI（build/run/check/test/sig/init/doctor/bundle/skill）と既定セルフホスト連携
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 同梱 Python 不要ネイティブ標準ライブラリ（22 .pa モジュール + runtime/std_*.c）
+│   ├── cli.py, native_backend.py          # `pac` CLI（build/run/check/test/sig/init/doctor/bundle/skill）と外部ネイティブ連携フック
 │   ├── doctor.py, skills_cmd.py           # 環境診断・バンドル配布・AI スキルインストーラ
 │   ├── lsp_server.py                      # 自動リロード対応 LSP サーバー（インレイヒント、ホバーメモリ監査カード）
 │   ├── pa/                                # Python Fast Lane（`from pa_lang import pa` + 0700 隔離キャッシュ）
 │   └── skills/                            # wheel 同梱の英語単一ソース SKILL.md アセット
-├── bootstrap/                             # 純 Pa セルフホストコンパイラ（`pac_mini.pa`、3世代ビット一致固定点）
 ├── scripts/                               # 軽量 LLVM ビルダー、wheel サイズ検証、サイト／診断／多言語ビルドスクリプト
 ├── skills/                                # AI Skills ソース（pa-coder, pa-py, py-to-pa, cpp-to-pa, core_cheatsheet, rules/）
 ├── vscode-pa/                             # VS Code 拡張（TextMate 文法、LSP クライアント、文法テスト）

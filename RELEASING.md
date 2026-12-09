@@ -6,15 +6,13 @@ One version number, kept in sync by `tests/test_release.py`:
 ## Checklist
 1. Update `CHANGELOG.md` (new `## [x.y.z] - date` section) and bump both version strings.
 2. `pytest -q`, `python benchmarks/native_cli_bench.py --runs 3`, and `(cd vscode-pa && npm test)` must be green.
-3. Build and verify the split PyPI distributions (and optional standalone zero-Python `pac_mini` bundle):
+3. Build and verify the split PyPI distributions:
    ```bash
    pip install -e ".[dev,release]"
    rm -rf dist
    python scripts/build_distributions.py --target all-pure --output dist
    python scripts/check_wheel_size.py dist/pa_compiler_core-*.whl --max-mb 5 --forbid-binaries
    twine check dist/*
-   # Optional standalone zero-Python POSIX prefix (`bin/pac_mini` + `share/pa/`):
-   python scripts/build_standalone_pac.py --output dist/pac-standalone
    (cd vscode-pa && npm ci && npx @vscode/vsce package -o ../dist/pa-lang-x.y.z.vsix)
    ```
 4. Dry run on TestPyPI, then a clean-venv smoke test:

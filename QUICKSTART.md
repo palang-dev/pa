@@ -19,8 +19,8 @@ pip install pa-compiler
 # 2. Pure-Python, zero-binary install (~350 KB; uses system clang/gcc or optional `[llvmlite]`):
 # pip install pa-compiler-core
 
-# 3. Standalone zero-Python POSIX prefix (`bin/pac_mini` + `share/pa/`, from a source checkout):
-# python3 scripts/build_standalone_pac.py --output ~/.local
+# 3. Optional external native compiler backend hook (if a prebuilt `pac_mini` binary is available):
+# export PA_NATIVE_BIN=/path/to/pac_mini
 
 pac doctor
 pac skill --install claude     # also: cursor, codex, copilot, antigravity
