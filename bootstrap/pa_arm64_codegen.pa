@@ -90,6 +90,7 @@ from pa_ast import (
     ND_BOOL,
     ND_BOOLOP,
     ND_BREAK,
+    ND_BYTES,
     ND_CALL,
     ND_COMPARE,
     ND_CONTINUE,
@@ -150,6 +151,7 @@ from pa_infer import (
     TY_VEC_BASE,
     TY_VOID,
     eval_ord_lit,
+    fn_sym_name,
     is_float_ty,
     is_int_ty,
     is_span_ty,
@@ -158,6 +160,7 @@ from pa_infer import (
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    lookup_struct_method,
     parse_pa_int,
     seq_elem_ty,
     vec_elem_ty,
@@ -567,6 +570,9 @@ def _a64_is_fast_call(src, ctx, ic, nd) -> bool:
         return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 8
     if int(cal.tag) == ND_ATTR:
         meth = _a64_ts(src, ctx, int(cal.tok_idx))
+        rty = int(ic.expr_ty[int(cal.a)])
+        if is_struct_ty(rty) and lookup_struct_method(src=src, ic=ic, st_id=rty - TY_STRUCT_BASE, meth=meth) >= 0:
+            return int(nd.extra_len) <= 7
         return meth == "append" or meth == "pop" or meth == "clear"
     return False
 
@@ -613,7 +619,7 @@ def _a64_is_fast_expr_list(src, ctx, ic, nd) -> bool:
 
 
 def _a64_is_fast_leaf(tg) -> bool:
-    return tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_NAME
+    return tg == ND_INT or tg == ND_FLOAT or tg == ND_BOOL or tg == ND_STR or tg == ND_BYTES or tg == ND_NAME
 
 
 def _a64_is_fast_pair(src, ctx, ic, a, b) -> bool:
@@ -744,6 +750,56 @@ def can_arm64_fast_compile(src, ctx, ic, uses_stdlib) -> int:
     return 1
 
 
+def explain_arm64_fast_reject(src, ctx, ic) -> String:
+    """Return a concise diagnostic explaining why the ARM64 fast backend rejected a program."""
+    sb = sb_new(96)
+    if not sym_has(ic.fn_map, "main"):
+        sb_push(mut(sb), "missing main()")
+        return sb_to_str(sb)
+    reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
+    for fi in range(len(ic.funcs)):
+        if reach[fi] == 0:
+            continue
+        sig = ic.funcs[fi]
+        fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+        if len(_a64_simd_rt_name_for_fn(ic=ic, cnm=fnm, fi=fi)) > 0:
+            continue
+        if int(sig.param_len) > 8 or not _a64_is_fast_ty(ic, int(sig.ret_ty)):
+            sb_push(mut(sb), "unsupported signature in ")
+            sb_push(mut(sb), fnm)
+            return sb_to_str(sb)
+        for j in range(int(sig.param_len)):
+            if not _a64_is_fast_ty(ic, int(ic.params[int(sig.param_start) + j].ty)):
+                sb_push(mut(sb), "unsupported param type in ")
+                sb_push(mut(sb), fnm)
+                return sb_to_str(sb)
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        ex = int(fnd.extra_start) + pc
+        for k in range(int(fnd.extra_len) - pc):
+            st = ctx.nodes[int(ctx.extra[ex + k])]
+            if not _a64_is_fast_stmt(src=src, ctx=ctx, ic=ic, nd=st):
+                sb_push(mut(sb), "unsupported stmt in ")
+                sb_push(mut(sb), fnm)
+                if int(st.tok_idx) >= 0:
+                    sb_push(mut(sb), " line ")
+                    sb_push_int(mut(sb), int(ctx.toks[int(st.tok_idx)].line))
+                return sb_to_str(sb)
+    for loc in ic.locals:
+        lfi = int(loc.fn_idx)
+        if reach[lfi] == 1:
+            lsig = ic.funcs[lfi]
+            lfnm = src[int(lsig.name_start):int(lsig.name_start) + int(lsig.name_len)]
+            if len(_a64_simd_rt_name_for_fn(ic=ic, cnm=lfnm, fi=lfi)) > 0:
+                continue
+            if not _a64_is_fast_ty(ic, int(loc.ty)):
+                sb_push(mut(sb), "unsupported local type in ")
+                sb_push(mut(sb), lfnm)
+                return sb_to_str(sb)
+    sb_push(mut(sb), "unsupported feature")
+    return sb_to_str(sb)
+
+
 def _a64_alloc_slot(cg, name, ty) -> int:
     if sym_has(cg.var_off, name):
         return sym_get(cg.var_off, name)
@@ -770,7 +826,11 @@ def _a64_coerce_x0(b, from_ty, to_ty) -> void:
 
 def _a64_unescape_ro(b, raw) -> Vec[int]:
     start = len(b.rodata)
-    i = 1
+    i = 0
+    if len(raw) >= 3 and (int(raw[0]) == 98 or int(raw[0]) == 66):
+        i = 1
+    if i < len(raw) and (int(raw[i]) == 34 or int(raw[i]) == 39):
+        i = i + 1
     end = len(raw) - 1
     while i < end:
         c = int(raw[i])
@@ -1145,9 +1205,51 @@ def _a64_emit_builtin_io_simd(src, ctx, ic, cg, cnm, ex, nargs) -> int:
     return 0
 
 
+def _a64_emit_struct_method(src, ctx, ic, cg, nd, recv_nid, st_id, meth) -> void:
+    mfi = lookup_struct_method(src=src, ic=ic, st_id=st_id, meth=meth)
+    if mfi < 0:
+        return
+    msig = ic.funcs[mfi]
+    pcount = int(msig.param_len)
+    ps = int(msig.param_start)
+    ordered = [0] * 0
+    for _ in range(pcount):
+        ordered.append(-1)
+    ordered[0] = recv_nid
+    ex = int(nd.extra_start)
+    pos_i = 1
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and0 = ctx.nodes[aid]
+        if int(and0.tag) == ND_KW_ARG:
+            knm = _a64_ts(src, ctx, int(and0.tok_idx))
+            for pj in range(1, pcount):
+                pr = ic.params[ps + pj]
+                if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == knm:
+                    ordered[pj] = int(and0.a)
+                    break
+        else:
+            if pos_i < pcount:
+                ordered[pos_i] = aid
+            pos_i = pos_i + 1
+    for j in range(pcount):
+        emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=ordered[j])
+        a64_push(mut(cg.buf), A64_X0)
+    k = pcount - 1
+    while k >= 0:
+        a64_pop(mut(cg.buf), k)
+        k = k - 1
+    cnm_s = fn_sym_name(src, ic, mfi)
+    a64_bl_name(mut(cg.buf), cnm_s[0:len(cnm_s)])
+
+
 def _a64_emit_method(src, ctx, ic, cg, nd) -> void:
     cal = ctx.nodes[int(nd.a)]
     meth = _a64_ts(src, ctx, int(cal.tok_idx))
+    rty = int(ic.expr_ty[int(cal.a)])
+    if is_struct_ty(rty):
+        _a64_emit_struct_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), nd=nd, recv_nid=int(cal.a), st_id=rty - TY_STRUCT_BASE, meth=meth)
+        return
     emit_a64_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
     if meth == "append":
         a64_push(mut(cg.buf), A64_X0)
@@ -1385,7 +1487,7 @@ def emit_a64_expr(src, ctx, ic, cg, nid) -> void:
     if tg == ND_FLOAT:
         a64_mov_ri(mut(cg.buf), A64_X0, _a64_f64_bits(str_parse_f64(_a64_ts(src, ctx, int(nd.tok_idx)))))
         return
-    if tg == ND_STR:
+    if tg == ND_STR or tg == ND_BYTES:
         info = _a64_unescape_ro(mut(cg.buf), _a64_ts(src, ctx, int(nd.tok_idx)))
         a64_adr_ro(mut(cg.buf), A64_X0, info[0])
         a64_mov_ri(mut(cg.buf), A64_X1, info[1])
@@ -1916,8 +2018,8 @@ def emit_a64_block(src, ctx, ic, cg, ex_start, ex_len) -> void:
 
 def _a64_emit_func(src, ctx, ic, cg, fi) -> void:
     sig = ic.funcs[fi]
-    fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
-    sym_set(mut(cg.buf.fn_offs), fnm, len(cg.buf.code))
+    fnm_s = fn_sym_name(src, ic, fi)
+    sym_set(mut(cg.buf.fn_offs), fnm_s[0:len(fnm_s)], len(cg.buf.code))
     sym_clear(mut(cg.var_off))
     sym_clear(mut(cg.var_ty))
     opt_analyze_func_into(src=src, ctx=ctx, ic=ic, fi=fi, opt=mut(cg.opt))

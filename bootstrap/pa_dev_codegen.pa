@@ -107,6 +107,7 @@ from pa_infer import (
     TY_VEC_BASE,
     TY_VOID,
     eval_ord_lit,
+    fn_sym_name,
     is_float_ty,
     is_int_ty,
     is_map_ty,
@@ -115,6 +116,7 @@ from pa_infer import (
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    lookup_struct_method,
     map_val_ty,
     parse_pa_int,
     vec_elem_ty,
@@ -616,11 +618,48 @@ def _emit_dev_str_method(src, ctx, ic, dcg, nd, meth, recv_nid) -> void:
         x64_call_name(mut(dcg.buf), "__rt_str_affix")
 
 
+def _emit_dev_struct_method(src, ctx, ic, dcg, nd, recv_nid, st_id, meth) -> void:
+    mfi = lookup_struct_method(src=src, ic=ic, st_id=st_id, meth=meth)
+    if mfi < 0:
+        return
+    msig = ic.funcs[mfi]
+    pcount = int(msig.param_len)
+    ps = int(msig.param_start)
+    ordered = [0] * 0
+    for _ in range(pcount):
+        ordered.append(-1)
+    ordered[0] = recv_nid
+    ex = int(nd.extra_start)
+    pos_i = 1
+    for i in range(int(nd.extra_len)):
+        aid = int(ctx.extra[ex + i])
+        and0 = ctx.nodes[aid]
+        if int(and0.tag) == ND_KW_ARG:
+            knm = _ts(src, ctx, int(and0.tok_idx))
+            for pj in range(1, pcount):
+                pr = ic.params[ps + pj]
+                if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == knm:
+                    ordered[pj] = int(and0.a)
+                    break
+        else:
+            if pos_i < pcount:
+                ordered[pos_i] = aid
+            pos_i = pos_i + 1
+    cnm_s = fn_sym_name(src, ic, mfi)
+    cnm = cnm_s[0:len(cnm_s)]
+    if _try_emit_direct_call(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm) == 1:
+        return
+    _emit_dev_user_call_core(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), ordered=ordered, cnm=cnm, free_sv_arg=-1)
+
+
 def _emit_dev_method_call(src, ctx, ic, dcg, nd) -> void:
     cal = ctx.nodes[int(nd.a)]
     ex = int(nd.extra_start)
     meth = _ts(src, ctx, int(cal.tok_idx))
     recv_ty = int(ic.expr_ty[int(cal.a)])
+    if is_struct_ty(recv_ty):
+        _emit_dev_struct_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, recv_nid=int(cal.a), st_id=recv_ty - TY_STRUCT_BASE, meth=meth)
+        return
     if is_map_ty(recv_ty):
         _emit_dev_map_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_ty=recv_ty)
         return
@@ -630,12 +669,23 @@ def _emit_dev_method_call(src, ctx, ic, dcg, nd) -> void:
     if recv_ty == TY_PROC_CMD:
         _emit_dev_proc_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_nid=int(cal.a))
         return
-    if is_str_ty(recv_ty) and meth != "append" and meth != "pop" and meth != "clear":
+    if is_str_ty(recv_ty) and meth != "append" and meth != "pop" and meth != "clear" and meth != "write":
         _emit_dev_str_method(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nd=nd, meth=meth, recv_nid=int(cal.a))
         return
     is_u8 = _is_byte_seq_ty(recv_ty)
     emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=int(cal.a))
-    if meth == "append":
+    if meth == "write":
+        val_nid = int(ctx.extra[ex])
+        if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=val_nid):
+            x64_mov_rr(mut(dcg.buf), RDI, RAX)
+            _load_direct_arg(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=val_nid, dst_reg=RSI)
+        else:
+            x64_push(mut(dcg.buf), RAX)
+            emit_dev_expr(src=src, ctx=ctx, ic=ic, dcg=mut(dcg), nid=val_nid)
+            x64_mov_rr(mut(dcg.buf), RSI, RAX)
+            x64_pop(mut(dcg.buf), RDI)
+        x64_call_name(mut(dcg.buf), "__rt_sb_push")
+    elif meth == "append":
         val_nid = int(ctx.extra[ex])
         if _is_direct_arg(src=src, ctx=ctx, ic=ic, dcg=dcg, nid=val_nid):
             x64_mov_rr(mut(dcg.buf), RDI, RAX)

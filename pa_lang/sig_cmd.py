@@ -22,6 +22,16 @@ def _fmt_ann(node: Optional[ast.AST]) -> str:
     return ast.unparse(node) if node is not None else "any"
 
 
+def _doc_summary(node: ast.AST) -> str:
+    doc = ast.get_docstring(node)
+    if not doc:
+        return ""
+    first = " ".join(doc.strip().splitlines()[0].split())
+    if len(first) > 84:
+        first = first[:81].rstrip() + "..."
+    return first
+
+
 def _extract_pa_symbols(path: Path, search_dirs: list[str]) -> list[dict]:
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src, str(path))
@@ -41,7 +51,11 @@ def _extract_pa_symbols(path: Path, search_dirs: list[str]) -> list[dict]:
                 if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
             ]
             sig = f"@struct {node.name} {{ {', '.join(fields)} }}"
-            symbols.append({"kind": "struct", "name": node.name, "line": node.lineno, "signature": sig})
+            item = {"kind": "struct", "name": node.name, "line": node.lineno, "signature": sig}
+            doc = _doc_summary(node)
+            if doc:
+                item["doc"] = doc
+            symbols.append(item)
         elif isinstance(node, ast.FunctionDef):
             if node.name.startswith("_"):
                 continue
@@ -68,7 +82,11 @@ def _extract_pa_symbols(path: Path, search_dirs: list[str]) -> list[dict]:
             else:
                 ret = "void"
             sig = f"{prefix}def {node.name}({', '.join(params)}) -> {ret}"
-            symbols.append({"kind": "function", "name": node.name, "line": node.lineno, "signature": sig})
+            item = {"kind": "function", "name": node.name, "line": node.lineno, "signature": sig}
+            doc = _doc_summary(node)
+            if doc:
+                item["doc"] = doc
+            symbols.append(item)
     return symbols
 
 
@@ -81,7 +99,11 @@ def _extract_paw_symbols(path: Path) -> list[dict]:
             params = [f"{a.arg}: {_fmt_ann(a.annotation)}" for a in node.args.args]
             ret = _fmt_ann(node.returns) if node.returns is not None else "void"
             sig = f"def {node.name}({', '.join(params)}) -> {ret}"
-            symbols.append({"kind": "paw_function", "name": node.name, "line": node.lineno, "signature": sig})
+            item = {"kind": "paw_function", "name": node.name, "line": node.lineno, "signature": sig}
+            doc = _doc_summary(node)
+            if doc:
+                item["doc"] = doc
+            symbols.append(item)
     return symbols
 
 
@@ -127,5 +149,6 @@ def format_signatures(entries: list[dict], as_json: bool = False) -> str:
     for entry in entries:
         lines.append(f"# {entry['module']}.{entry['kind']} ({entry['file']})")
         for sym in entry["symbols"]:
-            lines.append(sym["signature"])
+            doc = sym.get("doc")
+            lines.append(f"{sym['signature']}  # {doc}" if doc else sym["signature"])
     return "\n".join(lines)

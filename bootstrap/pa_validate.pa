@@ -267,7 +267,7 @@ def is_list_mutator(name) -> bool:
         return True
     if name == "sort" or name == "reverse" or name == "reserve" or name == "set" or name == "delete":
         return True
-    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte":
+    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte" or name == "write":
         return True
     return name == "arg" or name == "cwd" or name == "env" or name == "stdin" or name == "timeout_ms" or name == "max_output"
 
@@ -384,6 +384,22 @@ def collect_decls(src, ctx, vctx) -> void:
                 param_count=nd.a,
                 mut_mask=0,
             ))
+        elif int(nd.tag) == ND_STRUCT_DEF and (vctx.dec_map.get(sid, 0) & DEC_STRUCT) != 0:
+            sex = int(nd.extra_start)
+            for j in range(int(nd.extra_len)):
+                cid = int(ctx.extra[sex + j])
+                cnd = ctx.nodes[cid]
+                if int(cnd.tag) == ND_FUNC_DEF:
+                    mt = ctx.toks[int(cnd.tok_idx)]
+                    fidx = len(vctx.funcs)
+                    vctx.funcs.append(FuncMeta(
+                        node_id=int32(cid),
+                        name_start=mt.start,
+                        name_len=mt.length,
+                        dec_flags=int32(vctx.dec_map.get(cid, 0)),
+                        param_count=cnd.a,
+                        mut_mask=0,
+                    ))
 
 
 def mark_target_mut(src, ctx, fn_nid, tgt_nid, mask) -> int:
@@ -450,9 +466,34 @@ def direct_mut_mask(src, ctx, fn_nid) -> int:
     return mask
 
 
+def _record_struct_method_mut_edges(src, ctx, vctx, fi, fn_nid, cal, e_caller, e_callee, e_cp, e_rp) -> void:
+    rt = root_name_tok(ctx, int(cal.a))
+    if rt < 0:
+        return
+    caller_pi = param_index_of(src=src, ctx=ctx, fn_nid=fn_nid, name=tok_text(src=src, ctx=ctx, tok_idx=rt))
+    if caller_pi < 0 or caller_pi >= 62:
+        return
+    mnm = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
+    for cidx in range(len(vctx.funcs)):
+        fm = vctx.funcs[cidx]
+        fnm = src[int(fm.name_start):int(fm.name_start) + int(fm.name_len)]
+        if fnm != mnm or int(fm.param_count) < 1:
+            continue
+        cfn = ctx.nodes[int(fm.node_id)]
+        p0 = ctx.nodes[int(ctx.extra[int(cfn.extra_start)])]
+        if tok_text(src=src, ctx=ctx, tok_idx=int(p0.tok_idx)) == "self":
+            e_caller.append(int32(fi))
+            e_callee.append(int32(cidx))
+            e_cp.append(int32(0))
+            e_rp.append(int32(caller_pi))
+
+
 def _record_mut_call_edges(src, ctx, vctx, fi, fn_nid, call_nid, e_caller, e_callee, e_cp, e_rp) -> void:
     nd = ctx.nodes[call_nid]
     cal = ctx.nodes[int(nd.a)]
+    if int(cal.tag) == ND_ATTR:
+        _record_struct_method_mut_edges(src=src, ctx=ctx, vctx=vctx, fi=fi, fn_nid=fn_nid, cal=cal, e_caller=mut(e_caller), e_callee=mut(e_callee), e_cp=mut(e_cp), e_rp=mut(e_rp))
+        return
     if int(cal.tag) != ND_NAME:
         return
     cname = tok_text(src=src, ctx=ctx, tok_idx=int(cal.tok_idx))
@@ -996,6 +1037,13 @@ def check_struct_node(src, ctx, vctx, sid) -> void:
         tg = int(cnd.tag)
         if tg == ND_ANN_ASSIGN:
             check_ann_expr(src=src, ctx=ctx, vctx=mut(vctx), ann_nid=int(cnd.b))
+        elif tg == ND_FUNC_DEF:
+            if (vctx.dec_map.get(cid, 0) & DEC_EXPORT) != 0 or int(cnd.a) < 1:
+                emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=cid, code_id=DG_E003, is_err=1, val_a=0)
+            else:
+                p0 = ctx.nodes[int(ctx.extra[int(cnd.extra_start)])]
+                if tok_text(src=src, ctx=ctx, tok_idx=int(p0.tok_idx)) != "self":
+                    emit_node_diag(vctx=mut(vctx), ctx=ctx, nid=cid, code_id=DG_E003, is_err=1, val_a=0)
         elif tg == ND_EXPR_STMT and int(ctx.nodes[int(cnd.a)].tag) == ND_STR:
             pass
         else:

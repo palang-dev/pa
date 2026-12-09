@@ -42,7 +42,8 @@ from libpa.process import (
 from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str, str_parse_i64
 from libpa.time import now_ns
 from pa_arm64_asm import A64_OS_LINUX, A64_OS_MACOS
-from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile
+from pa_arm64_codegen import build_dev_fast_arm64, can_arm64_fast_compile, explain_arm64_fast_reject
+from pa_dev_check import explain_dev_fast_reject
 from pa_ast import ND_ATTR, ND_CALL, ND_COMPARE, ND_FOR, ND_FSTR, ND_IF, ND_NAME, ND_WHILE
 from pa_autofix import autofix_source, autofix_temp_raii
 from pa_borrow import check_borrow_safety, collect_entry_e072_keys
@@ -756,7 +757,14 @@ def _try_fast_compile(opts, loaded, pctx, ic, out_path) -> int:
         tos = A64_OS_MACOS if tgt == 3 else A64_OS_LINUX
         return build_dev_fast_arm64(src=loaded.merged_src, ctx=pctx, ic=ic, out_path=out_path, target_os=tos)
     if bm == 1 or has_explicit_target:
-        write_stderr("pac_mini: --backend fast does not support this program (use --backend llvm or auto)\n")
+        write_stderr("pac_mini: --backend fast does not support this program (")
+        if tgt == 1:
+            why_x = explain_dev_fast_reject(src=loaded.merged_src, ctx=pctx, ic=ic)
+            write_stderr(why_x)
+        else:
+            why_a = explain_arm64_fast_reject(src=loaded.merged_src, ctx=pctx, ic=ic)
+            write_stderr(why_a)
+        write_stderr("; use --backend llvm or auto)\n")
         return 2
     _trace_route("pac_mini: route=tier2_llvm (reason=fast_unsupported_fallback)\n")
     return -1

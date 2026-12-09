@@ -60,6 +60,7 @@ from pa_infer import (
     TY_U8,
     TY_UNK,
     TY_VOID,
+    fn_sym_name,
     is_handle_ty,
     is_map_ty,
     is_owned_ty,
@@ -1092,7 +1093,8 @@ def _emit_func_locals(src, ic, cg, fn_idx) -> void:
 
 def emit_function(src, ctx, ic, cg, fn_idx) -> void:
     sig = ic.funcs[fn_idx]
-    fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+    fnm_s = fn_sym_name(src, ic, fn_idx)
+    fnm = fnm_s[0:len(fnm_s)]
     ps = int(sig.param_start)
     pcount = int(sig.param_len)
     rty = int(sig.ret_ty)

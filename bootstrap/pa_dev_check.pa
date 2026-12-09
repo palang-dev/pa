@@ -5,6 +5,7 @@ can inspect eligibility, SIMD dispatch, inline eligibility, and runtime demand
 without loading the full x86-64 machine-code emitter.
 """
 
+from libpa.string import sb_new, sb_push, sb_push_int, sb_to_str
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -61,6 +62,7 @@ from pa_infer import (
     is_str_ty,
     is_struct_ty,
     is_vec_ty,
+    lookup_struct_method,
     seq_elem_ty,
 )
 from pa_tables import sym_get, sym_has
@@ -224,7 +226,7 @@ def _is_fast_builtin(cnm) -> bool:
 
 
 def _is_fast_vec_map_meth(meth) -> bool:
-    if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve":
+    if meth == "append" or meth == "pop" or meth == "clear" or meth == "reserve" or meth == "write":
         return True
     if meth == "set" or meth == "get" or meth == "has" or meth == "delete":
         return True
@@ -270,9 +272,12 @@ def _is_fast_call(src, ctx, ic, nd) -> bool:
         return sym_has(ic.fn_map, cnm) and int(nd.extra_len) <= 12
     if int(cal.tag) == ND_ATTR:
         meth = _ts(src, ctx, int(cal.tok_idx))
+        rty = int(ic.expr_ty[int(cal.a)])
+        if is_struct_ty(rty) and lookup_struct_method(src=src, ic=ic, st_id=rty - TY_STRUCT_BASE, meth=meth) >= 0:
+            return int(nd.extra_len) <= 11
         if _is_fast_vec_map_meth(meth):
             return True
-        return _is_fast_sb_proc_str_meth(int(ic.expr_ty[int(cal.a)]), meth)
+        return _is_fast_sb_proc_str_meth(rty, meth)
     return False
 
 
@@ -445,6 +450,52 @@ def can_dev_fast_compile(src, ctx, ic, uses_stdlib) -> int:
         return 0
     reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
     return _check_reach_fast(src=src, ctx=ctx, ic=ic, reach=reach)
+
+
+def explain_dev_fast_reject(src, ctx, ic) -> String:
+    """Return a concise diagnostic explaining why the fast x86-64 backend rejected a program."""
+    sb = sb_new(96)
+    if not sym_has(ic.fn_map, "main"):
+        sb_push(mut(sb), "missing main()")
+        return sb_to_str(sb)
+    reach = opt_compute_reachable_funcs(src=src, ctx=ctx, ic=ic)
+    for fi in range(len(ic.funcs)):
+        if reach[fi] == 0:
+            continue
+        sig = ic.funcs[fi]
+        fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+        if int(sig.param_len) > 12 or not _is_fast_ty(ic, int(sig.ret_ty)):
+            sb_push(mut(sb), "unsupported signature in ")
+            sb_push(mut(sb), fnm)
+            return sb_to_str(sb)
+        ps = int(sig.param_start)
+        for j in range(int(sig.param_len)):
+            if not _is_fast_ty(ic, int(ic.params[ps + j].ty)):
+                sb_push(mut(sb), "unsupported param type in ")
+                sb_push(mut(sb), fnm)
+                return sb_to_str(sb)
+        fnd = ctx.nodes[int(sig.node_id)]
+        pc = int(sig.param_len)
+        ex = int(fnd.extra_start) + pc
+        for k in range(int(fnd.extra_len) - pc):
+            st = ctx.nodes[int(ctx.extra[ex + k])]
+            if not _is_fast_stmt(src=src, ctx=ctx, ic=ic, nd=st):
+                sb_push(mut(sb), "unsupported stmt in ")
+                sb_push(mut(sb), fnm)
+                if int(st.tok_idx) >= 0:
+                    sb_push(mut(sb), " line ")
+                    sb_push_int(mut(sb), int(ctx.toks[int(st.tok_idx)].line))
+                return sb_to_str(sb)
+    for loc in ic.locals:
+        lfi = int(loc.fn_idx)
+        if reach[lfi] == 1 and not _is_fast_ty(ic, int(loc.ty)):
+            lsig = ic.funcs[lfi]
+            lfnm = src[int(lsig.name_start):int(lsig.name_start) + int(lsig.name_len)]
+            sb_push(mut(sb), "unsupported local type in ")
+            sb_push(mut(sb), lfnm)
+            return sb_to_str(sb)
+    sb_push(mut(sb), "unsupported feature")
+    return sb_to_str(sb)
 
 
 def _inl_count_extra(src, ctx, ic, ex, n, self_nm, pnames, bad_box) -> int:

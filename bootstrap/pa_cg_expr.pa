@@ -74,14 +74,17 @@ from pa_infer import (
     TY_UNK,
     TY_VOID,
     eval_ord_lit,
+    fn_sym_name,
     is_float_ty,
     is_map_ty,
     is_owned_ty,
     is_span_ty,
     is_str_ty,
+    is_struct_ty,
     is_unsigned_ty,
     is_vec_ty,
     lookup_field_idx,
+    lookup_struct_method,
     parse_pa_int,
     seq_elem_ty,
     vec_elem_ty,
@@ -1453,6 +1456,10 @@ def emit_builtin_call(src, ctx, ic, cg, nid, cname) -> int:
 
 
 def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
+    return emit_user_call_ex(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=cname, self_nid=-1)
+
+
+def emit_user_call_ex(src, ctx, ic, cg, nid, cname, self_nid) -> int:
     nd = ctx.nodes[nid]
     cidx = sym_get(ic.fn_map, cname)
     csig = ic.funcs[cidx]
@@ -1464,6 +1471,9 @@ def emit_user_call(src, ctx, ic, cg, nid, cname) -> int:
     for _ in range(pcount):
         ordered.append(-1)
     pos_i = 0
+    if self_nid >= 0 and pcount > 0:
+        ordered[0] = self_nid
+        pos_i = 1
     for i in range(int(nd.extra_len)):
         aid = int(ctx.extra[ex + i])
         and_ = ctx.nodes[aid]
@@ -1696,37 +1706,58 @@ def _is_sb_push_name(cname) -> bool:
     return False
 
 
+def _emit_struct_or_bytes_method(src, ctx, ic, cg, nid, nd, cal, rty, meth) -> int:
+    if is_struct_ty(rty):
+        mfi = lookup_struct_method(src=src, ic=ic, st_id=rty - TY_STRUCT_BASE, meth=meth)
+        if mfi >= 0:
+            mnm_s = fn_sym_name(src, ic, mfi)
+            return emit_user_call_ex(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, cname=mnm_s[0:len(mnm_s)], self_nid=int(cal.a))
+    if meth == "write" and rty == TY_BYTES:
+        mp = emit_addr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
+        rv = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
+        arg_nid = int(ctx.extra[int(nd.extra_start)])
+        vr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=arg_nid)
+        return emit_stdlib_call_ex(cg=mut(cg), cname="__pa_bytes_append_view", regs=[rv, vr], tys=[rty, int(ic.expr_ty[arg_nid])], mut_ptrs=[mp, 0])
+    return -1
+
+
+def _emit_attr_call(src, ctx, ic, cg, nid, nd, cal) -> int:
+    meth = _cg_ts(src, ctx, int(cal.tok_idx))
+    rty = int(ic.expr_ty[int(cal.a)])
+    if is_map_ty(rty):
+        mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
+        arg_regs = [0] * 0
+        arg_tys = [0] * 0
+        ex = int(nd.extra_start)
+        for i in range(int(nd.extra_len)):
+            aid = int(ctx.extra[ex + i])
+            arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=aid))
+            arg_tys.append(int(ic.expr_ty[aid]))
+        return emit_map_method(cg=mut(cg), recv_ty=rty, m_r=mr, meth=meth, regs=arg_regs, tys=arg_tys)
+    if rty == TY_SB:
+        return _emit_sb_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
+    if rty == TY_PROC_CMD:
+        return _emit_proc_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
+    if is_struct_ty(rty) or (meth == "write" and rty == TY_BYTES):
+        return _emit_struct_or_bytes_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, nd=nd, cal=cal, rty=rty, meth=meth)
+    if is_str_ty(rty) and meth != "append" and meth != "pop" and meth != "clear" and meth != "write":
+        return _emit_str_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), rty=rty, meth=meth, nd=nd)
+    if meth == "append":
+        emit_vec_append(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), val_nid=int(ctx.extra[int(nd.extra_start)]))
+        return 0
+    if meth == "pop":
+        return emit_vec_pop(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
+    if meth == "clear":
+        emit_vec_clear(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
+        return 0
+    return 0
+
+
 def emit_call(src, ctx, ic, cg, nid) -> int:
     nd = ctx.nodes[nid]
     cal = ctx.nodes[int(nd.a)]
     if int(cal.tag) == ND_ATTR:
-        meth = _cg_ts(src, ctx, int(cal.tok_idx))
-        rty = int(ic.expr_ty[int(cal.a)])
-        if is_map_ty(rty):
-            mr = emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=int(cal.a))
-            arg_regs = [0] * 0
-            arg_tys = [0] * 0
-            ex = int(nd.extra_start)
-            for i in range(int(nd.extra_len)):
-                aid = int(ctx.extra[ex + i])
-                arg_regs.append(emit_expr(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=aid))
-                arg_tys.append(int(ic.expr_ty[aid]))
-            return emit_map_method(cg=mut(cg), recv_ty=rty, m_r=mr, meth=meth, regs=arg_regs, tys=arg_tys)
-        if rty == TY_SB:
-            return _emit_sb_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
-        if rty == TY_PROC_CMD:
-            return _emit_proc_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), meth=meth, nd=nd)
-        if is_str_ty(rty) and meth != "append" and meth != "pop" and meth != "clear":
-            return _emit_str_method(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), rty=rty, meth=meth, nd=nd)
-        if meth == "append":
-            emit_vec_append(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a), val_nid=int(ctx.extra[int(nd.extra_start)]))
-            return 0
-        if meth == "pop":
-            return emit_vec_pop(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
-        if meth == "clear":
-            emit_vec_clear(src=src, ctx=ctx, ic=ic, cg=mut(cg), recv_nid=int(cal.a))
-            return 0
-        return 0
+        return _emit_attr_call(src=src, ctx=ctx, ic=ic, cg=mut(cg), nid=nid, nd=nd, cal=cal)
     cname = _cg_ts(src, ctx, int(cal.tok_idx))
     if _is_sb_push_name(cname) and int(nd.extra_len) == 2:
         a1 = int(ctx.extra[int(nd.extra_start) + 1])
@@ -1799,6 +1830,26 @@ def _strip_str_quotes(tok_s) -> str_view:
     return ""
 
 
+def _push_llvm_float_lit(sb, raw) -> void:
+    # Normalize scientific float literals without a decimal point (e.g. 1e-12 -> 1.0e-12)
+    # so LLVM IR always accepts them as floating-point constants.
+    n = len(raw)
+    has_dot = 0
+    e_pos = -1
+    for i in range(n):
+        c = int(raw[i])
+        if c == 46:
+            has_dot = 1
+        elif (c == 101 or c == 69) and e_pos < 0:
+            e_pos = i
+    if has_dot == 0 and e_pos > 0:
+        sb_push(mut(sb), raw[0:e_pos])
+        sb_push(mut(sb), ".0")
+        sb_push(mut(sb), raw[e_pos:n])
+    else:
+        sb_push(mut(sb), raw)
+
+
 def emit_literal_expr(src, ctx, ic, cg, nid) -> int:
     nd = ctx.nodes[nid]
     tg = int(nd.tag)
@@ -1816,7 +1867,7 @@ def emit_literal_expr(src, ctx, ic, cg, nid) -> int:
         sb_push(mut(cg.ir), "  ")
         cg_push_reg(mut(cg), res)
         sb_push(mut(cg.ir), " = fadd double 0.0, ")
-        sb_push(mut(cg.ir), raw)
+        _push_llvm_float_lit(mut(cg.ir), raw)
         sb_push(mut(cg.ir), "\n")
         return res
     if tg == ND_BOOL:

@@ -2,6 +2,7 @@
 
 from pa_prim_table import prim_find
 from pa_tables import SymTab, lut_hex_val, sym_get, sym_get_or, sym_has, sym_new, sym_set
+from libpa.string import sb_new, sb_push, sb_to_str, sb_view
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_ASSIGN,
@@ -139,10 +140,43 @@ class InferCtx:
     locals: Vec[VarSlot]
     fn_local_head: Vec[int32]
     local_next: Vec[int32]
+    fn_owner_st: Vec[int32]
     fn_map: SymTab
+    method_map: SymTab
     const_map: SymTab
     const_f64_tok: SymTab
     cur_has_unk: int
+
+
+def fn_sym_name(src, ic, fi) -> String:
+    """Return unique symbol name for function `fi` (`StructName__method` for @struct methods)."""
+    sig = ic.funcs[fi]
+    fnm = src[int(sig.name_start):int(sig.name_start) + int(sig.name_len)]
+    ost = int(ic.fn_owner_st[fi])
+    if ost < 0:
+        sb0 = sb_new(len(fnm) + 1)
+        sb_push(mut(sb0), fnm)
+        return sb_to_str(sb0)
+    sd = ic.structs[ost]
+    snm = src[int(sd.name_start):int(sd.name_start) + int(sd.name_len)]
+    sb = sb_new(len(snm) + len(fnm) + 3)
+    sb_push(mut(sb), snm)
+    sb_push(mut(sb), "__")
+    sb_push(mut(sb), fnm)
+    return sb_to_str(sb)
+
+
+def lookup_struct_method(src, ic, st_id, meth) -> int:
+    """Return `fi` for `@struct` method `st_id.meth`, or `-1` if not found."""
+    if st_id < 0 or st_id >= len(ic.structs):
+        return -1
+    sd = ic.structs[st_id]
+    snm = src[int(sd.name_start):int(sd.name_start) + int(sd.name_len)]
+    sb = sb_new(len(snm) + len(meth) + 3)
+    sb_push(mut(sb), snm)
+    sb_push(mut(sb), "__")
+    sb_push(mut(sb), meth)
+    return sym_get_or(ic.method_map, sb_view(sb), -1)
 
 
 def _ts(src, ctx, tok_idx) -> str_view:
@@ -598,6 +632,41 @@ def collect_sigs(src, ctx, ic) -> void:
             rty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(nd.b))
             ic.funcs.append(FnSig(node_id=int32(sid), name_start=t.start, name_len=t.length, param_start=int32(pstart), param_len=nd.a, ret_ty=int32(rty), is_exported=int32(0)))
             ic.fn_local_head.append(int32(-1))
+            ic.fn_owner_st.append(int32(-1))
+
+    # Pass 2b: register @struct static methods (`StructName__method`) with `self` pre-typed
+    for st_id in range(len(ic.structs)):
+        snd = ctx.nodes[int(ic.structs[st_id].node_id)]
+        snm = src[int(ic.structs[st_id].name_start):int(ic.structs[st_id].name_start) + int(ic.structs[st_id].name_len)]
+        sex = int(snd.extra_start)
+        for j in range(int(snd.extra_len)):
+            mid = int(ctx.extra[sex + j])
+            mnd = ctx.nodes[mid]
+            if int(mnd.tag) != ND_FUNC_DEF:
+                continue
+            mt = ctx.toks[int(mnd.tok_idx)]
+            mnm = src[int(mt.start):int(mt.start) + int(mt.length)]
+            msb = sb_new(len(snm) + len(mnm) + 3)
+            sb_push(mut(msb), snm)
+            sb_push(mut(msb), "__")
+            sb_push(mut(msb), mnm)
+            synth = sb_to_str(msb)
+            if sym_has(ic.method_map, synth):
+                continue
+            fidx = len(ic.funcs)
+            sym_set(mut(ic.fn_map), synth, fidx)
+            sym_set(mut(ic.method_map), synth, fidx)
+            pstart = len(ic.params)
+            mex = int(mnd.extra_start)
+            for k in range(int(mnd.a)):
+                pnd = ctx.nodes[int(ctx.extra[mex + k])]
+                ptok = ctx.toks[int(pnd.tok_idx)]
+                pty = (TY_STRUCT_BASE + st_id) if k == 0 else parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(pnd.a))
+                ic.params.append(VarSlot(fn_idx=int32(fidx), name_start=ptok.start, name_len=ptok.length, ty=int32(pty), is_param=int32(1)))
+            rty = parse_ann_ty(src=src, ctx=ctx, ic=ic, ann_nid=int(mnd.b))
+            ic.funcs.append(FnSig(node_id=int32(mid), name_start=mt.start, name_len=mt.length, param_start=int32(pstart), param_len=mnd.a, ret_ty=int32(rty), is_exported=int32(0)))
+            ic.fn_local_head.append(int32(-1))
+            ic.fn_owner_st.append(int32(st_id))
 
     # Pass 3: mark @export functions from ND_DECORATOR nodes
     for nid in range(len(ctx.nodes)):
@@ -965,6 +1034,8 @@ def _infer_method_call(recv_ty, meth) -> int:
         return TY_VOID
     if recv_ty == TY_PROC_CMD:
         return TY_PROC_RES if meth == "run" else TY_VOID
+    if recv_ty == TY_BYTES and meth == "write":
+        return TY_VOID
     if is_str_ty(recv_ty):
         if meth == "find":
             return TY_I64
@@ -973,6 +1044,36 @@ def _infer_method_call(recv_ty, meth) -> int:
         if meth == "startswith" or meth == "endswith":
             return TY_BOOL
     return TY_VOID
+
+
+def _find_method_kw_param(src, ic, mps, mplen, kwn) -> int:
+    for pj in range(1, mplen):
+        pr = ic.params[mps + pj]
+        if src[int(pr.name_start):int(pr.name_start) + int(pr.name_len)] == kwn:
+            return pj
+    return -1
+
+
+def _infer_struct_method_call(src, ctx, ic, mfi, ex, nargs, arg_tys, changed_box) -> int:
+    msig = ic.funcs[mfi]
+    mps = int(msig.param_start)
+    mplen = int(msig.param_len)
+    pos_i = 1
+    for i in range(nargs):
+        aid = int(ctx.extra[ex + i])
+        and0 = ctx.nodes[aid]
+        at = arg_tys[i]
+        is_kw = int(and0.tag) == ND_KW_ARG
+        tpi = _find_method_kw_param(src=src, ic=ic, mps=mps, mplen=mplen, kwn=_ts(src, ctx, int(and0.tok_idx))) if is_kw else (pos_i if pos_i < mplen else -1)
+        if not is_kw:
+            pos_i = pos_i + 1
+        if at != TY_UNK and tpi >= 0:
+            cur_pt = int(ic.params[mps + tpi].ty)
+            nw = _widen_param_ty(cur_pt, at, False)
+            if nw != cur_pt:
+                ic.params[mps + tpi].ty = int32(nw)
+                changed_box[0] = 1
+    return int(msig.ret_ty)
 
 
 def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
@@ -991,6 +1092,10 @@ def infer_call(src, ctx, ic, fn_idx, nid, changed_box) -> int:
         recv_nid = int(cal.a)
         recv_ty = infer_expr(src=src, ctx=ctx, ic=mut(ic), fn_idx=fn_idx, nid=recv_nid, changed_box=mut(changed_box))
         meth = _ts(src, ctx, int(cal.tok_idx))
+        if is_struct_ty(recv_ty):
+            mfi = lookup_struct_method(src=src, ic=ic, st_id=recv_ty - TY_STRUCT_BASE, meth=meth)
+            if mfi >= 0:
+                return _infer_struct_method_call(src=src, ctx=ctx, ic=mut(ic), mfi=mfi, ex=ex, nargs=nargs, arg_tys=arg_tys, changed_box=mut(changed_box))
         if meth == "append" and recv_ty == TY_UNK and len(arg_tys) >= 1 and arg_tys[0] != TY_UNK:
             if int(ctx.nodes[recv_nid].tag) == ND_NAME:
                 et = TY_STR if arg_tys[0] == TY_STRING else arg_tys[0]
@@ -1359,7 +1464,9 @@ def infer_module(src, ctx) -> InferCtx:
         locals=[],
         fn_local_head=[],
         local_next=[],
+        fn_owner_st=[],
         fn_map=sym_new(2048),
+        method_map=sym_new(256),
         const_map=sym_new(512),
         const_f64_tok=sym_new(32),
         cur_has_unk=0,

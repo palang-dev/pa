@@ -326,7 +326,7 @@ class FuncInferer:
                     cf = self.mod.funcs[n.func.id]
                     if cf.preserves_views:
                         has_pv = True
-                elif isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete"):
+                elif isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete", "write"):
                     has_other_mut = True
         self.info.preserves_views = has_pv and not has_other_mut
 
@@ -1105,6 +1105,13 @@ class FuncInferer:
                 return VOID
             if attr == "run":
                 return PROC_RES_T
+        if rt == BYTES_OWNED and attr == "write":
+            return VOID
+        if isinstance(rt, StructT):
+            mname = f"{rt.name}__{attr}"
+            if mname in self.mod.funcs:
+                kw_ts = {k.arg: self.expr(k.value) for k in e.keywords if k.arg}
+                return self.local_call(mname, [rt] + arg_ts, kw_ts)
         if is_str(rt):
             if attr == "find":
                 return I64
@@ -1414,6 +1421,14 @@ def collect_module(tree: ast.Module, sink: DiagnosticSink, search_dirs=None, paw
         if isinstance(node, ast.FunctionDef):
             info = FuncInfo(node.name, node, exported="export" in _decorators(node))
             mod.funcs[node.name] = info
+        elif isinstance(node, ast.ClassDef) and "struct" in _decorators(node) and node.name in mod.structs:
+            st_ty = mod.structs[node.name]
+            for st in node.body:
+                if isinstance(st, ast.FunctionDef):
+                    mname = f"{node.name}__{st.name}"
+                    info = FuncInfo(mname, st, exported=False)
+                    mod.funcs[mname] = info
+                    mod.callsites.setdefault(mname, {})["self"] = st_ty
     return mod
 
 
@@ -1804,10 +1819,19 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                             skip_mut_ids.add(id(a))
             for x in ast.walk(expr):
                 if isinstance(x, ast.Call):
-                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete"):
+                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete", "write"):
                         p = _place_path(x.func.value)
                         if p is not None:
                             invalidate_owner(p, x.lineno, active, invalid)
+                    elif isinstance(x.func, ast.Attribute):
+                        rt_m = resolve(mod.expr_types.get(id(x.func.value), UNKNOWN))
+                        if isinstance(rt_m, StructT):
+                            mname = f"{rt_m.name}__{x.func.attr}"
+                            mfi = mod.funcs.get(mname)
+                            if mfi is not None and not mfi.preserves_views:
+                                p = _place_path(x.func.value)
+                                if p is not None:
+                                    invalidate_owner(p, x.lineno, active, invalid)
                     elif isinstance(x.func, ast.Name) and x.func.id == "mut" and id(x) not in skip_mut_ids and x.args:
                         p = _place_path(x.args[0])
                         if p is not None:

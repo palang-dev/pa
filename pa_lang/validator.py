@@ -194,6 +194,14 @@ class Validator:
         if extra_paw_aliases:
             self.paw_aliases |= set(extra_paw_aliases)
         self.funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        self.struct_methods: dict[str, list[str]] = {}
+        for n in tree.body:
+            if isinstance(n, ast.ClassDef) and "struct" in _decorators(n):
+                for st in n.body:
+                    if isinstance(st, ast.FunctionDef):
+                        mkey = f"{n.name}__{st.name}"
+                        self.funcs[mkey] = st
+                        self.struct_methods.setdefault(st.name, []).append(mkey)
         for n in ast.walk(tree):
             if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Tuple):
                 n.slice._in_subscript = True
@@ -280,8 +288,8 @@ class Validator:
             self.check_data_literal(n)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "extend":
             self.sink.report("PA_E071", n, ".extend() performs an implicit heap re-allocation",
-                             causal_chain=["extend() grows a list from another list with hidden realloc"],
-                             patches=[{"line": n.lineno, "replacement": "for x in src:\n    dst.append(x)"}])
+                             causal_chain=["extend() grows a list from another list with hidden realloc (for Bytes buffers use b.write(view))"],
+                             patches=[{"line": n.lineno, "replacement": "for x in src:\n    dst.append(x)  # or dst.write(src) for Bytes"}])
 
     def check_data_literal(self, n) -> None:
         if isinstance(n, ast.Tuple) and (
@@ -822,11 +830,20 @@ class Validator:
         for kw in c.keywords:
             self.sink.report("PA_E003", c, f"class keyword '{kw.arg}=' (metaclass) is forbidden")
         if "struct" not in _decorators(c):
-            self.sink.report("PA_E003", c, f"class '{c.name}' must be a @struct (no methods/inheritance)")
+            self.sink.report("PA_E003", c, f"class '{c.name}' must be a @struct (no inheritance)")
             return
+        if c.bases:
+            self.sink.report("PA_E003", c, f"@struct '{c.name}' cannot inherit from base classes")
         for st in c.body:
-            if not isinstance(st, ast.AnnAssign) and not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant)):
-                self.sink.report("PA_E003", st, "@struct bodies may contain only annotated fields")
+            if isinstance(st, ast.AnnAssign) or (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant)):
+                continue
+            if isinstance(st, ast.FunctionDef):
+                if "export" in _decorators(st):
+                    self.sink.report("PA_E003", st, f"@struct method '{c.name}.{st.name}' cannot be @export")
+                if not st.args.args or st.args.args[0].arg != "self":
+                    self.sink.report("PA_E003", st, f"@struct method '{c.name}.{st.name}' must take 'self' as first parameter")
+                continue
+            self.sink.report("PA_E003", st, "@struct bodies may contain only annotated fields and methods")
         self.check_ann_nodes([s.annotation for s in c.body if isinstance(s, ast.AnnAssign)], c)
 
     # ---- batching rule -----------------------------------------------
@@ -884,6 +901,12 @@ class Validator:
                                 if base and base in {a.arg for a in f.args.args} and base not in direct[n]:
                                     direct[n].add(base)
                                     changed = True
+                    elif isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in self.struct_methods:
+                        if any("self" in direct.get(mk, ()) for mk in self.struct_methods[c.func.attr]):
+                            base = self.root_name(c.func.value)
+                            if base and base in {a.arg for a in f.args.args} and base not in direct[n]:
+                                direct[n].add(base)
+                                changed = True
         return direct
 
     @staticmethod

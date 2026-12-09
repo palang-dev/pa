@@ -169,7 +169,7 @@ def _is_local_owner_ty(ic, ty) -> bool:
 def _is_mut_method(nm) -> bool:
     if nm == "append" or nm == "extend" or nm == "pop" or nm == "clear" or nm == "reserve" or nm == "set" or nm == "delete":
         return True
-    if nm == "push" or nm == "push_int" or nm == "push_f64" or nm == "push_byte":
+    if nm == "push" or nm == "push_int" or nm == "push_f64" or nm == "push_byte" or nm == "write":
         return True
     return nm == "arg" or nm == "cwd" or nm == "env" or nm == "stdin" or nm == "timeout_ms" or nm == "max_output"
 

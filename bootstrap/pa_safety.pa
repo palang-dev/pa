@@ -79,7 +79,7 @@ def _is_mut_method(name) -> bool:
         return True
     if name == "sort" or name == "reverse" or name == "reserve" or name == "set" or name == "delete":
         return True
-    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte":
+    if name == "push" or name == "push_int" or name == "push_f64" or name == "push_byte" or name == "write":
         return True
     return name == "arg" or name == "cwd" or name == "env" or name == "stdin" or name == "timeout_ms" or name == "max_output"
 

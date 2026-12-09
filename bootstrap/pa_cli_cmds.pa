@@ -7,9 +7,11 @@ from libpa.string import sb_new, sb_push, sb_to_str, sb_view, str_starts_with
 from pa_ast import (
     ND_ANN_ASSIGN,
     ND_DECORATOR,
+    ND_EXPR_STMT,
     ND_FUNC_DEF,
     ND_MODULE,
     ND_NAME,
+    ND_STR,
     ND_STRUCT_DEF,
     ND_SUBSCRIPT,
     ND_TUPLE,
@@ -76,6 +78,36 @@ def _format_struct_sig(src, ctx, sid, sb) -> void:
         sb_push(mut(sb), ": ")
         _push_type_expr(src=src, ctx=ctx, nid=int(cnd.b), sb=mut(sb))
     sb_push(mut(sb), " }")
+
+
+def _extract_doc_line(src, ctx, sid, is_func) -> str_view:
+    nd = ctx.nodes[sid]
+    ex = int(nd.extra_start)
+    el = int(nd.extra_len)
+    bstart = int(nd.a) if is_func == 1 else 0
+    if bstart >= el:
+        return ""
+    st = ctx.nodes[int(ctx.extra[ex + bstart])]
+    if int(st.tag) != ND_EXPR_STMT or int(st.a) < 0:
+        return ""
+    lit = ctx.nodes[int(st.a)]
+    if int(lit.tag) != ND_STR or int(lit.tok_idx) < 0:
+        return ""
+    raw = _ts(src, ctx, int(lit.tok_idx))
+    n = len(raw)
+    s = 3 if (n >= 6 and int(raw[0]) == int(raw[1]) and int(raw[0]) == int(raw[2])) else 1
+    e = n - s
+    if e <= s:
+        return ""
+    while s < e and (int(raw[s]) == 32 or int(raw[s]) == 9 or int(raw[s]) == 10 or int(raw[s]) == 13):
+        s = s + 1
+    p = s
+    lim = s + 84 if s + 84 < e else e
+    while p < lim and int(raw[p]) != 10 and int(raw[p]) != 13:
+        p = p + 1
+    while p > s and int(raw[p - 1]) == 32:
+        p = p - 1
+    return raw[s:p]
 
 
 def _format_func_sig(src, ctx, sid, sb) -> void:
@@ -151,6 +183,9 @@ def _emit_sig_json(src, pctx, mod) -> void:
         jw_str_field(mut(jw), "kind", _kind_str(tg))
         jw_str_field(mut(jw), "name", _ts(src, pctx, int(nd.tok_idx)))
         jw_str_field(mut(jw), "signature", sb_view(sb))
+        doc = _extract_doc_line(src=src, ctx=pctx, sid=sid, is_func=1 if tg == ND_FUNC_DEF else 0)
+        if len(doc) > 0:
+            jw_str_field(mut(jw), "doc", doc)
         jw_int_field(mut(jw), "line", int(pctx.toks[int(nd.tok_idx)].line))
         jw_end_obj(mut(jw))
     jw_end_arr(mut(jw))
@@ -183,10 +218,18 @@ def run_sig_cmd(target, inc_dir, stdlib_dir, as_json) -> int:
         if tg == ND_STRUCT_DEF:
             sb = sb_new(128)
             _format_struct_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+            doc = _extract_doc_line(src=src, ctx=pctx, sid=sid, is_func=0)
+            if len(doc) > 0:
+                sb_push(mut(sb), "  # ")
+                sb_push(mut(sb), doc)
             print(sb_view(sb))
         elif tg == ND_FUNC_DEF:
             sb = sb_new(128)
             _format_func_sig(src=src, ctx=pctx, sid=sid, sb=mut(sb))
+            doc = _extract_doc_line(src=src, ctx=pctx, sid=sid, is_func=1)
+            if len(doc) > 0:
+                sb_push(mut(sb), "  # ")
+                sb_push(mut(sb), doc)
             print(sb_view(sb))
     return 0
 

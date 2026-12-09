@@ -89,8 +89,27 @@ def cmd_check(args) -> int:
         else:
             print(json.dumps([d.to_dict() for d in shown], ensure_ascii=False, indent=2))
     else:
-        for d in shown:
-            print(d.brief())
+        verbose = bool(getattr(args, "verbose", False))
+        if verbose:
+            for d in shown:
+                print(d.brief())
+        else:
+            warn_counts: dict[tuple[str, str], int] = {}
+            suppressed: dict[tuple[str, str], int] = {}
+            for d in shown:
+                if d.severity == "warning":
+                    loc = getattr(d, "location", None)
+                    wfile = loc.get("file", "") if isinstance(loc, dict) else getattr(loc, "file", "")
+                    key = (wfile, d.code)
+                    cnt = warn_counts.get(key, 0) + 1
+                    warn_counts[key] = cnt
+                    if cnt > 3:
+                        suppressed[key] = suppressed.get(key, 0) + 1
+                        continue
+                print(d.brief())
+            for (wfile, wcode), extra in suppressed.items():
+                prefix = f"{wfile}: " if wfile else ""
+                print(f"{prefix}... (+{extra} more {wcode} warnings; pass --verbose to show all)")
     return 1 if has_err else 0
 
 
@@ -302,6 +321,7 @@ def main(argv=None) -> int:
     c.add_argument("-I", "--include", action="append", help="extra directory to search for .pa modules (repeatable)")
     c.add_argument("--allow-unsafe", action="store_true", help="allow raw alloc/free pointers and audited unsafe .paw calls")
     c.add_argument("--strict", action="store_true", help="promote soft readability warnings (PA_W051/W060/W061/W062) to errors")
+    c.add_argument("--verbose", action="store_true", help="show all repeated soft warnings without collapsing")
     c.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX)")
     c.add_argument("--python-backend", action="store_true", help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     c.set_defaults(fn=cmd_check)
