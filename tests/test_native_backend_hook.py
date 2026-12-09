@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from pa_lang.native_backend import (
@@ -43,5 +44,9 @@ def test_external_native_bin_and_bootstrap_dir_hooks(monkeypatch, tmp_path: Path
     monkeypatch.setenv("PA_BOOTSTRAP_DIR", str(fake_src_dir))
     assert _resolve_bootstrap_dir() == fake_src_dir.resolve()
     st2 = pac_mini_status(cache_dir=tmp_path / "cache")
-    assert st2["source"] == "source-buildable"
-    assert Path(st2["path"]) == (fake_src_dir / "pac_mini.pa").resolve()
+    if sys.platform == "win32":
+        assert st2["source"] == "unavailable"
+        assert st2["path"] is None
+    else:
+        assert st2["source"] == "source-buildable"
+        assert Path(st2["path"]) == (fake_src_dir / "pac_mini.pa").resolve()
