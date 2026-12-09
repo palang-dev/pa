@@ -886,7 +886,7 @@ class FnGen:
             if isinstance(rt, StructT) and f"{rt.name}__{attr}" in self.info.funcs:
                 self.local_call(e, f"{rt.name}__{attr}", prefix_args=(e.func.value,))
                 return
-            if is_str(rt) and attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+            if is_str(rt) and attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith", "replace"):
                 self.str_method(e)
                 return
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) \
@@ -1943,7 +1943,7 @@ class FnGen:
                 return self.proccmd_method(e)
             if isinstance(rt, StructT) and f"{rt.name}__{f.attr}" in self.info.funcs:
                 return self.local_call(e, f"{rt.name}__{f.attr}", prefix_args=(f.value,))
-            if is_str(rt) and f.attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith"):
+            if is_str(rt) and f.attr in ("find", "rfind", "strip", "lstrip", "rstrip", "startswith", "endswith", "replace"):
                 return self.str_method(e)
             self.err(f"method call '.{f.attr}()' is not supported", e)
         name = f.id
@@ -2624,7 +2624,7 @@ class FnGen:
             return b.call(fn, [cmd])
         self.err(f"ProcCmd.{attr}() signature mismatch", e)
 
-    def str_method(self, e: ast.Call):
+    def str_method(self, e: ast.Call, *, want_addr: bool = False):
         self.mg.stdlib_used = True
         b = self.b
         attr = e.func.attr
@@ -2663,6 +2663,13 @@ class FnGen:
             phi.add_incoming(ci(0, I1), bb_pre)
             phi.add_incoming(eq, bb_cmp_end)
             return phi
+        if attr == "replace" and len(e.args) == 2:
+            op, on, _ = self.seq_view(e.args[0])
+            np, nn, _ = self.seq_view(e.args[1])
+            out = self.alloca(VEC, "srep")
+            fn = self.mg.get_map_fn("pa_str_replace", VOIDT, [PTR, PTR, I64T, PTR, I64T, PTR, I64T])
+            b.call(fn, [out, sp, sn, op, on, np, nn])
+            return out if want_addr else b.load(out, typ=VEC)
         self.err(f"str.{attr}() signature mismatch", e)
 
     def a_JoinedStr(self, e: ast.JoinedStr):
@@ -2701,6 +2708,8 @@ class FnGen:
                 return tmp
         if isinstance(f, ast.Attribute) and f.attr == "to_str" and self.ty(f.value) == STR_BUF_T:
             return self.strbuf_method(e, want_addr=True)
+        if isinstance(f, ast.Attribute) and f.attr == "replace" and is_str(self.ty(f.value)):
+            return self.str_method(e, want_addr=True)
         if isinstance(f, ast.Attribute) and f.attr == "pop" and isinstance(self.ty(f.value), (Vec, StackVec)):
             return self.vec_pop_agg(e)
         v = self.value(e)

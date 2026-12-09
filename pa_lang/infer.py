@@ -1136,6 +1136,8 @@ class FuncInferer:
                 return STR_VIEW
             if attr in ("startswith", "endswith"):
                 return BOOL
+            if attr == "replace":
+                return STR_OWNED
         return VOID if attr == "append" else UNKNOWN
 
     def on_append(self, name: str, t: Type, node) -> None:

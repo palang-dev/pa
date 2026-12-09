@@ -75,3 +75,27 @@ def test_t17_enumerate_loop_and_safety(tmp_path: Path) -> None:
     )
     codes = {d.code for d in check_source(bad, "bad_enum.pa")}
     assert "PA_E087" in codes
+
+
+def test_t19_str_replace_method(tmp_path: Path) -> None:
+    src = tmp_path / "str_rep.pa"
+    src.write_text(
+        'def main() -> int:\n'
+        '    s = "foo-bar-foo-baz"\n'
+        '    r1 = s.replace("foo", "PA")\n'
+        '    r2 = r1.replace("-", "_")\n'
+        '    r3 = s.replace("missing", "X")\n'
+        '    r4 = s.replace("", "X")\n'
+        '    print(r1)\n'
+        '    print(r2)\n'
+        '    print(r3)\n'
+        '    print(r4)\n'
+        '    return 0\n',
+        encoding="utf-8",
+    )
+    assert [d for d in check_source(src.read_text(encoding="utf-8"), str(src)) if d.severity == "error"] == []
+    exe = tmp_path / "str_rep"
+    compile_pa(str(src), out=str(exe), mode="prod")
+    out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
+    assert out == "PA-bar-PA-baz\nPA_bar_PA_baz\nfoo-bar-foo-baz\nfoo-bar-foo-baz\n"
+
