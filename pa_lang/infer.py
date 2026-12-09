@@ -218,16 +218,21 @@ def _is_flat_seq(t: Type) -> bool:
     return not isinstance(el, (FixedList, Vec, StackVec, Span))
 
 
-def widen_callsite(old: Type, new: Type) -> Type:
+def widen_callsite(old: Type, new: Type, is_mut: bool = False) -> Type:
     """Widen a non-export parameter across multiple call sites.
 
     When callers pass heterogeneous contiguous sequences with the same flat element type
     (e.g. FixedList of different lengths, Vec, StackVec, and/or Span), unify to a zero-copy
     Span(elem) so local_call can lower every call site safely into {ptr, len}.
+    Read-only (non-mut) String and Bytes arguments widen to zero-copy str_view / bytes_view.
     """
-    if isinstance(old, StrOwned) or isinstance(new, StrOwned):
-        if (isinstance(old, StrOwned) or old in (STR_VIEW, UNKNOWN)) and (isinstance(new, StrOwned) or new in (STR_VIEW, UNKNOWN)):
-            return STR_VIEW
+    if not is_mut:
+        if isinstance(old, StrOwned) or isinstance(new, StrOwned):
+            if (isinstance(old, StrOwned) or old in (STR_VIEW, UNKNOWN)) and (isinstance(new, StrOwned) or new in (STR_VIEW, UNKNOWN)):
+                return STR_VIEW
+        if isinstance(old, BytesOwned) or isinstance(new, BytesOwned):
+            if (isinstance(old, BytesOwned) or old in (BYTES_VIEW, UNKNOWN)) and (isinstance(new, BytesOwned) or new in (BYTES_VIEW, UNKNOWN)):
+                return BYTES_VIEW
     if old == UNKNOWN:
         return new
     if new == UNKNOWN or old == new or isinstance(old, DynList):
@@ -259,6 +264,8 @@ def paw_arg_compatible(pt: Type, at: Type) -> bool:
         return isinstance(at, (FixedList, Vec, StackVec, Span)) and at.elem == pt.elem
     if pt == STR_VIEW:
         return is_str(at)
+    if pt == BYTES_VIEW:
+        return is_bytes(at)
     if pt == BOOL:
         return at == BOOL
     if isinstance(pt, Scalar) and pt.kind == "int":            # int params never accept floats (silent truncation)
@@ -576,6 +583,12 @@ class FuncInferer:
             # T5: zero-copy read-only borrow of existing owned String into a str_view local
             t = STR_VIEW
             rt_resolved = STR_VIEW
+            if broot is not None:
+                self.span_locals[name] = broot
+        elif prev_t == BYTES_VIEW and isinstance(rt_resolved, BytesOwned) and isinstance(val, (ast.Name, ast.Attribute)):
+            # T5 parity: zero-copy read-only borrow of existing owned Bytes into a bytes_view local
+            t = BYTES_VIEW
+            rt_resolved = BYTES_VIEW
             if broot is not None:
                 self.span_locals[name] = broot
         elif broot is not None and (isinstance(rt_resolved, (Span, HandleT)) or rt_resolved in (STR_VIEW, BYTES_VIEW)):
@@ -900,7 +913,15 @@ class FuncInferer:
                         )
             return st
         if n in self.mod.funcs:
-            return self.local_call(n, arg_ts, kw_ts)
+            mut_pos = [
+                isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut"
+                for a in e.args
+            ]
+            mut_kw = {
+                k.arg: (isinstance(k.value, ast.Call) and isinstance(k.value.func, ast.Name) and k.value.func.id == "mut")
+                for k in e.keywords if k.arg
+            }
+            return self.local_call(n, arg_ts, kw_ts, mut_pos=mut_pos, mut_kw=mut_kw)
         return self.builtin_call(n, e, arg_ts)
 
     def infer_mut_elems(self, e: ast.Call) -> None:
@@ -954,13 +975,16 @@ class FuncInferer:
                                  inferred_context={"param": pn, "expected": pt.fmt(), "actual": at.fmt()})
         return pf.ret
 
-    def local_call(self, n: str, arg_ts: list, kw_ts: dict) -> Type:
+    def local_call(self, n: str, arg_ts: list, kw_ts: dict,
+                   mut_pos: Optional[list] = None, mut_kw: Optional[dict] = None) -> Type:
         names = list(self.mod.funcs[n].node.args.args)
         sites = self.mod.callsites.setdefault(n, {})
-        for a, t in zip(names, arg_ts):
-            sites[a.arg] = widen_callsite(sites.get(a.arg, UNKNOWN), resolve(t))
+        for idx, (a, t) in enumerate(zip(names, arg_ts)):
+            is_mut = bool(mut_pos[idx]) if mut_pos and idx < len(mut_pos) else False
+            sites[a.arg] = widen_callsite(sites.get(a.arg, UNKNOWN), resolve(t), is_mut=is_mut)
         for k, t in kw_ts.items():
-            sites[k] = widen_callsite(sites.get(k, UNKNOWN), resolve(t))
+            is_mut = bool(mut_kw.get(k, False)) if mut_kw else False
+            sites[k] = widen_callsite(sites.get(k, UNKNOWN), resolve(t), is_mut=is_mut)
         return self.mod.funcs[n].ret
 
     def builtin_call(self, n: str, e: ast.Call, arg_ts: list) -> Type:
@@ -970,7 +994,7 @@ class FuncInferer:
             base_t = resolve(arg_ts[0])
             if is_str(base_t):
                 return STR_VIEW
-            if base_t == BYTES_VIEW:
+            if is_bytes(base_t):
                 return BYTES_VIEW
             return Span(getattr(base_t, "elem", UNKNOWN))
         if n == "mut" and arg_ts:
@@ -1128,7 +1152,15 @@ class FuncInferer:
             mname = f"{rt.name}__{attr}"
             if mname in self.mod.funcs:
                 kw_ts = {k.arg: self.expr(k.value) for k in e.keywords if k.arg}
-                return self.local_call(mname, [rt] + arg_ts, kw_ts)
+                mut_pos = [False] + [
+                    isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "mut"
+                    for a in e.args
+                ]
+                mut_kw = {
+                    k.arg: (isinstance(k.value, ast.Call) and isinstance(k.value.func, ast.Name) and k.value.func.id == "mut")
+                    for k in e.keywords if k.arg
+                }
+                return self.local_call(mname, [rt] + arg_ts, kw_ts, mut_pos=mut_pos, mut_kw=mut_kw)
         if is_str(rt):
             if attr in ("find", "rfind"):
                 return I64
@@ -1771,9 +1803,9 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                         return _resolve_place((a.id,), active)
                     return _span_source(a, active, fi)
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) \
-                and expr.func.attr in ("get", "key_at", "val_at"):
+                and expr.func.attr in ("get", "key_at", "val_at", "view", "strip", "lstrip", "rstrip"):
             bt = resolve(mod.expr_types.get(id(expr.func.value), UNKNOWN))
-            if isinstance(bt, MapT):
+            if isinstance(bt, MapT) or bt == STR_BUF_T or is_str(bt):
                 rt = resolve(mod.expr_types.get(id(expr), UNKNOWN))
                 if rt in (STR_VIEW, BYTES_VIEW):
                     return _resolve_place(_place_path(expr.func.value), active)
@@ -1838,7 +1870,10 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                             skip_mut_ids.add(id(a))
             for x in ast.walk(expr):
                 if isinstance(x, ast.Call):
-                    if isinstance(x.func, ast.Attribute) and x.func.attr in ("append", "extend", "pop", "clear", "reserve", "set", "delete", "write"):
+                    if isinstance(x.func, ast.Attribute) and x.func.attr in (
+                        "append", "extend", "pop", "clear", "reserve", "set", "delete", "write",
+                        "push", "push_int", "push_f64", "push_byte",
+                    ):
                         p = _place_path(x.func.value)
                         if p is not None:
                             invalidate_owner(p, x.lineno, active, invalid)
@@ -1873,6 +1908,13 @@ def check_span_invalidation(mod: ModuleInfo, sink: DiagnosticSink) -> None:
                         for t, rv in zip(elts, vals):
                             if isinstance(t, ast.Name):
                                 src = _span_source(rv, active, fi)
+                                if src is None and isinstance(rv, ast.Name):
+                                    t_ty = resolve(_place_type(fi, (t.id,)))
+                                    rv_ty = resolve(_place_type(fi, (rv.id,)))
+                                    if (t_ty == STR_VIEW and isinstance(rv_ty, StrOwned)) or (
+                                        t_ty == BYTES_VIEW and isinstance(rv_ty, BytesOwned)
+                                    ):
+                                        src = _resolve_place((rv.id,), active)
                                 if src is not None and _is_reallocatable(fi, src):
                                     active[t.id] = (src, s.lineno)
                                     invalid.pop(t.id, None)

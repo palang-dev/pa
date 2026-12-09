@@ -21,6 +21,7 @@ from typing import Optional
 from .diagnostics import DiagnosticSink
 from .infer import _decorators, analyze
 from .modules import link_modules
+from .stdlib_spec import STDLIB_PRIMITIVES
 from .types import (
     INTRINSICS,
     MATH_BINARY,
@@ -153,10 +154,25 @@ def _fix_math_imports(source: str, tree: ast.Module) -> tuple[str, list[dict]]:
     return _apply_edits(source, edits), fixes
 
 
+def _iter_all_funcs(tree: ast.Module):
+    """Yield `(qualified_name, fn_node)` for top-level functions and `@struct` methods."""
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            yield node.name, node
+        elif isinstance(node, ast.ClassDef) and "struct" in _decorators(node):
+            for st in node.body:
+                if isinstance(st, ast.FunctionDef):
+                    yield f"{node.name}__{st.name}", st
+
+
 def _fix_missing_mut(source: str, tree: ast.Module, filename: str, search_dirs: Optional[list]) -> tuple[str, list[dict]]:
     sink = DiagnosticSink(source, filename)
     dirs = search_dirs if search_dirs is not None else default_search_dirs(filename)
-    v = Validator(tree, sink, dirs)
+    try:
+        linked_tree, _imp, _paw = link_modules(tree, filename, dirs, sink)
+    except Exception:
+        linked_tree = tree
+    v = Validator(linked_tree, sink, dirs)
     mutated = v.compute_mutated()
 
     line_offs = _line_offsets(source)
@@ -164,6 +180,8 @@ def _fix_missing_mut(source: str, tree: ast.Module, filename: str, search_dirs: 
     fixes: list[dict] = []
 
     for fn in v.funcs.values():
+        if getattr(fn, "_pa_src_file", filename) != filename:
+            continue
         for n in walk_code(fn):
             if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
                 continue
@@ -180,6 +198,10 @@ def _fix_missing_mut(source: str, tree: ast.Module, filename: str, search_dirs: 
             targets: list[ast.AST] = []
             if callee == "zeroize" and n.args and not Validator.is_mut_call(n.args[0]):
                 targets.append(n.args[0])
+            elif callee in STDLIB_PRIMITIVES:
+                for midx in STDLIB_PRIMITIVES[callee].mut_args:
+                    if midx < len(n.args) and not Validator.is_mut_call(n.args[midx]):
+                        targets.append(n.args[midx])
             elif callee in v.funcs:
                 params = [a.arg for a in v.funcs[callee].args.args]
                 bound = list(zip(params, n.args)) + [(k.arg, k.value) for k in n.keywords]
@@ -513,17 +535,21 @@ def _fix_fixed_list_return_for_vec(source: str, tree: ast.Module) -> tuple[str, 
 
 
 def _fix_redundant_annotations(source: str, tree: ast.Module) -> tuple[str, list[dict]]:
-    """Strip redundant annotations on non-@export params and inside function bodies (`PA_E005`)."""
+    """Strip redundant annotations on non-@export params and inside function bodies (`PA_E005`).
+
+    Preserves valid PEP 526 `x: Vec[T] = []` empty-list hints, normalizes `x: list[T] = []`
+    to `x: Vec[T] = []`, removes bare redundant `x: T` declarations when `x` is assigned later,
+    and covers both top-level functions and `@struct` methods.
+    """
     line_offs = _line_offsets(source)
     edits: list[tuple[int, int, str]] = []
     fixes: list[dict] = []
 
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef):
-            continue
+    for _qname, node in _iter_all_funcs(tree):
         is_export = "export" in _decorators(node)
         if not is_export:
-            for arg in node.args.args:
+            all_params = list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs)
+            for arg in all_params:
                 if arg.annotation is not None:
                     span = _node_span(source, line_offs, arg)
                     if span:
@@ -533,51 +559,95 @@ def _fix_redundant_annotations(source: str, tree: ast.Module) -> tuple[str, list
                             "line": arg.lineno,
                             "description": f"removed redundant parameter annotation on non-@export `{node.name}({arg.arg})`",
                         })
+        assigned_names: set[str] = set()
         for n in walk_code(node):
-            if isinstance(n, ast.AnnAssign) and n.value is not None:
-                if (
-                    isinstance(n.target, ast.Name)
-                    and isinstance(n.value, ast.List)
-                    and len(n.value.elts) == 0
-                    and isinstance(n.annotation, ast.Subscript)
-                    and isinstance(n.annotation.value, ast.Name)
-                    and n.annotation.value.id == "Vec"
-                ):
+            if isinstance(n, ast.Assign):
+                for tgt in n.targets:
+                    if isinstance(tgt, ast.Name):
+                        assigned_names.add(tgt.id)
+                    elif isinstance(tgt, ast.Tuple):
+                        for el in tgt.elts:
+                            if isinstance(el, ast.Name):
+                                assigned_names.add(el.id)
+        for n in walk_code(node):
+            if not isinstance(n, ast.AnnAssign):
+                continue
+            if n.value is None:
+                if isinstance(n.target, ast.Name) and n.target.id in assigned_names:
+                    span = _line_delete_span(source, line_offs, n)
+                    if span:
+                        edits.append((span[0], span[1], ""))
+                        fixes.append({
+                            "code": "PA_E005",
+                            "line": n.lineno,
+                            "description": f"removed bare local declaration `{n.target.id}: ...`",
+                        })
+                continue
+            if (
+                isinstance(n.target, ast.Name)
+                and isinstance(n.value, ast.List)
+                and len(n.value.elts) == 0
+                and isinstance(n.annotation, ast.Subscript)
+                and isinstance(n.annotation.value, ast.Name)
+            ):
+                if n.annotation.value.id == "Vec":
                     continue
-                st_span = _node_span(source, line_offs, n)
-                t_span = _node_span(source, line_offs, n.target)
-                v_span = _node_span(source, line_offs, n.value)
-                if st_span and t_span and v_span:
-                    lhs = source[t_span[0] : t_span[1]]
-                    rhs = source[v_span[0] : v_span[1]]
-                    edits.append((st_span[0], st_span[1], f"{lhs} = {rhs}"))
-                    fixes.append({
-                        "code": "PA_E005",
-                        "line": n.lineno,
-                        "description": f"removed redundant local variable annotation on `{lhs}`",
-                    })
+                if n.annotation.value.id == "list" and not isinstance(n.annotation.slice, ast.Tuple):
+                    head_span = _node_span(source, line_offs, n.annotation.value)
+                    if head_span:
+                        edits.append((head_span[0], head_span[1], "Vec"))
+                        fixes.append({
+                            "code": "PA_E005",
+                            "line": n.lineno,
+                            "description": f"rewrote empty list hint `{n.target.id}: list[T] = []` to `Vec[T]`",
+                        })
+                        continue
+            st_span = _node_span(source, line_offs, n)
+            t_span = _node_span(source, line_offs, n.target)
+            v_span = _node_span(source, line_offs, n.value)
+            if st_span and t_span and v_span:
+                lhs = source[t_span[0] : t_span[1]]
+                rhs = source[v_span[0] : v_span[1]]
+                edits.append((st_span[0], st_span[1], f"{lhs} = {rhs}"))
+                fixes.append({
+                    "code": "PA_E005",
+                    "line": n.lineno,
+                    "description": f"removed redundant local variable annotation on `{lhs}`",
+                })
 
     return _apply_edits(source, edits), fixes
+
+
+def _is_concrete_pa_return(inf: str) -> bool:
+    if not inf or inf == "any":
+        return False
+    return not any(tok in inf for tok in ("unknown", "<", ">", "(", ")"))
 
 
 def _fix_vec_fixedlist_return_mismatch(
     source: str, tree: ast.Module, filename: str, search_dirs: Optional[list]
 ) -> tuple[str, list[dict]]:
-    """Sync `list[T, N]` <-> `Vec[T]` return annotations on non-@export functions (`PA_E085`)."""
+    """Align non-@export return annotations to inferred Pa types (`PA_E085`).
+
+    Handles `list[T, N]` <-> `Vec[T]`, `str_view` <-> `String`, `bytes_view` <-> `Bytes`,
+    unknown Python annotations like `-> str`/`-> bytes`, and scalar/void mismatches,
+    including files that import `libpa.*` or local modules and `@struct` methods.
+    """
     sink = DiagnosticSink(source, filename)
     dirs = search_dirs if search_dirs is not None else default_search_dirs(filename)
     try:
-        analyze(tree, sink, source, filename, dirs)
+        linked_tree, _imp, paw_paths = link_modules(tree, filename, dirs, sink)
+        analyze(linked_tree, sink, source, filename, dirs, paw_paths=paw_paths)
     except Exception:
         return source, []
 
     mismatches: dict[str, tuple[str, str]] = {}
     for d in sink.items:
-        if d.code == "PA_E085":
+        if d.code == "PA_E085" and getattr(d, "file", filename) == filename:
             fn_name = d.inferred_context.get("function")
             decl = d.inferred_context.get("declared", "")
             inf = d.inferred_context.get("inferred", "")
-            if fn_name and decl.startswith(("Vec[", "list[")) and inf.startswith(("Vec[", "list[")):
+            if fn_name and _is_concrete_pa_return(inf):
                 mismatches[fn_name] = (decl, inf)
     if not mismatches:
         return source, []
@@ -586,19 +656,20 @@ def _fix_vec_fixedlist_return_mismatch(
     edits: list[tuple[int, int, str]] = []
     fixes: list[dict] = []
 
-    for fn in tree.body:
-        if not isinstance(fn, ast.FunctionDef) or fn.returns is None or "export" in _decorators(fn):
+    for qname, fn in _iter_all_funcs(tree):
+        if fn.returns is None or "export" in _decorators(fn):
             continue
-        if fn.name not in mismatches:
+        if qname not in mismatches:
             continue
-        decl, inf = mismatches[fn.name]
+        decl, inf = mismatches[qname]
         ret_span = _node_span(source, line_offs, fn.returns)
         if ret_span and source[ret_span[0] : ret_span[1]] != inf:
+            orig_decl = decl or source[ret_span[0] : ret_span[1]]
             edits.append((ret_span[0], ret_span[1], inf))
             fixes.append({
                 "code": "PA_E085",
                 "line": fn.lineno,
-                "description": f"aligned `{fn.name}()` return annotation `{decl}` -> `{inf}` to match inferred container layout",
+                "description": f"aligned `{fn.name}()` return annotation `{orig_decl}` -> `{inf}` to match inferred type",
             })
 
     return _apply_edits(source, edits), fixes
@@ -817,6 +888,7 @@ def autofix_source(source: str, filename: str = "<mem>", search_dirs: Optional[l
         lambda s, t: _fix_math_imports(s, t),
         lambda s, t: _fix_redundant_annotations(s, t),
         lambda s, t: _fix_negative_index(s, t),
+        lambda s, t: _fix_missing_mut(s, t, filename, search_dirs),
         lambda s, t: _fix_missing_mut(s, t, filename, search_dirs),
         lambda s, t: _fix_positional_args_to_kwargs(s, t),
         lambda s, t: _fix_fixed_list_mutated_as_vec(s, t),
