@@ -929,6 +929,27 @@ void pa_sb_push_f64(void *sbp, double v) {
     pa_sb_append_raw((PaStrBuf *)sbp, tmp, (int64_t)strlen(tmp));
 }
 
+void pa_sb_push_f64_fixed(void *sbp, double v, int64_t prec) {
+    if (!sbp) return;
+    if (prec < 0) prec = 0;
+    if (prec > 15) prec = 15;
+    char tmp[128];
+    if (isnan(v)) {
+        pa_sb_append_raw((PaStrBuf *)sbp, "nan", 3);
+        return;
+    }
+    if (isinf(v)) {
+        if (v < 0) pa_sb_append_raw((PaStrBuf *)sbp, "-inf", 4);
+        else pa_sb_append_raw((PaStrBuf *)sbp, "inf", 3);
+        return;
+    }
+    int n = snprintf(tmp, sizeof(tmp), "%.*f", (int)prec, v);
+    if (n > 0) {
+        if ((size_t)n >= sizeof(tmp)) n = (int)sizeof(tmp) - 1;
+        pa_sb_append_raw((PaStrBuf *)sbp, tmp, (int64_t)n);
+    }
+}
+
 void pa_sb_push_bool(void *sbp, int32_t v) {
     if (!sbp) return;
     if (v) pa_sb_append_raw((PaStrBuf *)sbp, "true", 4);

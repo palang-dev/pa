@@ -183,6 +183,21 @@ def _is_parallel_assign(n: ast.AST) -> bool:
     return not any(isinstance(v, ast.Starred) for v in rhs.elts)
 
 
+def _is_enumerate_for(n: ast.AST) -> bool:
+    """Return True for `for i, x in enumerate(xs)` or `enumerate(xs, start)`."""
+    return (
+        isinstance(n, ast.For)
+        and isinstance(n.target, ast.Tuple)
+        and len(n.target.elts) == 2
+        and all(isinstance(e, ast.Name) for e in n.target.elts)
+        and isinstance(n.iter, ast.Call)
+        and isinstance(n.iter.func, ast.Name)
+        and n.iter.func.id == "enumerate"
+        and len(n.iter.args) in (1, 2)
+        and not n.iter.keywords
+    )
+
+
 # ---------------------------------------------------------------------------
 class Validator:
     def __init__(self, tree: ast.Module, sink: DiagnosticSink, search_dirs=None, allow_unsafe: bool = False,
@@ -208,6 +223,8 @@ class Validator:
             elif _is_parallel_assign(n):
                 n.targets[0]._in_parallel_assign = True
                 n.value._in_parallel_assign = True
+            elif _is_enumerate_for(n):
+                n.target._in_enumerate = True
         self.mutated = self.compute_mutated()
         self.boundary_funcs = self.compute_pycalling()
         self._native_fn_info: dict[int, tuple[int, int, int, int, int]] = {}
@@ -293,7 +310,9 @@ class Validator:
 
     def check_data_literal(self, n) -> None:
         if isinstance(n, ast.Tuple) and (
-            getattr(n, "_in_subscript", False) or getattr(n, "_in_parallel_assign", False)
+            getattr(n, "_in_subscript", False)
+            or getattr(n, "_in_parallel_assign", False)
+            or getattr(n, "_in_enumerate", False)
         ):
             return
         label = type(n).__name__.lower()
@@ -394,8 +413,13 @@ class Validator:
                                                f"{ast.unparse(n.value)}[len({ast.unparse(n.value)}) - {ix.operand.value}]"}])
 
     def check_mutation_while_iterating(self, fn) -> None:
-        for loop in (n for n in walk_code(fn) if isinstance(n, ast.For) and isinstance(n.iter, ast.Name)):
-            name = loop.iter.id
+        for loop in (n for n in walk_code(fn) if isinstance(n, ast.For)):
+            if isinstance(loop.iter, ast.Name):
+                name = loop.iter.id
+            elif _is_enumerate_for(loop) and isinstance(loop.iter.args[0], ast.Name):
+                name = loop.iter.args[0].id
+            else:
+                continue
             for st in loop.body:
                 for n in walk_code(st):
                     why = None
@@ -423,8 +447,8 @@ class Validator:
                 local |= {t.id for t in n.targets if isinstance(t, ast.Name)}
             elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
                 local.add(n.target.id)
-            elif isinstance(n, ast.For) and isinstance(n.target, ast.Name):
-                local.add(n.target.id)
+            elif isinstance(n, ast.For):
+                local |= self._target_names(n.target)
         params = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
         reported = set()
 
@@ -472,7 +496,7 @@ class Validator:
                     flow(s.body, A)
                 elif isinstance(s, ast.For):
                     use(s.iter, A)
-                    flow(s.body, A | ({s.target.id} if isinstance(s.target, ast.Name) else set()))
+                    flow(s.body, A | self._target_names(s.target))
             return A, False
 
         flow(fn.body, set(params))
