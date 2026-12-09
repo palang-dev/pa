@@ -1302,6 +1302,111 @@
             </div>
           </div>
         </div>
+
+        <!-- Compact Sub-Table: AI-Native Token Efficiency & Fair E2E Benchmark -->
+        <div id="token-bench" class="mt-10">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+                AI ネイティブ トークン効率（token_bench v6）
+              </p>
+              <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
+                最小コードトークン。<wbr>型エラーゼロ。<wbr>厳密対称な公正比較。
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                実務向けネイティブ Python 拡張 6 課題（<code class="font-mono text-ink-primary">t1</code>&ndash;<code class="font-mono text-ink-primary">t6</code>）において、Pa・Rust + PyO3・Cython の全 3 言語へ同規模の静的リファレンス（約 430&ndash;525 tok）と <code class="font-mono text-ink-primary">SEARCH/REPLACE</code> 差分修復を付与して公正評価。
+              </p>
+            </div>
+            <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
+              v6 公正 5 群評価 &middot; 6/6 全問合格
+            </span>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+                    <th class="px-5 py-3 font-medium">言語・条件</th>
+                    <th class="px-4 py-3 font-medium text-right">静的成果物</th>
+                    <th class="px-4 py-3 font-medium text-right">初回合格率</th>
+                    <th class="px-4 py-3 font-medium text-right">生成コード量</th>
+                    <th class="px-4 py-3 font-medium text-right">非思考出力</th>
+                    <th class="px-4 py-3 font-medium text-right">総出力（思考含む）</th>
+                    <th class="px-5 py-3 font-medium text-right">平均 .so 容量</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/[0.08]">
+                  <tr class="bg-accent/[0.04]">
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-accent">Pa v6 (<code class="font-mono text-[11px]">core_cheatsheet</code> 524 tok + <code class="font-mono text-[11px]">--fix</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">型・借用・構文エラー 0 件（PA_E060 90 行分割のみ 1 回）</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">7,287 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">5/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">9,242</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">11,024</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">34,518</td>
+                    <td class="px-5 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">68.1 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Rust + PyO3（対称リファレンス付与・448 tok）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">同規模リファレンス＋差分修復による公正対照</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">9,213 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">10,514</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">13,233</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">23,303</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-secondary tabular-nums">542.3 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Cython（対称リファレンス付与・433 tok）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">同規模リファレンス＋差分修復による公正対照</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">8,153 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">9,476</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">12,079</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">25,312</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-secondary tabular-nums">1,212.5 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-secondary">Rust + PyO3（リファレンスなし対照）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">静的リファレンスなし・通常開発ベースライン</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">9,213 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">5/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">11,391</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">14,291</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">32,386</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-muted tabular-nums">542.3 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-secondary">Cython（リファレンスなし対照）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">静的リファレンスなし・通常開発ベースライン</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">8,153 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">10,700</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">13,234</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">28,276</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-muted tabular-nums">1,212.5 KB</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+              <span>Pa は生成コード量（9,242 tok）・非思考出力（11,024 tok）・.so 容量（68.1 KB、幾何平均 94.6&times; 高速化）すべてで最小を記録。追加の思考トークンは新言語に対する事前学習データ不足に起因します。</span>
+              <span>全ベンチマーク詳細：<a href="https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench" target="_blank" rel="noopener noreferrer" class="text-ink-secondary underline hover:text-ink-primary">benchmarks/token_bench &rarr;</a></span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>

@@ -209,7 +209,7 @@ def extract_files(response_text: str, expected_files: list[str]) -> tuple[dict[s
     return files, None
 
 
-def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str, rust_skill_text: str = "") -> str:
+def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str, rust_skill_text: str = "", cython_skill_text: str = "") -> str:
     no_tools = (
         "CRITICAL RULES:\n"
         "- Do NOT call any tools, do NOT read or write files, and do NOT run shell commands.\n"
@@ -240,6 +240,19 @@ def make_initial_prompt(lang: str, spec_md: str, pa_skill_text: str, rust_skill_
             "```python\n<setup.py building Extension('kernel_cy', ['kernel.pyx'], extra_compile_args=['-O3'], libraries=['m'])>\n```\n"
             "MODULE NAME: `kernel_cy`. Use typed memoryviews (`const uint8_t[::1]`, `const double[::1]`, `int64_t[::1]`, etc.), "
             "`boundscheck=False`, `wraparound=False`, `cdivision=True`, and `nogil` for native C speed.\n"
+        )
+    elif lang == "cython_skill":
+        lang_rules = (
+            "TARGET LANGUAGE: High-performance Cython (compiled with `python setup.py build_ext`).\n"
+            "OUTPUT FORMAT: Output exactly TWO files:\n"
+            "FILE: kernel.pyx\n"
+            "```cython\n<code here>\n```\n"
+            "FILE: setup.py\n"
+            "```python\n<setup.py>\n```\n"
+            "MODULE NAME: `kernel_cy`.\n\n"
+            "=== CYTHON SKILL (STATIC REFERENCE) ===\n"
+            f"{cython_skill_text}\n"
+            "=== END CYTHON SKILL ===\n"
         )
     elif lang == "rust_pyo3":
         lang_rules = (
@@ -348,7 +361,7 @@ def compile_and_verify(
             return False, f"STAGE=pac_build\n{err}{fix_note}", {"stage": "compile"}
         mod_name = "kernel_pa"
 
-    elif lang == "cython":
+    elif lang in ("cython", "cython_skill"):
         cy_tmp = out_dir / "cy_tmp"
         bld = subprocess.run(
             [
@@ -448,6 +461,7 @@ def run_single(
     py_baseline_ms: float,
     pa_skill_text: str,
     rust_skill_text: str,
+    cython_skill_text: str,
     runs_dir: Path,
     force: bool = False,
 ) -> dict:
@@ -463,16 +477,18 @@ def run_single(
     expected_files = {
         "pa": ["kernel.pa"],
         "cython": ["kernel.pyx", "setup.py"],
+        "cython_skill": ["kernel.pyx", "setup.py"],
         "rust_pyo3": ["Cargo.toml", "src/lib.rs"],
         "rust_pyo3_skill": ["Cargo.toml", "src/lib.rs"],
     }[lang]
 
     spec_md = (task_dir / "spec.md").read_text(encoding="utf-8")
-    init_prompt = make_initial_prompt(lang, spec_md, pa_skill_text, rust_skill_text)
-    skill_tokens = (
-        tok_count(pa_skill_text) if lang == "pa"
-        else (tok_count(rust_skill_text) if lang == "rust_pyo3_skill" else 0)
-    )
+    init_prompt = make_initial_prompt(lang, spec_md, pa_skill_text, rust_skill_text, cython_skill_text)
+    skill_tokens = {
+        "pa": tok_count(pa_skill_text),
+        "rust_pyo3_skill": tok_count(rust_skill_text),
+        "cython_skill": tok_count(cython_skill_text),
+    }.get(lang, 0)
 
     sandbox = Path(tempfile.mkdtemp(prefix=f"pa_e2e_{lang}_{task_name}_"))
     conv_id: str | None = None
@@ -558,8 +574,11 @@ def run_single(
                 break
 
             # Prepare compact repair prompt: enforce minimal SEARCH/REPLACE diff patches for skill-assisted groups
-            if lang in ("pa", "rust_pyo3_skill"):
-                target_hint = "kernel.pa" if lang == "pa" else "src/lib.rs or Cargo.toml"
+            if lang in ("pa", "rust_pyo3_skill", "cython_skill"):
+                target_hint = (
+                    "kernel.pa" if lang == "pa"
+                    else ("kernel.pyx or setup.py" if lang == "cython_skill" else "src/lib.rs or Cargo.toml")
+                )
                 next_prompt = (
                     "The previous submission failed validation:\n\n"
                     f"```\n{err_msg}\n```\n\n"
@@ -727,10 +746,11 @@ def render_e2e_report(model: str, max_rounds: int, runs: list[dict], summary: di
     lang_labels = {
         "pa": "**Pa (`core_cheatsheet` + `--fix --compact`)**",
         "rust_pyo3_skill": "Rust + PyO3 (**Skill-Assisted**, `rust_pyo3_fast.md`)",
+        "cython_skill": "Cython (**Skill-Assisted**, `cython_fast.md`)",
         "rust_pyo3": "Rust + PyO3 (Bare 0-shot)",
         "cython": "Cython (Bare 0-shot)",
     }
-    ordered_langs = [l for l in ("pa", "rust_pyo3_skill", "rust_pyo3", "cython") if l in summary]
+    ordered_langs = [l for l in ("pa", "rust_pyo3_skill", "cython_skill", "rust_pyo3", "cython") if l in summary]
     rs_steady = summary.get("rust_pyo3", summary[ordered_langs[0]])["total_weighted_steady"]
     for lang in ordered_langs:
         label = lang_labels.get(lang, lang)
@@ -839,6 +859,9 @@ def main() -> int:
     rust_skill_path = ROOT / "skills" / "rust_pyo3_fast.md"
     rust_skill_text = rust_skill_path.read_text(encoding="utf-8") if rust_skill_path.is_file() else ""
     rust_skill_tok = tok_count(rust_skill_text) if rust_skill_text else 0
+    cython_skill_path = ROOT / "skills" / "cython_fast.md"
+    cython_skill_text = cython_skill_path.read_text(encoding="utf-8") if cython_skill_path.is_file() else ""
+    cython_skill_tok = tok_count(cython_skill_text) if cython_skill_text else 0
 
     langs = [x.strip() for x in args.langs.split(",") if x.strip()]
     all_task_dirs = sorted(p for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "verify.py").exists())
@@ -870,6 +893,7 @@ def main() -> int:
                     py_baselines[td.name],
                     pa_skill_text,
                     rust_skill_text,
+                    cython_skill_text,
                     runs_dir,
                     args.force,
                 ): (lang, td.name)
@@ -885,7 +909,7 @@ def main() -> int:
 
     runs_by_lang = {lang: [r for r in runs if r["lang"] == lang] for lang in langs}
     summary = compute_billing_models(
-        runs_by_lang, {"pa": pa_skill_tok, "rust_pyo3_skill": rust_skill_tok}
+        runs_by_lang, {"pa": pa_skill_tok, "rust_pyo3_skill": rust_skill_tok, "cython_skill": cython_skill_tok}
     )
 
     suffix = f"_{args.out_tag}" if args.out_tag else ""
