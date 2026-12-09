@@ -9,6 +9,8 @@ nibbles), and `Q8_0` (34B / 32 activations: f16 scale + 32B signed int8) layouts
 
 from libpa.bytes import bytes_f32_at, bytes_u16_at, write_u16_le, write_u32_le
 
+Q3_0_BLOCK_ELEMS = 32
+Q3_0_BLOCK_BYTES = 14
 Q4_0_BLOCK_ELEMS = 32
 Q4_0_BLOCK_BYTES = 18
 Q8_0_BLOCK_ELEMS = 32
@@ -150,6 +152,49 @@ def quantize_q4_0_row(src, src_off, n, dst) -> void:
             dst.append(u8((hi << 4) | lo))
 
 
+def _q3_clamp(val, inv_d) -> int:
+    q = int(val * inv_d + 4.5)
+    if q < 0:
+        return 0
+    if q > 7:
+        return 7
+    return q
+
+
+def quantize_q3_0_row(src, src_off, n, dst) -> void:
+    """Quantize `n` floats (`n` multiple of 32) from `src[src_off..]` into `Q3_0` bytes (14B / 32)."""
+    nb = n // 32
+    qs = [0] * 32
+    for b in range(nb):
+        base = src_off + b * 32
+        amax = 0.0
+        max_v = 0.0
+        for i in range(32):
+            v = src[base + i]
+            av = -v if v < 0.0 else v
+            if av > amax:
+                amax = av
+                max_v = v
+        d = max_v / -4.0
+        d_bits = f64_to_f16(d)
+        d_eff = f16_to_f64(d_bits)
+        inv_d = (1.0 / d_eff) if d_eff != 0.0 else 0.0
+        write_u16_le(mut(dst), d_bits)
+        for i in range(32):
+            qs[i] = _q3_clamp(src[base + i], inv_d)
+        for j in range(8):
+            b0 = qs[j] & 3
+            b1 = (qs[j + 8] & 3) << 2
+            b2 = (qs[j + 16] & 3) << 4
+            b3 = (qs[j + 24] & 3) << 6
+            dst.append(u8(b0 | b1 | b2 | b3))
+        for g in range(4):
+            hi = 0
+            for k in range(8):
+                hi = hi | (((qs[g * 8 + k] >> 2) & 1) << k)
+            dst.append(u8(hi))
+
+
 def _q8_round_i8(val, inv_d) -> int:
     scaled = val * inv_d
     q = int(scaled + 0.5) if scaled >= 0.0 else -int(-scaled + 0.5)
@@ -179,6 +224,29 @@ def quantize_q8_0(src, n, dst) -> void:
         for j in range(32):
             q = _q8_round_i8(src[base + j], inv_d)
             dst.append(u8(q & 255))
+
+
+def quantize_q8_0_at(src, src_off, n, dst, dst_off) -> void:
+    """In-place zero-alloc `Q8_0` quantization writing `(n // 32) * 34` bytes at `dst[dst_off..]`."""
+    nb = n // 32
+    for b in range(nb):
+        base = src_off + b * 32
+        out = dst_off + b * 34
+        amax = 0.0
+        for i in range(32):
+            v = src[base + i]
+            av = -v if v < 0.0 else v
+            if av > amax:
+                amax = av
+        d = amax / 127.0
+        d_bits = f64_to_f16(d)
+        d_eff = f16_to_f64(d_bits)
+        inv_d = (1.0 / d_eff) if d_eff != 0.0 else 0.0
+        dst[out] = u8(d_bits & 255)
+        dst[out + 1] = u8((d_bits >> 8) & 255)
+        for j in range(32):
+            q = _q8_round_i8(src[base + j], inv_d)
+            dst[out + 2 + j] = u8(q & 255)
 
 
 def dot_f32_bytes(a_buf, a_off, b_buf, b_off, n) -> float:
@@ -241,6 +309,67 @@ def dot_q4_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> float:
     return acc
 
 
+def dot_q3_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> float:
+    """Zero-alloc offset integer dot product of `Q3_0` weights (14B/32) and `Q8_0` activations (34B/32)."""
+    nb = n // 32
+    acc = 0.0
+    for b in range(nb):
+        wb = w_off + b * 14
+        qb = q8_off + b * 34
+        dw = f16_to_f64(bytes_u16_at(w_buf, wb))
+        dx = f16_to_f64(bytes_u16_at(q8_buf, qb))
+        isum = 0
+        for lane in range(4):
+            hi_byte = int(w_buf[wb + 10 + lane])
+            sh = lane * 2
+            qbase = qb + 2 + lane * 8
+            for j in range(8):
+                lo2 = (int(w_buf[wb + 2 + j]) >> sh) & 3
+                hi1 = 4 if ((hi_byte >> j) & 1) != 0 else 0
+                w3 = (lo2 | hi1) - 4
+                qv = int(q8_buf[qbase + j])
+                qv = (qv - 256) if qv >= 128 else qv
+                isum = isum + w3 * qv
+        acc = acc + (dw * dx) * float(isum)
+    return acc
+
+
+def dot_q8_0_q8_0(a_buf, a_off, b_buf, b_off, n) -> float:
+    """Zero-alloc offset integer dot product of two GGML `Q8_0` slices (34B/32 elems)."""
+    nb = n // 32
+    acc = 0.0
+    for b in range(nb):
+        ab = a_off + b * 34
+        bb = b_off + b * 34
+        da = f16_to_f64(bytes_u16_at(a_buf, ab))
+        db = f16_to_f64(bytes_u16_at(b_buf, bb))
+        isum = 0
+        for j in range(32):
+            qa = int(a_buf[ab + 2 + j])
+            if qa >= 128:
+                qa = qa - 256
+            qb = int(b_buf[bb + 2 + j])
+            if qb >= 128:
+                qb = qb - 256
+            isum = isum + qa * qb
+        acc = acc + (da * db) * float(isum)
+    return acc
+
+
+def axpy_q8_0_f64(dst, d_off, v_buf, v_off, alpha, n) -> void:
+    """Zero-alloc dequantizing AXPY: `dst[d_off + i] += alpha * dequant_q8_0(v_buf, v_off, i)`."""
+    nb = n // 32
+    for b in range(nb):
+        vb = v_off + b * 34
+        scale = alpha * f16_to_f64(bytes_u16_at(v_buf, vb))
+        base = d_off + b * 32
+        for j in range(32):
+            qv = int(v_buf[vb + 2 + j])
+            if qv >= 128:
+                qv = qv - 256
+            dst[base + j] = dst[base + j] + scale * float(qv)
+
+
 def matvec_f32(w_buf, w_off, x_buf, out, out_dim, in_dim) -> void:
     """Multi-core zero-alloc `F32` MatVec: `out[r] = W_f32[r, :] · x_f32`."""
     row_bytes = in_dim * 4
@@ -267,6 +396,13 @@ def matvec_q4_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
     row_bytes = (in_dim // 32) * 18
     for r in parallel(out_dim):
         out[r] = dot_q4_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=0, n=in_dim)
+
+
+def matvec_q3_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `Q3_0 × Q8_0` integer MatVec: `out[r] = W_q3[r, :] · x_q8`."""
+    row_bytes = (in_dim // 32) * 14
+    for r in parallel(out_dim):
+        out[r] = dot_q3_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=0, n=in_dim)
 
 
 def rmsnorm_f64(out, x, w_buf, w_off, n, eps) -> void:
