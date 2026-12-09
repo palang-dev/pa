@@ -2,9 +2,41 @@
   "env": {
     "platform": "Linux x86_64",
     "python": "3.12.16",
-    "pac": "pac 0.1.2",
+    "pac": "pac 0.2.0",
     "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "cython": "3.3.2"
+  },
+  "skills": {
+    "skills/core_cheatsheet.md": {
+      "o200k": 524,
+      "cl100k": 522,
+      "bytes": 1670,
+      "sloc": 13
+    },
+    "skills/pa-py/SKILL.md": {
+      "o200k": 1197,
+      "cl100k": 1204,
+      "bytes": 4564,
+      "sloc": 44
+    },
+    "skills/py-to-pa/SKILL.md": {
+      "o200k": 568,
+      "cl100k": 567,
+      "bytes": 2176,
+      "sloc": 20
+    },
+    "site/llms.txt": {
+      "o200k": 5743,
+      "cl100k": 5691,
+      "bytes": 20456,
+      "sloc": 103
+    },
+    "skills/pa-coder/SKILL.md": {
+      "o200k": 911,
+      "cl100k": 902,
+      "bytes": 3187,
+      "sloc": 19
+    }
   },
   "tasks": [
     {
@@ -112,10 +144,10 @@
         }
       },
       "runtime_ms": {
-        "python": 172.6341,
-        "pa": 3.5951,
-        "cython": 1.567,
-        "rust_pyo3": 2.285
+        "python": 268.0429,
+        "pa": 5.685,
+        "cython": 1.7784,
+        "rust_pyo3": 2.4896
       },
       "build": {
         "python": {
@@ -123,15 +155,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 0.677,
-          "so_bytes": 32792
+          "build_s": 1.366,
+          "so_bytes": 67632
         },
         "cython": {
-          "build_s": 8.098,
+          "build_s": 12.572,
           "so_bytes": 1243520
         },
         "rust_pyo3": {
-          "build_s": 0.097,
+          "build_s": 0.093,
           "so_bytes": 553688
         }
       }
@@ -241,10 +273,10 @@
         }
       },
       "runtime_ms": {
-        "python": 210.6403,
-        "pa": 9.7409,
-        "cython": 11.6161,
-        "rust_pyo3": 9.8161
+        "python": 247.3222,
+        "pa": 10.1913,
+        "cython": 11.8609,
+        "rust_pyo3": 11.5223
       },
       "build": {
         "python": {
@@ -252,15 +284,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 0.681,
-          "so_bytes": 32984
+          "build_s": 2.108,
+          "so_bytes": 71840
         },
         "cython": {
-          "build_s": 8.33,
+          "build_s": 14.002,
           "so_bytes": 1246648
         },
         "rust_pyo3": {
-          "build_s": 0.032,
+          "build_s": 0.037,
           "so_bytes": 562592
         }
       }
@@ -370,10 +402,10 @@
         }
       },
       "runtime_ms": {
-        "python": 552.791,
-        "pa": 1.5816,
-        "cython": 1.8153,
-        "rust_pyo3": 1.106
+        "python": 620.9757,
+        "pa": 1.6671,
+        "cython": 1.2178,
+        "rust_pyo3": 1.1949
       },
       "build": {
         "python": {
@@ -381,15 +413,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 1.113,
-          "so_bytes": 57840
+          "build_s": 2.049,
+          "so_bytes": 80064
         },
         "cython": {
-          "build_s": 8.339,
+          "build_s": 9.554,
           "so_bytes": 1230792
         },
         "rust_pyo3": {
-          "build_s": 0.033,
+          "build_s": 0.034,
           "so_bytes": 554520
         }
       }
@@ -499,10 +531,10 @@
         }
       },
       "runtime_ms": {
-        "python": 138.6183,
-        "pa": 4.4693,
-        "cython": 1.1772,
-        "rust_pyo3": 1.1703
+        "python": 182.3999,
+        "pa": 1.9071,
+        "cython": 1.2225,
+        "rust_pyo3": 1.2443
       },
       "build": {
         "python": {
@@ -510,15 +542,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 0.652,
-          "so_bytes": 32864
+          "build_s": 1.517,
+          "so_bytes": 67584
         },
         "cython": {
-          "build_s": 8.053,
+          "build_s": 10.513,
           "so_bytes": 1222720
         },
         "rust_pyo3": {
-          "build_s": 0.033,
+          "build_s": 0.052,
           "so_bytes": 550184
         }
       }
@@ -628,10 +660,10 @@
         }
       },
       "runtime_ms": {
-        "python": 885.9135,
-        "pa": 11.1745,
-        "cython": 9.8836,
-        "rust_pyo3": 11.5472
+        "python": 1099.6263,
+        "pa": 12.1626,
+        "cython": 10.9039,
+        "rust_pyo3": 12.7398
       },
       "build": {
         "python": {
@@ -639,15 +671,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 0.689,
-          "so_bytes": 32872
+          "build_s": 1.501,
+          "so_bytes": 63504
         },
         "cython": {
-          "build_s": 8.126,
+          "build_s": 11.263,
           "so_bytes": 1229208
         },
         "rust_pyo3": {
-          "build_s": 0.032,
+          "build_s": 0.033,
           "so_bytes": 554936
         }
       }
@@ -757,10 +789,10 @@
         }
       },
       "runtime_ms": {
-        "python": 1689.7508,
-        "pa": 10.8414,
-        "cython": 8.2211,
-        "rust_pyo3": 10.5002
+        "python": 1967.9893,
+        "pa": 10.131,
+        "cython": 8.6894,
+        "rust_pyo3": 11.202
       },
       "build": {
         "python": {
@@ -768,15 +800,15 @@
           "so_bytes": 0
         },
         "pa": {
-          "build_s": 0.865,
-          "so_bytes": 37520
+          "build_s": 1.51,
+          "so_bytes": 67576
         },
         "cython": {
-          "build_s": 9.401,
+          "build_s": 11.126,
           "so_bytes": 1276952
         },
         "rust_pyo3": {
-          "build_s": 0.032,
+          "build_s": 0.034,
           "so_bytes": 556160
         }
       }
@@ -798,8 +830,8 @@
       "source_only_o200k": 7287,
       "code_only_o200k": 7283,
       "sloc": 609,
-      "avg_so_kb": 36.93,
-      "geo_mean_speedup": 71.98
+      "avg_so_kb": 68.07,
+      "geo_mean_speedup": 94.58
     },
     "cython": {
       "deliverable_o200k": 8153,
@@ -808,7 +840,7 @@
       "code_only_o200k": 7733,
       "sloc": 684,
       "avg_so_kb": 1212.54,
-      "geo_mean_speedup": 104.73
+      "geo_mean_speedup": 132.7
     },
     "rust_pyo3": {
       "deliverable_o200k": 9213,
@@ -817,7 +849,7 @@
       "code_only_o200k": 8765,
       "sloc": 873,
       "avg_so_kb": 542.33,
-      "geo_mean_speedup": 102.87
+      "geo_mean_speedup": 117.78
     },
     "rust_algo": {
       "deliverable_o200k": 6685,
@@ -827,38 +859,6 @@
       "sloc": 639,
       "avg_so_kb": 0.0,
       "geo_mean_speedup": 0.0
-    }
-  },
-  "skills": {
-    "skills/core_cheatsheet.md": {
-      "o200k": 450,
-      "cl100k": 448,
-      "bytes": 1422,
-      "sloc": 12
-    },
-    "skills/pa-py/SKILL.md": {
-      "o200k": 1197,
-      "cl100k": 1204,
-      "bytes": 4564,
-      "sloc": 44
-    },
-    "skills/py-to-pa/SKILL.md": {
-      "o200k": 568,
-      "cl100k": 567,
-      "bytes": 2176,
-      "sloc": 20
-    },
-    "site/llms.txt": {
-      "o200k": 4867,
-      "cl100k": 4827,
-      "bytes": 17809,
-      "sloc": 97
-    },
-    "skills/pa-coder/SKILL.md": {
-      "o200k": 810,
-      "cl100k": 801,
-      "bytes": 2849,
-      "sloc": 18
     }
   }
 }

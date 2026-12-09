@@ -98,7 +98,10 @@ All implementations are differential-verified (exact row count & ID sum; `Δ < 1
 
 ## 3. Token Efficiency & E2E LLM Benchmark (`token_bench/`)
 
-See [token_bench/README.md](token_bench/README.md) for the static token density and end-to-end LLM self-healing benchmark comparing Pa, Cython, and Rust + PyO3.
+See [token_bench/README.md](token_bench/README.md) for the full Phase 1 static token density and Phase 2 strictly symmetric 5-group end-to-end LLM self-healing benchmark (`v6_fair`) comparing Pa, Rust + PyO3, and Cython across 6 native Python extension tasks (`t1`–`t6`):
+
+- **Static Deliverable (`o200k`)**: Pa `7,287` tok (`94.6×` geomean speedup, `68.1 KB` avg `.so`) vs Cython `8,153` tok (`1,212.5 KB`) vs Rust + PyO3 `9,213` tok (`542.3 KB`).
+- **E2E v6 Fair 5-Group (`low -> medium`, symmetric ~430–525 tok skills)**: Pa achieves **5/6 Pass@1** (**0** type/borrow/syntax errors; sole retry is `PA_E060` 90-line split), **lowest generated code tokens** (`9,242` vs `9,476` Skill Cython / `10,514` Skill Rust / `11,391` Bare Rust) and **lowest non-thinking output** (`11,024` vs `12,079` / `13,233`).
 
 ---
 

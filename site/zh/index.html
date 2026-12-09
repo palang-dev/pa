@@ -1290,6 +1290,111 @@
             </div>
           </div>
         </div>
+
+        <!-- Compact Sub-Table: AI-Native Token Efficiency & Fair E2E Benchmark -->
+        <div id="token-bench" class="mt-10">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-4">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
+                AI-Native Token 效率（token_bench v6）
+              </p>
+              <h3 class="text-xl font-semibold tracking-tight leading-tight text-ink-primary">
+                最少代码 Token，零类型报错，严格对称 Skill 公平对比。
+              </h3>
+              <p class="mt-2 text-sm leading-relaxed text-ink-secondary">
+                面向 6 个真实原生 Python 扩展任务（<code class="font-mono text-ink-primary">t1</code>&ndash;<code class="font-mono text-ink-primary">t6</code>），在 Pa、Rust + PyO3 与 Cython 上均提供等量静态 Skill（约 430&ndash;525 tok）+ <code class="font-mono text-ink-primary">SEARCH/REPLACE</code> 补丁协议的严格公平评测。
+              </p>
+            </div>
+            <span class="font-mono text-[11px] text-[#5EEAD4] border hairline bg-surface px-2 py-0.5 rounded shrink-0">
+              v6 公平 5 组矩阵 &middot; 6/6 全通过
+            </span>
+          </div>
+
+          <div class="bg-surface border hairline rounded-md overflow-hidden">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b hairline bg-canvas/60 font-mono text-[11px] text-ink-muted uppercase tracking-wider">
+                    <th class="px-5 py-3 font-medium">语言与配置</th>
+                    <th class="px-4 py-3 font-medium text-right">静态交付 Token</th>
+                    <th class="px-4 py-3 font-medium text-right">端到端 Pass@1</th>
+                    <th class="px-4 py-3 font-medium text-right">端到端代码 Token</th>
+                    <th class="px-4 py-3 font-medium text-right">非思考输出</th>
+                    <th class="px-4 py-3 font-medium text-right">总输出（含思考）</th>
+                    <th class="px-5 py-3 font-medium text-right">平均 .so 体积</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/[0.08]">
+                  <tr class="bg-accent/[0.04]">
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-accent">Pa v6 (<code class="font-mono text-[11px]">core_cheatsheet</code> 524 tok + <code class="font-mono text-[11px]">--fix</code>)</div>
+                      <div class="text-[11px] text-ink-muted font-mono">零类型/借用/语法错误；仅 1 次 PA_E060 90 行拆分</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">7,287 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">5/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">9,242</td>
+                    <td class="px-4 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">11,024</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">34,518</td>
+                    <td class="px-5 py-3.5 text-right font-mono font-semibold text-[#5EEAD4] tabular-nums">68.1 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Rust + PyO3（对称 Skill 对照，448 tok）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">对称 Skill + SEARCH/REPLACE 公平对照</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">9,213 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">10,514</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">13,233</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">23,303</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-secondary tabular-nums">542.3 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-primary">Cython（对称 Skill 对照，433 tok）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">对称 Skill + SEARCH/REPLACE 公平对照</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">8,153 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">9,476</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">12,079</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-primary tabular-nums">25,312</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-secondary tabular-nums">1,212.5 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-secondary">Rust + PyO3（裸 0-shot 对照）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">无 Skill 前缀；默认开发基线</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">9,213 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">5/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">11,391</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">14,291</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">32,386</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-muted tabular-nums">542.3 KB</td>
+                  </tr>
+                  <tr>
+                    <td class="px-5 py-3.5 font-sans">
+                      <div class="font-medium text-ink-secondary">Cython（裸 0-shot 对照）</div>
+                      <div class="text-[11px] text-ink-muted font-mono">无 Skill 前缀；默认开发基线</div>
+                    </td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">8,153 tok</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">6/6 &middot; 6/6</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">10,700</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-muted tabular-nums">13,234</td>
+                    <td class="px-4 py-3.5 text-right font-mono text-ink-secondary tabular-nums">28,276</td>
+                    <td class="px-5 py-3.5 text-right font-mono text-ink-muted tabular-nums">1,212.5 KB</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="px-5 py-3 border-t hairline bg-canvas font-mono text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+              <span>Pa 实现全场最低代码 Token（9,242）、最低非思考输出（11,024）与最小 .so 体积（68.1 KB，几何平均 94.6&times; 加速）；额外思考 Token 来自新语言零样本预训练陌生度。</span>
+              <span>完整矩阵：<a href="https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench" target="_blank" rel="noopener noreferrer" class="text-ink-secondary underline hover:text-ink-primary">benchmarks/token_bench &rarr;</a></span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </main>

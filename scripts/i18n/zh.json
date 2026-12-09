@@ -681,6 +681,86 @@
       [
         "<span>Try it in 60s: <a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">Quickstart &rarr;</a></span>",
         "<span>60 秒体验：<a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">快速上手 &rarr;</a></span>"
+      ],
+      [
+        "AI-Native Token Efficiency (token_bench v6)",
+        "AI-Native Token 效率（token_bench v6）"
+      ],
+      [
+        "Fewest code tokens. Zero type errors. Strictly symmetric skills.",
+        "最少代码 Token，零类型报错，严格对称 Skill 公平对比。"
+      ],
+      [
+        "6 real-world native Python extension tasks (<code class=\"font-mono text-ink-primary\">t1</code>&ndash;<code class=\"font-mono text-ink-primary\">t6</code>) evaluated with equal-budget static skills (~430&ndash;525 tok) + <code class=\"font-mono text-ink-primary\">SEARCH/REPLACE</code> patches across Pa, Rust + PyO3, and Cython.",
+        "面向 6 个真实原生 Python 扩展任务（<code class=\"font-mono text-ink-primary\">t1</code>&ndash;<code class=\"font-mono text-ink-primary\">t6</code>），在 Pa、Rust + PyO3 与 Cython 上均提供等量静态 Skill（约 430&ndash;525 tok）+ <code class=\"font-mono text-ink-primary\">SEARCH/REPLACE</code> 补丁协议的严格公平评测。"
+      ],
+      [
+        "v6 Fair 5-Group Matrix &middot; 6/6 Pass",
+        "v6 公平 5 组矩阵 &middot; 6/6 全通过"
+      ],
+      [
+        ">Language &amp; Setup<",
+        ">语言与配置<"
+      ],
+      [
+        ">Static Deliverable<",
+        ">静态交付 Token<"
+      ],
+      [
+        ">E2E Pass@1<",
+        ">端到端 Pass@1<"
+      ],
+      [
+        ">E2E Code Tokens<",
+        ">端到端代码 Token<"
+      ],
+      [
+        ">Non-Thinking Out<",
+        ">非思考输出<"
+      ],
+      [
+        ">Total Output (incl. Think)<",
+        ">总输出（含思考）<"
+      ],
+      [
+        ">Avg .so Size<",
+        ">平均 .so 体积<"
+      ],
+      [
+        "0 type/borrow/syntax errors; 1 PA_E060 90L split",
+        "零类型/借用/语法错误；仅 1 次 PA_E060 90 行拆分"
+      ],
+      [
+        "Rust + PyO3 (Skill-Assisted, 448 tok)",
+        "Rust + PyO3（对称 Skill 对照，448 tok）"
+      ],
+      [
+        "Cython (Skill-Assisted, 433 tok)",
+        "Cython（对称 Skill 对照，433 tok）"
+      ],
+      [
+        "Symmetric skill + SEARCH/REPLACE baseline",
+        "对称 Skill + SEARCH/REPLACE 公平对照"
+      ],
+      [
+        "Rust + PyO3 (Bare 0-shot control)",
+        "Rust + PyO3（裸 0-shot 对照）"
+      ],
+      [
+        "Cython (Bare 0-shot control)",
+        "Cython（裸 0-shot 对照）"
+      ],
+      [
+        "No skill prefix; default developer baseline",
+        "无 Skill 前缀；默认开发基线"
+      ],
+      [
+        "Pa achieves the lowest code tokens (9,242), non-thinking output (11,024), and .so size (68.1 KB, 94.6&times; geomean speedup); extra thinking tokens reflect zero-shot pretraining unfamiliarity.",
+        "Pa 实现全场最低代码 Token（9,242）、最低非思考输出（11,024）与最小 .so 体积（68.1 KB，几何平均 94.6&times; 加速）；额外思考 Token 来自新语言零样本预训练陌生度。"
+      ],
+      [
+        "Full matrix: <a href=\"https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-ink-secondary underline hover:text-ink-primary\">benchmarks/token_bench &rarr;</a>",
+        "完整矩阵：<a href=\"https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-ink-secondary underline hover:text-ink-primary\">benchmarks/token_bench &rarr;</a>"
       ]
     ],
     "quickstart.html": [

@@ -670,6 +670,86 @@
       [
         "<span>Try it in 60s: <a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">Quickstart &rarr;</a></span>",
         "<span>60秒で試す：<a href=\"quickstart.html\" class=\"text-ink-secondary underline hover:text-ink-primary\">Quickstart &rarr;</a></span>"
+      ],
+      [
+        "AI-Native Token Efficiency (token_bench v6)",
+        "AI ネイティブ トークン効率（token_bench v6）"
+      ],
+      [
+        "Fewest code tokens. Zero type errors. Strictly symmetric skills.",
+        "最小コードトークン。<wbr>型エラーゼロ。<wbr>厳密対称な公正比較。"
+      ],
+      [
+        "6 real-world native Python extension tasks (<code class=\"font-mono text-ink-primary\">t1</code>&ndash;<code class=\"font-mono text-ink-primary\">t6</code>) evaluated with equal-budget static skills (~430&ndash;525 tok) + <code class=\"font-mono text-ink-primary\">SEARCH/REPLACE</code> patches across Pa, Rust + PyO3, and Cython.",
+        "実務向けネイティブ Python 拡張 6 課題（<code class=\"font-mono text-ink-primary\">t1</code>&ndash;<code class=\"font-mono text-ink-primary\">t6</code>）において、Pa・Rust + PyO3・Cython の全 3 言語へ同規模の静的リファレンス（約 430&ndash;525 tok）と <code class=\"font-mono text-ink-primary\">SEARCH/REPLACE</code> 差分修復を付与して公正評価。"
+      ],
+      [
+        "v6 Fair 5-Group Matrix &middot; 6/6 Pass",
+        "v6 公正 5 群評価 &middot; 6/6 全問合格"
+      ],
+      [
+        ">Language &amp; Setup<",
+        ">言語・条件<"
+      ],
+      [
+        ">Static Deliverable<",
+        ">静的成果物<"
+      ],
+      [
+        ">E2E Pass@1<",
+        ">初回合格率<"
+      ],
+      [
+        ">E2E Code Tokens<",
+        ">生成コード量<"
+      ],
+      [
+        ">Non-Thinking Out<",
+        ">非思考出力<"
+      ],
+      [
+        ">Total Output (incl. Think)<",
+        ">総出力（思考含む）<"
+      ],
+      [
+        ">Avg .so Size<",
+        ">平均 .so 容量<"
+      ],
+      [
+        "0 type/borrow/syntax errors; 1 PA_E060 90L split",
+        "型・借用・構文エラー 0 件（PA_E060 90 行分割のみ 1 回）"
+      ],
+      [
+        "Rust + PyO3 (Skill-Assisted, 448 tok)",
+        "Rust + PyO3（対称リファレンス付与・448 tok）"
+      ],
+      [
+        "Cython (Skill-Assisted, 433 tok)",
+        "Cython（対称リファレンス付与・433 tok）"
+      ],
+      [
+        "Symmetric skill + SEARCH/REPLACE baseline",
+        "同規模リファレンス＋差分修復による公正対照"
+      ],
+      [
+        "Rust + PyO3 (Bare 0-shot control)",
+        "Rust + PyO3（リファレンスなし対照）"
+      ],
+      [
+        "Cython (Bare 0-shot control)",
+        "Cython（リファレンスなし対照）"
+      ],
+      [
+        "No skill prefix; default developer baseline",
+        "静的リファレンスなし・通常開発ベースライン"
+      ],
+      [
+        "Pa achieves the lowest code tokens (9,242), non-thinking output (11,024), and .so size (68.1 KB, 94.6&times; geomean speedup); extra thinking tokens reflect zero-shot pretraining unfamiliarity.",
+        "Pa は生成コード量（9,242 tok）・非思考出力（11,024 tok）・.so 容量（68.1 KB、幾何平均 94.6&times; 高速化）すべてで最小を記録。追加の思考トークンは新言語に対する事前学習データ不足に起因します。"
+      ],
+      [
+        "Full matrix: <a href=\"https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-ink-secondary underline hover:text-ink-primary\">benchmarks/token_bench &rarr;</a>",
+        "全ベンチマーク詳細：<a href=\"https://github.com/palang-dev/pa/tree/main/benchmarks/token_bench\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-ink-secondary underline hover:text-ink-primary\">benchmarks/token_bench &rarr;</a>"
       ]
     ],
     "quickstart.html": [
