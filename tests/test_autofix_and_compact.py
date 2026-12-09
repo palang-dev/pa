@@ -365,6 +365,145 @@ def test_autofix_converts_resized_fixed_list_and_compiles_end_to_end(tmp_path):
     assert res.stdout.strip() == "43"  # 4 + 9 + 30
 
 
+def test_autofix_pa_e005_struct_methods_empty_list_and_bare_decl():
+    src = (
+        "@struct\n"
+        "class Counter:\n"
+        "    n: int\n\n"
+        "    def add(self, delta: int) -> int:\n"
+        "        tmp: int\n"
+        "        tmp = self.n + delta\n"
+        "        return tmp\n\n"
+        "def collect(n) -> Vec[int]:\n"
+        "    xs: list[int] = []\n"
+        "    for i in range(n):\n"
+        "        xs.append(i)\n"
+        "    return xs\n"
+    )
+    before = [d.code for d in check_source(src, "t.pa")]
+    assert before.count("PA_E005") >= 3
+    fixed, applied = autofix_source(src, "t.pa")
+    assert sum(1 for fx in applied if fx["code"] == "PA_E005") >= 3
+    assert "def add(self, delta) -> int:" in fixed
+    assert "tmp: int" not in fixed
+    assert "xs: Vec[int] = []" in fixed
+    assert check_source(fixed, "t.pa") == []
+
+
+def test_autofix_pa_e085_general_returns_with_imports_and_struct_methods():
+    src = (
+        "from libpa.bytes import bytes_new\n"
+        "from libpa.string import sb_new\n\n"
+        "@struct\n"
+        "class Tag:\n"
+        "    v: int\n\n"
+        "    def label(self) -> str:\n"
+        "        return \"ok\"\n\n"
+        "def greet(name) -> str:\n"
+        "    sb = sb_new(16)\n"
+        "    sb.push(\"hi \")\n"
+        "    sb.push(name)\n"
+        "    return sb.to_str()\n\n"
+        "def make_buf() -> bytes:\n"
+        "    b = bytes_new(4)\n"
+        "    b.write(b\"ab\")\n"
+        "    return b\n\n"
+        "def bad_void(x) -> void:\n"
+        "    return x + 1\n\n"
+        "def main() -> int:\n"
+        "    s = greet(\"pa\")\n"
+        "    b = make_buf()\n"
+        "    t = Tag(v=1)\n"
+        "    return len(s) + len(b) + len(t.label()) + bad_void(2)\n"
+    )
+    before = [d.code for d in check_source(src, "t.pa")]
+    assert before.count("PA_E085") == 4
+    fixed, applied = autofix_source(src, "t.pa")
+    assert sum(1 for fx in applied if fx["code"] == "PA_E085") == 4
+    assert "def label(self) -> str_view:" in fixed
+    assert "def greet(name) -> String:" in fixed
+    assert "def make_buf() -> Bytes:" in fixed
+    assert "def bad_void(x) -> int:" in fixed
+    assert check_source(fixed, "t.pa") == []
+
+
+def test_autofix_pa_e050_imported_stdlib_and_transitive():
+    src = (
+        "from libpa.csv import csv_next_row_cols\n\n"
+        "def inner(xs) -> void:\n"
+        "    xs[0] = 9\n\n"
+        "def outer(xs) -> void:\n"
+        "    inner(xs)\n\n"
+        "def main() -> int:\n"
+        "    cols = [0] * 3\n"
+        "    csv_next_row_cols(\"a,b,c\\n\", 0, 6, 44, cols)\n"
+        "    outer(cols)\n"
+        "    return cols[0]\n"
+    )
+    fixed, applied = autofix_source(src, "t.pa")
+    assert sum(1 for fx in applied if fx["code"] == "PA_E050") == 3
+    assert "csv_next_row_cols(\"a,b,c\\n\", 0, 6, 44, mut(cols))" in fixed
+    assert "inner(mut(xs))" in fixed
+    assert "outer(mut(cols))" in fixed
+    assert [d for d in check_source(fixed, "t.pa") if d.severity == "error"] == []
+
+
+def test_readonly_bytes_and_strbuf_borrow_no_mut_and_safety(tmp_path):
+    import subprocess
+    from pa_lang.build import compile_pa
+
+    src = (
+        "from libpa.bytes import bytes_new\n"
+        "from libpa.string import sb_new\n\n"
+        "def read_bytes(b) -> int:\n"
+        "    return len(b) + int(b[0])\n\n"
+        "def write_bytes(b) -> void:\n"
+        "    b.write(b\"!\")\n\n"
+        "def read_sb(sb) -> int:\n"
+        "    return sb.len()\n\n"
+        "def main() -> int:\n"
+        "    buf = bytes_new(8)\n"
+        "    buf.write(b\"AB\")\n"
+        "    write_bytes(mut(buf))\n"
+        "    bv = b\"Z\"\n"
+        "    bv = buf\n"
+        "    sb = sb_new(16)\n"
+        "    sb.push(\"hello\")\n"
+        "    print(read_bytes(buf) + read_bytes(b\"CD\") + read_bytes(bv) + read_sb(sb))\n"
+        "    return 0\n"
+    )
+    assert check_source(src, "t.pa") == []
+    p = tmp_path / "ro_borrow.pa"
+    p.write_text(src, encoding="utf-8")
+    exe = compile_pa(str(p), out=str(tmp_path / "ro_borrow"), mode="dev")
+    res = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    assert res.stdout.strip() == "210"  # 68 + 69 + 68 + 5
+
+    # Borrow safety remains enforced on Bytes -> bytes_view and StrBuf.view()
+    bad_e041 = (
+        "from libpa.bytes import bytes_new\n\n"
+        "def main() -> int:\n"
+        "    buf = bytes_new(8)\n"
+        "    buf.write(b\"AB\")\n"
+        "    bv = b\"Z\"\n"
+        "    bv = buf\n"
+        "    buf.write(b\"CD\")\n"
+        "    return len(bv)\n"
+    )
+    assert "PA_E041" in [d.code for d in check_source(bad_e041, "bad1.pa")]
+    bad_sb_e041 = (
+        "from libpa.string import sb_new\n\n"
+        "def main() -> int:\n"
+        "    sb = sb_new(16)\n"
+        "    sb.push(\"hi\")\n"
+        "    v = sb.view()\n"
+        "    sb.push(\"!\")\n"
+        "    return len(v)\n"
+    )
+    assert "PA_E041" in [d.code for d in check_source(bad_sb_e041, "bad2.pa")]
+
+
+
 
 
 
