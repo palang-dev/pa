@@ -15,7 +15,7 @@ from .infer import FuncInferer, ModuleInfo, _decorators, const_value, analyze
 from .paw import ELEM_CODES, PawFunc
 from .stdlib_spec import STDLIB_PRIMITIVES, PrimSpec
 from .types import (
-    BOOL, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
+    BOOL, BYTES_OWNED, BYTES_VIEW, F32, F64, I32, I64, LLVM_MATH_INTRINSICS, MATH_BINARY, MATH_PRED, MATH_TERNARY, MATH_UNARY,
     PROC_CMD_T, PROC_RES_T, STR_BUF_T, STR_VIEW, U8, U32, U64, UNKNOWN, VOID, BytesOwned, FixedList, HandleT, MapT, Ptr, Span, StackVec,
     StructT, Type, Vec, resolve, is_numeric, StrOwned, is_str, is_bytes, is_csr, is_scalar_struct, has_owned_field, has_view_field, Scalar,
 )
@@ -231,6 +231,12 @@ class ModuleGen:
             for x in ast.walk(funcs[n].node):
                 if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id in funcs:
                     stack.append(x.func.id)
+                elif isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute):
+                    rt_m = resolve(self.info.expr_types.get(id(x.func.value), UNKNOWN))
+                    if isinstance(rt_m, StructT):
+                        mname = f"{rt_m.name}__{x.func.attr}"
+                        if mname in funcs:
+                            stack.append(mname)
         return seen
 
     def _analyze_param_mutations(self, names: list) -> tuple[dict, dict]:
@@ -873,6 +879,12 @@ class FnGen:
                 return
             if rt == PROC_CMD_T:
                 self.proccmd_method(e)
+                return
+            if rt == BYTES_OWNED and attr == "write" and len(e.args) == 1:
+                self.bytes_write_method(e)
+                return
+            if isinstance(rt, StructT) and f"{rt.name}__{attr}" in self.info.funcs:
+                self.local_call(e, f"{rt.name}__{attr}", prefix_args=(e.func.value,))
                 return
             if is_str(rt) and attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
                 self.str_method(e)
@@ -1891,6 +1903,8 @@ class FnGen:
                 return self.strbuf_method(e)
             if rt == PROC_CMD_T:
                 return self.proccmd_method(e)
+            if isinstance(rt, StructT) and f"{rt.name}__{f.attr}" in self.info.funcs:
+                return self.local_call(e, f"{rt.name}__{f.attr}", prefix_args=(f.value,))
             if is_str(rt) and f.attr in ("find", "strip", "lstrip", "rstrip", "startswith", "endswith"):
                 return self.str_method(e)
             self.err(f"method call '.{f.attr}()' is not supported", e)
@@ -2331,10 +2345,10 @@ class FnGen:
         return ir.Constant(I32T, 0)
 
     # ---- local calls & paw FFI ---------------------------------------
-    def local_call(self, e, name: str):
+    def local_call(self, e, name: str, *, prefix_args=()):
         callee = self.info.funcs[name]
         names = list(callee.params)
-        bound = list(zip(names, e.args)) + [(k.arg, k.value) for k in e.keywords]
+        bound = list(zip(names, list(prefix_args) + list(e.args))) + [(k.arg, k.value) for k in e.keywords]
         by_name = dict(bound)
         args = []
         for pname in names:
@@ -2481,6 +2495,14 @@ class FnGen:
                 else:
                     b.call(fn_i64, [sb, self.coerce(self.value(part.value), vt, I64)])
 
+    def bytes_write_method(self, e: ast.Call) -> None:
+        self.mg.stdlib_used = True
+        b = self.b
+        dst_ptr = self.addr(e.func.value)
+        sv = self.bytes_view_of(e.args[0])
+        fn = self.mg.get_map_fn("pa_bytes_append_view", VOIDT, [PTR, PTR, I64T])
+        b.call(fn, [dst_ptr, b.extract_value(sv, 0), b.extract_value(sv, 1)])
+
     def strbuf_method(self, e: ast.Call, *, want_addr: bool = False):
         self.mg.stdlib_used = True
         b = self.b
@@ -2615,6 +2637,14 @@ class FnGen:
             return self.struct_ctor(e, self.info.structs[f.id])
         if isinstance(f, ast.Name) and f.id in STDLIB_PRIMITIVES:
             return self.emit_stdlib_prim(STDLIB_PRIMITIVES[f.id], e, want_addr=True)
+        if isinstance(f, ast.Attribute) and isinstance(self.ty(f.value), StructT):
+            st_t = self.ty(f.value)
+            mname = f"{st_t.name}__{f.attr}"
+            if mname in self.info.funcs:
+                v = self.local_call(e, mname, prefix_args=(f.value,))
+                tmp = self.alloca(self.lt(t, e), "ret")
+                self.b.store(v, tmp)
+                return tmp
         if isinstance(f, ast.Attribute) and f.attr == "to_str" and self.ty(f.value) == STR_BUF_T:
             return self.strbuf_method(e, want_addr=True)
         if isinstance(f, ast.Attribute) and f.attr == "pop" and isinstance(self.ty(f.value), (Vec, StackVec)):

@@ -5,13 +5,13 @@ Draft natural `.pa`: thin `@export`, split helpers (<90L/cx18). Run `pac check -
 
 ## Built-ins, Stdlib & Bans
 - No `import math`. Built-ins: trig/hyperbolic, sqrt, exp, log, log1p, hypot, fma, floor, ceil, pow, abs, min, max, isfinite/isnan/isinf, SIMD `dot`/`l2_sq`.
-- `libpa.*`: bytes string vec map arena compress json csv table io path process env cli math stats rand hash time http net.
+- `libpa.*`: bytes string vec map arena compress json csv table nn io path process env cli math stats rand hash time http net.
 - Forbidden: lambda, closures, nested def, try/except, yield, async, *args/**kwargs, dict, set, tuple, third-party imports (use `.paw`).
 
 ## Types, Strings & Memory
 - Scalars: int/i64, uint/u64, float/f64, bool; casts u8/u32/u64/i32/f32.
-- Strings & Methods: f-strings `f"x={v}"` / `sb.push(f"...")`; `.strip()`/`.startswith()`/`.endswith()`/`.find()`/`.rfind()`, `sub in s`; `String` auto-borrows as `str_view`; `StrBuf`/`ProcCmd` methods (`sb.push`/`view`/`to_str`, `cmd.arg`/`run`) omit `mut()`.
-- Containers: homogeneous lists `[0]*n`, `x: Vec[T] = []`+`.append()`; `@struct` (annotated fields, kw ctor; view holds `span[T]`; RAII owns `Vec`/handles, move-out `return`/`mut(x)`).
+- Strings & Methods: f-strings `f"x={v}"` / `sb.push(f"...")`; `.strip()`/`.startswith()`/`.endswith()`/`.find()`/`.rfind()`, `sub in s`; `String` auto-borrows as `str_view`; `StrBuf`/`ProcCmd`/`Bytes` methods (`sb.push`/`view`/`to_str`, `cmd.arg`/`run`, `b.write`) omit `mut()`.
+- Containers: homogeneous lists `[0]*n`, `x: Vec[T] = []`+`.append()`; `@struct` (annotated fields + static `def m(self,...)` methods, kw ctor; view holds `span[T]`; RAII owns `Vec`/handles, move-out `return`/`mut(x)`).
 - Views/Borrows: `span(arr,start,len)` (no list slice/`+`/`.extend()`/`a[-1]`); read-only default, mutated args need `mut(x)`.
 - Annotations: omit on locals (except `x: Vec[T] = []`) and internal params; add `-> T`; annotate `@export` (`span[u8|f32|float|int]`, scalar `@struct`->tuple). Build: `pac build --shared --mode prod kernel.pa -o kernel.so`.
 - Traps: C `%`/`//` on negatives; ternary is scalar-only.

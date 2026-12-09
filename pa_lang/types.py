@@ -480,7 +480,7 @@ FORBIDDEN_CALLS = {
     "globals", "locals", "vars", "type", "__import__", "isinstance",
 }
 LIST_MUTATORS = {
-    "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+    "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "write",
     "reserve", "set", "delete",
     "push", "push_int", "push_f64", "push_byte",
     "arg", "cwd", "env", "stdin", "timeout_ms", "max_output",
