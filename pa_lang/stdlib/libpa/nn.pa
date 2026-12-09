@@ -100,6 +100,23 @@ def pack_f32_vec(src, dst) -> void:
         write_u32_le(mut(dst), f64_to_f32_bits(src[i]))
 
 
+def set_f32_bytes(buf, byte_off, v) -> void:
+    """Write one little-endian IEEE-754 `f32` in place at `buf[byte_off..byte_off+4]`."""
+    bits = f64_to_f32_bits(v)
+    buf[byte_off] = u8(bits & 255)
+    buf[byte_off + 1] = u8((bits >> 8) & 255)
+    buf[byte_off + 2] = u8((bits >> 16) & 255)
+    buf[byte_off + 3] = u8((bits >> 24) & 255)
+
+
+def axpy_f32_bytes(y_buf, y_off, x_buf, x_off, alpha, n) -> void:
+    """Zero-alloc in-place `f32` AXPY: `y[i] += alpha * x[i]` for backprop & SGD updates."""
+    for i in range(n):
+        yo = y_off + i * 4
+        v = bytes_f32_at(y_buf, yo) + alpha * bytes_f32_at(x_buf, x_off + i * 4)
+        set_f32_bytes(mut(y_buf), yo, v)
+
+
 def _q4_clamp_nib(val, inv_d) -> int:
     q = int(val * inv_d + 8.5)
     if q < 0:

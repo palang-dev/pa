@@ -2637,6 +2637,8 @@ class FnGen:
             return self.struct_ctor(e, self.info.structs[f.id])
         if isinstance(f, ast.Name) and f.id in STDLIB_PRIMITIVES:
             return self.emit_stdlib_prim(STDLIB_PRIMITIVES[f.id], e, want_addr=True)
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.info.paw:
+            return self.paw_call(e)       # Vec result: already an address
         if isinstance(f, ast.Attribute) and isinstance(self.ty(f.value), StructT):
             st_t = self.ty(f.value)
             mname = f"{st_t.name}__{f.attr}"
@@ -2649,8 +2651,6 @@ class FnGen:
             return self.strbuf_method(e, want_addr=True)
         if isinstance(f, ast.Attribute) and f.attr == "pop" and isinstance(self.ty(f.value), (Vec, StackVec)):
             return self.vec_pop_agg(e)
-        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in self.info.paw:
-            return self.paw_call(e)       # Vec result: already an address
         v = self.value(e)
         tmp = self.alloca(self.lt(t, e), "ret")
         self.b.store(v, tmp)
