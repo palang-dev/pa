@@ -13,21 +13,21 @@
 
 ---
 
-### 前置阶段：融入主线的 3 项通用编译器底座
+### 前置阶段：融入主线的 3 项通用编译器底座（已完成）
 
-以下能力属于通用系统语言基础设施，优先自然融入 Pa 编译器主线演进（而非为单个应用临时定制）：
+以下能力属于通用系统语言基础设施，已全部融入 Pa 编译器与 `libpa` 标准库主线：
 
-1. **常驻零 libc `futex` 线程池**（升级 `bootstrap/pa_dev_mt.pa` / `pa_arm64_mt.pa`）
+1. **常驻零 libc `futex` 线程池**（Stage 16 已落地）
    - 将 `parallel(n)` 从每次 `SYS_mmap` + `SYS_clone` + `SYS_munmap` 升级为常驻 worker 池。
-   - 降低并行触发阈值（从当前 `N >= 1024` 放宽至如 `N >= 32`），支持中小维度矩阵向量乘的低开销多核并行。
-2. **`bytes_view` 零拷贝数值读取原语**
-   - 配合 Stage 14 已落地的 `fs_mmap_ro`，补充 `bytes_f32_at` / `bytes_f64_at` / `bytes_i32_at` / `bytes_u16_at` 等零拷贝读取原语，实现大型二进制权重与数据文件的毫秒级冷启动映射。
-3. **`f32` 与低比特量化 SIMD 微内核**（扩展 `bootstrap/pa_dev_simd.pa` / `pa_arm64_simd.pa`）
-   - 在现有 4×8 AVX2+FMA `f64` 矩阵乘与 NEON 内核基础上，补充无堆分配偏移点积与 `F32` / `Q4_0`（及 `Q4_0 × Q8_0` 整数点积）MatVec 微内核，榨干多核内存带宽。
+   - 降低并行触发阈值至 `N >= 32`，支持中小维度矩阵向量乘的低开销多核并行。
+2. **`bytes_view` 零拷贝数值读取原语**（`libpa.bytes` 已落地）
+   - 配合 `fs_mmap_ro`，补充 `bytes_f32_at` / `bytes_f64_at` / `bytes_i32_at` / `bytes_i64_at` / `bytes_u16_at` 等零拷贝读取原语，实现大型二进制权重与数据文件的毫秒级冷启动映射。
+3. **`f32` 与低比特量化 SIMD 微内核**（Stage 24 `libpa.nn` 已落地）
+   - 在现有 AVX2+FMA 与 ARM64 NEON 内核基础上，补充无堆分配偏移点积与 `F32` / `Q4_0` / `Q4_0 × Q8_0` 整数点积 MatVec 微内核，榨干多核内存带宽。
 
 ---
 
-### 第一阶段：纯 Pa 零依赖微型 Transformer 推理内核
+### 第一阶段：纯 Pa 零依赖微型 Transformer 推理内核（M1–M3 已完成）
 
 - **架构选型：直接采用 LLaMA / Qwen2.5 统一架构**（避免从 GPT-2 起步导致二期重写）
   - 核心算子：纯 Pa `fast_exp`（无 `libm` 依赖的多项式逼近）、RMSNorm、RoPE（初始化预计算 `sin`/`cos` 表）、SwiGLU、GQA（Grouped-Query Attention）、KV-Cache、可选 QKV bias 与 `tie_word_embeddings` 开关。

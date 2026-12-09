@@ -8,7 +8,7 @@ order: 4
 
 ## 08 · Compiler pipeline & modules {#compiler}
 
-> **TL;DR:** On POSIX, `pac` routes pure-`.pa` builds by default through the self-hosted zero-Python **`pac_mini`** compiler (`bootstrap/pac_mini.pa`, 3-generation bit-exact fixed point, `< 100 MB` Peak RSS), offering both a millisecond zero-libc native `--backend fast` (x86-64 & ARM64) and LLVM `-O2` (`--mode prod` / `--mode auto`), with transparent fallback to the reference Python frontend (`pa_lang/`) for `.paw` bridges, Windows, and rich `@struct`-surgery tickets.
+> **TL;DR:** The open-source `pac` compiler ships the reference Python frontend (`pa_lang/`) and bundled trimmed LLVM `-O2` backend with zero-copy `.paw` interop and rich `@struct`-surgery tickets. When an external native `pac_mini` engine is mounted via `PA_NATIVE_BIN` or `pa-toolchain`, `pac` automatically routes pure-`.pa` `check`/`run`/`build`/`test`/`sig`/`init` commands to it while falling back transparently for `.paw` bridges and Windows.
 
 ### Compilation stages {#compiler-pipeline}
 
@@ -25,9 +25,8 @@ order: 4
 | `pa_lang/diagnostics.py` | Structured JSON repair tickets and `PA_E030` `@struct` surgery engine. |
 | `pa_lang/codegen.py` & `_ir/` | Pure-Python opaque-pointer LLVM IR emitter, LLVM math intrinsics (`llvm.*.f64`), `@parallel` loop outlining, checked `span`/`copy`/shifts/allocs, optional prod `--bounds-check`, TLS RAII cleanup (`pa_raii_push_dtor`), `zeroize`/`ct_eq`, `.paw` marshaling stubs. |
 | `pa_lang/build.py`, `toolchain.py` & `pep517.py` | Bundled trimmed host-only LLVM multicall (`clang`+`lld`, < 100 MB wheel) with `llvmlite`/system-CC fallback, on-demand `runtime_stdlib.c` linking, `.paw` embedding, hardened `@export` (`--shared`/`--abi3`, including scalar `@struct` returns auto-boxed to Python `tuple`), and zero-`setup.py` PEP 517/660 wheel backend (`pa_lang.pep517`). |
-| `pa_lang/cli.py` & `native_backend.py` | `pac` CLI and default POSIX `--native` bridge to self-hosted `pac_mini` (`pa-toolchain` prebuilt binary or sub-second cached fast self-host, bundled LLVM clang wrapper, automatic `.paw` / `--python-backend` / `PA_NATIVE=0` fallback). |
-| `bootstrap/pac_mini.pa` | Pure-Pa self-hosting compiler (3-gen fixed point, `< 100 MB` Peak RSS): zero-libc millisecond `--backend fast` (x86-64 ELF64 + ARM64 ELF64/Mach-O64, AVX2+FMA/NEON SIMD, persistent futex `parallel(n)`) and `--backend llvm` (`-O2`), plus tiered `--mode auto` routing. |
-| `pa_lang/stdlib/libpa/` & `runtime_stdlib.c` | Bundled zero-Python native standard library (21 `.pa` modules + modular C runtime `runtime/std_*.c`: `Bytes`/`Map`/`Arena`/`compress`/`table`, zero-copy JSON/CSV/columnar `.pacol`, capability-sandboxed I/O, `path`/`process`, RNG/SHA-256/BLAKE3/timers, sync HTTP/TCP). |
+| `pa_lang/cli.py` & `native_backend.py` | `pac` CLI and pluggable external native-compiler hook (`PA_NATIVE_BIN` / `pa-toolchain` prebuilt binary, bundled LLVM clang wrapper, automatic `.paw` / `--python-backend` / `PA_NATIVE=0` fallback). |
+| `pa_lang/stdlib/libpa/` & `runtime_stdlib.c` | Bundled zero-Python native standard library (22 `.pa` modules + modular C runtime `runtime/std_*.c`: `Bytes`/`Map`/`Arena`/`compress`/`table`/`nn`, zero-copy JSON/CSV/columnar `.pacol`, capability-sandboxed I/O, `path`/`process`, RNG/SHA-256/BLAKE3/timers, sync HTTP/TCP). |
 | `pa_lang/pa/` | Python fast lane (`from pa_lang import pa`): non-capturing `lambda` `map`/`filter`/`reduce`, contiguous buffer validator, private `0700` `.so`/`.pyd` cache. |
 | `runtime_core.c` / `bridge.c` | Always-linked core (checked allocs, TLS `setjmp` + typed RAII unwind, CLI argv init, `pa_parallel_for` pthread/Win32 pool, `pa_zeroize`/`pa_ct_eq`, Python-repr `print`) + optional embedded CPython bridge. |
 | `doctor.py` / `skills_cmd.py` / `lsp_server.py` | Pure-Python ELF / Mach-O / PE inspector (`pac doctor`/`bundle`), `pac skill` installer, and `pygls` LSP server. |

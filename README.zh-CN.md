@@ -113,12 +113,11 @@ pac run --mode prod hello.pa   # prod 模式：AOT LLVM -O2 优化
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（21 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`，可通过 `pac sig libpa.json` 速查签名）。
-- **零 Python 自举编译器后端（`bootstrap/pac_mini.pa`，三代比特一致固定点，自举峰值内存 `< 100 MB`）**：POSIX 平台下纯 Pa 的 `check`/`run`/`build`/`test`/`sig`/`init` 默认接入 `pac_mini` 快路径（内置衔接 `pa-toolchain` 裁剪 LLVM、支持零 libc `--backend fast` 与 `--target` 跨架构直出，遇到 `.paw` 桥接自动回退 Python 后端，也可用 `--python-backend` 或 `PA_NATIVE=0` 切回；源码目录可通过 `scripts/build_standalone_pac.py` 构建零 Python 独立 POSIX 安装包）：
+- **使用内置 [`libpa.*` 原生标准库](https://palang.dev/zh/libpa.html#stdlib)构建零 Python 独立程序**（22 个模块：`bytes`/`string`/`vec`/`map`/`arena`/`compress`/`table`/`json`/`csv`/`io`/`path`/`process`/`env`/`cli`/`math`/`stats`/`rand`/`hash`/`time`/`http`/`net`/`nn`，可通过 `pac sig libpa.json` 速查签名）。
+- **可插拔原生编译器钩子（`PA_NATIVE_BIN` / `pa-toolchain`）**：开源仓 `pac` CLI 开箱即用内置参考 Python 前端与裁剪 LLVM `-O2` 后端；当通过 `PA_NATIVE_BIN` 或可选 `pa-toolchain` 挂载外部原生 `pac_mini` 引擎时，纯 `.pa` 的 `check`/`run`/`build`/`test`/`sig`/`init` 自动走原生快路径（遇到 `.paw` 桥接或指定 `--python-backend` / `PA_NATIVE=0` 时无缝回退至 Python/LLVM 后端）：
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode auto hello.pa -o hello
-  pac build --target aarch64-linux hello.pa -o hello_arm64
+  pac check hello.pa && pac build --mode prod hello.pa -o hello
   ```
 - **安装内置 AI Skills 并运行结构化自愈检查**：
   ```bash
@@ -148,13 +147,12 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # 纯 Python LLVM IR (_ir/)、内置裁剪 LLVM / llvmlite、@export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII 故障/打印核心、pthread/Win32 线程池与内嵌 CPython .paw 桥接
 │   ├── runtime_interop.h                  # 双向零拷贝 Buffer Protocol、__array_interface__ v3 与 DLPack（PaBuffer/PaCSR）
-│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（20 个 .pa 模块 + runtime/std_*.c）
-│   ├── cli.py, native_backend.py          # `pac` CLI（build/run/check/test/sig/init/doctor/bundle/skill）与默认自举原生后端
+│   ├── runtime_stdlib.c, stdlib/libpa/    # 内置零 Python 原生标准库（22 个 .pa 模块 + runtime/std_*.c）
+│   ├── cli.py, native_backend.py          # `pac` CLI（build/run/check/test/sig/init/doctor/bundle/skill）与外部原生引擎钩子
 │   ├── doctor.py, skills_cmd.py           # 环境诊断、跨机打包与 AI Skill 安装器
 │   ├── lsp_server.py                      # 自动重载 LSP 服务（内联类型提示、悬停内存审计卡片）
 │   ├── pa/                                # Python 原地快车道（`from pa_lang import pa` + 0700 私有缓存）
 │   └── skills/                            # 随 wheel 打包分发的纯英文 SKILL.md 资产
-├── bootstrap/                             # 纯 Pa 自举编译器（`pac_mini.pa`，三代比特一致固定点）
 ├── scripts/                               # 裁剪 LLVM 构建脚本、wheel 体积守卫、官网/诊断页/多语言构建脚本
 ├── skills/                                # AI Skills 源码（pa-coder, pa-py, py-to-pa, cpp-to-pa, core_cheatsheet, rules/）
 ├── vscode-pa/                             # VS Code 扩展（TextMate 语法高亮、LSP 客户端、语法测试）

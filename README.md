@@ -113,12 +113,11 @@ pac run --mode prod hello.pa   # prod mode: AOT LLVM -O2
   ```bash
   pac build --shared --mode prod kernel.pa -o pa_kernel.so
   ```
-- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (21 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `table`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net` — inspect via `pac sig libpa.json`).
-- **Zero-Python self-hosted compiler backend (`bootstrap/pac_mini.pa`, 3-generation bit-for-bit fixed-point, `< 100 MB` Peak RSS)** — enabled by default on POSIX for pure-Pa `check`/`run`/`build`/`test`/`sig`/`init` (with bundled `pa-toolchain` LLVM integration, zero-libc `--backend fast` / `--target` cross-compilation, automatic fallback for `.paw` bridges, or opt out via `--python-backend` / `PA_NATIVE=0`; build a standalone zero-Python POSIX prefix via `scripts/build_standalone_pac.py`):
+- **Build standalone zero-Python tools with the bundled [`libpa.*` native stdlib](https://palang.dev/libpa.html#stdlib)** (22 modules: `bytes`, `string`, `vec`, `map`, `arena`, `compress`, `table`, `json`, `csv`, `io`, `path`, `process`, `env`, `cli`, `math`, `stats`, `rand`, `hash`, `time`, `http`, `net`, `nn` — inspect via `pac sig libpa.json`).
+- **Pluggable native compiler hook (`PA_NATIVE_BIN` / `pa-toolchain`)** — the open-source `pac` CLI ships with the reference Python frontend + bundled LLVM `-O2` backend out of the box, and automatically accelerates pure-`.pa` `check`/`run`/`build`/`test`/`sig`/`init` when an external native `pac_mini` binary is configured via `PA_NATIVE_BIN` or `pa-toolchain` (falling back transparently to the Python/LLVM backend for `.paw` bridges or when `--python-backend` / `PA_NATIVE=0` is set):
   ```bash
   pac init my_app && pac test my_app/main.pa
-  pac check hello.pa && pac build --mode auto hello.pa -o hello
-  pac build --target aarch64-linux hello.pa -o hello_arm64
+  pac check hello.pa && pac build --mode prod hello.pa -o hello
   ```
 - **Enable AI coding skills & structured self-healing**:
   ```bash
@@ -148,13 +147,12 @@ pa/
 │   ├── codegen.py, build.py, toolchain.py # Pure-Python LLVM IR (_ir/), bundled host LLVM / llvmlite, @export
 │   ├── runtime_core.c, runtime_bridge.c   # RAII fault/print core, pthread/Win32 pool & embedded CPython .paw bridge
 │   ├── runtime_interop.h                  # Bidirectional zero-copy Buffer Protocol, __array_interface__ v3 & DLPack (PaBuffer/PaCSR)
-│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (20 .pa modules + runtime/std_*.c)
-│   ├── cli.py, native_backend.py          # `pac` CLI (build/run/check/test/sig/init/doctor/bundle/skill) & `--native` bridge
+│   ├── runtime_stdlib.c, stdlib/libpa/    # Bundled zero-Python native stdlib (22 .pa modules + runtime/std_*.c)
+│   ├── cli.py, native_backend.py          # `pac` CLI (build/run/check/test/sig/init/doctor/bundle/skill) & external native hook
 │   ├── doctor.py, skills_cmd.py           # Environment diagnostics, bundling, and AI skill installer
 │   ├── lsp_server.py                      # Auto-reloading LSP server (inlay hints, hover memory audit cards)
 │   ├── pa/                                # Python fast lane (`from pa_lang import pa`: map/filter/reduce + 0700 cache)
 │   └── skills/                            # Bundled SKILL.md assets shipped inside the wheel
-├── bootstrap/                             # Pure-Pa self-hosting compiler (`pac_mini.pa`, 3-gen bit-for-bit fixed-point)
 ├── scripts/                               # Trimmed LLVM toolchain builder, wheel size guard, site/diagnostics builders
 ├── skills/                                # Source AI skills (pa-coder, pa-py, py-to-pa, cpp-to-pa, core_cheatsheet, rules/)
 ├── vscode-pa/                             # VS Code extension (TextMate grammar, LSP client, grammar tests)
