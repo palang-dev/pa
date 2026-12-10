@@ -238,7 +238,7 @@ def csv_find_col(header, name, delim) -> int:
         if e - s >= 2 and int(header[s]) == 34 and int(header[e - 1]) == 34:
             s += 1
             e -= 1
-        if header[s:e] == name:
+        if span(header, s, e - s) == name:
             return col
         if p >= n or int(header[p]) == 10 or int(header[p]) == 13:
             break
@@ -264,7 +264,7 @@ def csv_row_str(row, idx, delim) -> str_view:
     end = pos
     while end < n and int(row[end]) != sep and int(row[end]) != 10 and int(row[end]) != 13:
         end += 1
-    return row[pos:end]
+    return span(row, pos, end - pos)
 
 
 def csv_row_i64(row, idx, delim) -> int:
