@@ -1,0 +1,134 @@
+"""Zero-libc bit manipulation and hardware arithmetic primitives (`bswap`, `rotl`/`rotr`, `clz`/`ctz`, `popcnt`).
+
+Pure-Pa reference implementations compile natively under LLVM `-O2` (idiom-recognized
+to hardware instructions) and are lowered directly to bare x86-64 / ARM64 CPU
+instructions (`bswap`/`rev`, `rol`/`ror`/`rorv`, `bsr`/`bsf`/`lzcnt`/`tzcnt`/`clz`/`rbit`,
+`popcnt`/`cnt`) by the zero-libc fast backend.
+"""
+
+
+def bswap32(x) -> int:
+    """Byte-swap the low 32 bits of `x` (returns unsigned 32-bit value in `int`)."""
+    u = u64(x) & u64(0xFFFFFFFF)
+    b0 = (u & u64(0xFF)) << u64(24)
+    b1 = (u & u64(0xFF00)) << u64(8)
+    b2 = (u >> u64(8)) & u64(0xFF00)
+    b3 = (u >> u64(24)) & u64(0xFF)
+    return int(b0 | b1 | b2 | b3)
+
+
+def bswap64(x) -> int:
+    """Byte-swap all 64 bits of `x`."""
+    u = u64(x)
+    v = ((u & u64(0x00FF00FF00FF00FF)) << u64(8)) | ((u >> u64(8)) & u64(0x00FF00FF00FF00FF))
+    v = ((v & u64(0x0000FFFF0000FFFF)) << u64(16)) | ((v >> u64(16)) & u64(0x0000FFFF0000FFFF))
+    return int((v << u64(32)) | (v >> u64(32)))
+
+
+def rotl32(x, n) -> int:
+    """Rotate low 32 bits of `x` left by `n & 31` bits."""
+    u = u64(x) & u64(0xFFFFFFFF)
+    s = u64(n & 31)
+    if s == u64(0):
+        return int(u)
+    return int(((u << s) | (u >> (u64(32) - s))) & u64(0xFFFFFFFF))
+
+
+def rotr32(x, n) -> int:
+    """Rotate low 32 bits of `x` right by `n & 31` bits."""
+    u = u64(x) & u64(0xFFFFFFFF)
+    s = u64(n & 31)
+    if s == u64(0):
+        return int(u)
+    return int(((u >> s) | (u << (u64(32) - s))) & u64(0xFFFFFFFF))
+
+
+def rotl64(x, n) -> int:
+    """Rotate 64-bit integer `x` left by `n & 63` bits."""
+    u = u64(x)
+    s = u64(n & 63)
+    if s == u64(0):
+        return int(u)
+    return int((u << s) | (u >> (u64(64) - s)))
+
+
+def rotr64(x, n) -> int:
+    """Rotate 64-bit integer `x` right by `n & 63` bits."""
+    u = u64(x)
+    s = u64(n & 63)
+    if s == u64(0):
+        return int(u)
+    return int((u >> s) | (u << (u64(64) - s)))
+
+
+def clz64(x) -> int:
+    """Count leading zero bits in 64-bit `x` (`clz64(0) == 64`)."""
+    u = u64(x)
+    if u == u64(0):
+        return 64
+    cnt = 0
+    if (u >> u64(32)) == u64(0):
+        cnt += 32
+        u = u << u64(32)
+    if (u >> u64(48)) == u64(0):
+        cnt += 16
+        u = u << u64(16)
+    if (u >> u64(56)) == u64(0):
+        cnt += 8
+        u = u << u64(8)
+    if (u >> u64(60)) == u64(0):
+        cnt += 4
+        u = u << u64(4)
+    if (u >> u64(62)) == u64(0):
+        cnt += 2
+        u = u << u64(2)
+    if (u >> u64(63)) == u64(0):
+        cnt += 1
+    return cnt
+
+
+def ctz64(x) -> int:
+    """Count trailing zero bits in 64-bit `x` (`ctz64(0) == 64`)."""
+    u = u64(x)
+    if u == u64(0):
+        return 64
+    cnt = 0
+    if (u & u64(0xFFFFFFFF)) == u64(0):
+        cnt += 32
+        u = u >> u64(32)
+    if (u & u64(0xFFFF)) == u64(0):
+        cnt += 16
+        u = u >> u64(16)
+    if (u & u64(0xFF)) == u64(0):
+        cnt += 8
+        u = u >> u64(8)
+    if (u & u64(0xF)) == u64(0):
+        cnt += 4
+        u = u >> u64(4)
+    if (u & u64(0x3)) == u64(0):
+        cnt += 2
+        u = u >> u64(2)
+    if (u & u64(0x1)) == u64(0):
+        cnt += 1
+    return cnt
+
+
+def popcnt64(x) -> int:
+    """Count set 1-bits in 64-bit `x` (SWAR fallback / hardware `popcnt`)."""
+    u = u64(x)
+    u = u - ((u >> u64(1)) & u64(0x5555555555555555))
+    u = (u & u64(0x3333333333333333)) + ((u >> u64(2)) & u64(0x3333333333333333))
+    u = (u + (u >> u64(4))) & u64(0x0F0F0F0F0F0F0F0F)
+    return int((u * u64(0x0101010101010101)) >> u64(56))
+
+
+def bit_length(x) -> int:
+    """Return bit width of 64-bit `x` (`0` if `x == 0`, else `64 - clz64(x)`)."""
+    if x == 0:
+        return 0
+    return 64 - clz64(x)
+
+
+def bit_count(x) -> int:
+    """Return number of set 1-bits in 64-bit `x` (alias of `popcnt64`)."""
+    return popcnt64(x)
