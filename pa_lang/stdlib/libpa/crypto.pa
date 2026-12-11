@@ -1,0 +1,406 @@
+"""Authenticated encryption and key derivation primitives (100% pure Pa, zero libc).
+
+- ChaCha20 (RFC 8439) stream cipher
+- Poly1305 one-time MAC (RFC 8439, 26-bit limbs, branch-free finalisation)
+- ChaCha20-Poly1305 AEAD: aead_seal / aead_verify / aead_open
+- HMAC-SHA256 (raw bytes) and HKDF-SHA256 (RFC 5869)
+- ct_eq constant-time comparison, secure_zero, random_bytes (OS CSPRNG)
+
+Hashes live in libpa.hash (SHA-256, BLAKE3). Never reuse a (key, nonce) pair.
+Not independently audited.
+"""
+
+from libpa.hash import _sha256_raw_bytes
+from libpa.rand import csprng_bytes
+
+_M32 = 4294967295
+
+
+def _rotl32(x, n) -> int:
+    return ((x << n) | (x >> (32 - n))) & _M32
+
+
+def _le32(b, off) -> int:
+    return (
+        int(b[off])
+        | (int(b[off + 1]) << 8)
+        | (int(b[off + 2]) << 16)
+        | (int(b[off + 3]) << 24)
+    )
+
+
+def _put_le32(out, off, v) -> void:
+    out[off] = u8(v & 255)
+    out[off + 1] = u8((v >> 8) & 255)
+    out[off + 2] = u8((v >> 16) & 255)
+    out[off + 3] = u8((v >> 24) & 255)
+
+
+def _vu8(n) -> Vec[u8]:
+    return [u8(0)] * n
+
+
+def _vint(n) -> Vec[int]:
+    return [0] * n
+
+
+# ---- constant-time helpers -------------------------------------------------
+
+def ct_eq(a, b) -> bool:
+    av = __pa_as_bytes(a)
+    bv = __pa_as_bytes(b)
+    n = len(av)
+    if n != len(bv):
+        return False
+    acc = 0
+    for i in range(n):
+        acc = acc | (int(av[i]) ^ int(bv[i]))
+    return acc == 0
+
+
+def secure_zero(buf) -> void:
+    for i in range(len(buf)):
+        buf[i] = u8(0)
+
+
+def random_bytes(n) -> Vec[u8]:
+    out = _vu8(n)
+    csprng_bytes(mut(out))
+    return out
+
+
+# ---- ChaCha20 --------------------------------------------------------------
+
+def _qr(s, a, b, c, d) -> void:
+    s[a] = (s[a] + s[b]) & _M32
+    s[d] = _rotl32(s[d] ^ s[a], 16)
+    s[c] = (s[c] + s[d]) & _M32
+    s[b] = _rotl32(s[b] ^ s[c], 12)
+    s[a] = (s[a] + s[b]) & _M32
+    s[d] = _rotl32(s[d] ^ s[a], 8)
+    s[c] = (s[c] + s[d]) & _M32
+    s[b] = _rotl32(s[b] ^ s[c], 7)
+
+
+def _chacha_block(key, counter, nonce, out) -> void:
+    st = _vint(16)
+    st[0] = 0x61707865
+    st[1] = 0x3320646E
+    st[2] = 0x79622D32
+    st[3] = 0x6B206574
+    for i in range(8):
+        st[4 + i] = _le32(key, i * 4)
+    st[12] = counter & _M32
+    for i in range(3):
+        st[13 + i] = _le32(nonce, i * 4)
+    w = _vint(16)
+    for i in range(16):
+        w[i] = st[i]
+    for r in range(10):
+        _qr(mut(w), 0, 4, 8, 12)
+        _qr(mut(w), 1, 5, 9, 13)
+        _qr(mut(w), 2, 6, 10, 14)
+        _qr(mut(w), 3, 7, 11, 15)
+        _qr(mut(w), 0, 5, 10, 15)
+        _qr(mut(w), 1, 6, 11, 12)
+        _qr(mut(w), 2, 7, 8, 13)
+        _qr(mut(w), 3, 4, 9, 14)
+    for i in range(16):
+        _put_le32(mut(out), i * 4, (w[i] + st[i]) & _M32)
+
+
+def chacha20_xor(key, nonce, counter, data) -> Vec[u8]:
+    kv = __pa_as_bytes(key)
+    nv = __pa_as_bytes(nonce)
+    dv = __pa_as_bytes(data)
+    n = len(dv)
+    out = _vu8(n)
+    ks = _vu8(64)
+    pos = 0
+    ctr = counter
+    while pos < n:
+        _chacha_block(kv, ctr, nv, mut(ks))
+        take = n - pos
+        if take > 64:
+            take = 64
+        for j in range(take):
+            out[pos + j] = u8(int(dv[pos + j]) ^ int(ks[j]))
+        pos += take
+        ctr += 1
+    return out
+
+
+# ---- Poly1305 --------------------------------------------------------------
+
+def _poly_block(h, r, blk, hibit) -> void:
+    r0 = r[0]
+    r1 = r[1]
+    r2 = r[2]
+    r3 = r[3]
+    r4 = r[4]
+    s1 = r1 * 5
+    s2 = r2 * 5
+    s3 = r3 * 5
+    s4 = r4 * 5
+    h0 = h[0] + (_le32(blk, 0) & 0x3FFFFFF)
+    h1 = h[1] + ((_le32(blk, 3) >> 2) & 0x3FFFFFF)
+    h2 = h[2] + ((_le32(blk, 6) >> 4) & 0x3FFFFFF)
+    h3 = h[3] + ((_le32(blk, 9) >> 6) & 0x3FFFFFF)
+    h4 = h[4] + ((_le32(blk, 12) >> 8) | hibit)
+    d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+    d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+    d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+    d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+    c = d0 >> 26
+    h0 = d0 & 0x3FFFFFF
+    d1 += c
+    c = d1 >> 26
+    h1 = d1 & 0x3FFFFFF
+    d2 += c
+    c = d2 >> 26
+    h2 = d2 & 0x3FFFFFF
+    d3 += c
+    c = d3 >> 26
+    h3 = d3 & 0x3FFFFFF
+    d4 += c
+    c = d4 >> 26
+    h4 = d4 & 0x3FFFFFF
+    h0 += c * 5
+    c = h0 >> 26
+    h0 = h0 & 0x3FFFFFF
+    h1 += c
+    h[0] = h0
+    h[1] = h1
+    h[2] = h2
+    h[3] = h3
+    h[4] = h4
+
+
+def _poly_carry(h) -> void:
+    c = h[1] >> 26
+    h[1] = h[1] & 0x3FFFFFF
+    h[2] += c
+    c = h[2] >> 26
+    h[2] = h[2] & 0x3FFFFFF
+    h[3] += c
+    c = h[3] >> 26
+    h[3] = h[3] & 0x3FFFFFF
+    h[4] += c
+    c = h[4] >> 26
+    h[4] = h[4] & 0x3FFFFFF
+    h[0] += c * 5
+    c = h[0] >> 26
+    h[0] = h[0] & 0x3FFFFFF
+    h[1] += c
+
+
+def _poly_reduce(h) -> void:
+    """Branch-free: h = h if h < 2^130-5 else h - (2^130-5)."""
+    g = _vint(5)
+    c = 5
+    for i in range(4):
+        t = h[i] + c
+        c = t >> 26
+        g[i] = t & 0x3FFFFFF
+    g[4] = h[4] + c - (1 << 26)
+    neg = (g[4] >> 63) & 1
+    keep = 0 - neg
+    take_g = 0 - (1 - neg)
+    g[4] = g[4] & 0x3FFFFFF
+    for i in range(5):
+        h[i] = (h[i] & keep) | (g[i] & take_g)
+
+
+def poly1305(key, msg) -> Vec[u8]:
+    kv = __pa_as_bytes(key)
+    mv = __pa_as_bytes(msg)
+    r = _vint(5)
+    r[0] = _le32(kv, 0) & 0x3FFFFFF
+    r[1] = (_le32(kv, 3) >> 2) & 0x3FFFF03
+    r[2] = (_le32(kv, 6) >> 4) & 0x3FFC0FF
+    r[3] = (_le32(kv, 9) >> 6) & 0x3F03FFF
+    r[4] = (_le32(kv, 12) >> 8) & 0x00FFFFF
+    h = _vint(5)
+    n = len(mv)
+    pos = 0
+    blk = _vu8(17)
+    while pos < n:
+        take = n - pos
+        if take > 16:
+            take = 16
+        for j in range(17):
+            blk[j] = u8(0)
+        for j in range(take):
+            blk[j] = mv[pos + j]
+        hibit = 1 << 24
+        if take < 16:
+            blk[take] = u8(1)
+            hibit = 0
+        _poly_block(mut(h), r, blk, hibit)
+        pos += take
+    _poly_carry(mut(h))
+    _poly_reduce(mut(h))
+    w0 = (h[0] | (h[1] << 26)) & _M32
+    w1 = ((h[1] >> 6) | (h[2] << 20)) & _M32
+    w2 = ((h[2] >> 12) | (h[3] << 14)) & _M32
+    w3 = ((h[3] >> 18) | (h[4] << 8)) & _M32
+    f = w0 + _le32(kv, 16)
+    w0 = f & _M32
+    f = w1 + _le32(kv, 20) + (f >> 32)
+    w1 = f & _M32
+    f = w2 + _le32(kv, 24) + (f >> 32)
+    w2 = f & _M32
+    f = w3 + _le32(kv, 28) + (f >> 32)
+    w3 = f & _M32
+    tag = _vu8(16)
+    _put_le32(mut(tag), 0, w0)
+    _put_le32(mut(tag), 4, w1)
+    _put_le32(mut(tag), 8, w2)
+    _put_le32(mut(tag), 12, w3)
+    return tag
+
+
+# ---- ChaCha20-Poly1305 AEAD (RFC 8439) -------------------------------------
+
+def _pad16(n) -> int:
+    return (16 - (n % 16)) % 16
+
+
+def _aead_tag(key, nonce, aad, ct) -> Vec[u8]:
+    kv = __pa_as_bytes(key)
+    nv = __pa_as_bytes(nonce)
+    av = __pa_as_bytes(aad)
+    cv = __pa_as_bytes(ct)
+    blk0 = _vu8(64)
+    _chacha_block(kv, 0, nv, mut(blk0))
+    otk = _vu8(32)
+    for i in range(32):
+        otk[i] = blk0[i]
+    an = len(av)
+    cn = len(cv)
+    ap = _pad16(an)
+    cp = _pad16(cn)
+    mac = _vu8(an + ap + cn + cp + 16)
+    for i in range(an):
+        mac[i] = av[i]
+    o = an + ap
+    for i in range(cn):
+        mac[o + i] = cv[i]
+    o = an + ap + cn + cp
+    _put_le32(mut(mac), o, an & _M32)
+    _put_le32(mut(mac), o + 4, an >> 32)
+    _put_le32(mut(mac), o + 8, cn & _M32)
+    _put_le32(mut(mac), o + 12, cn >> 32)
+    secure_zero(mut(blk0))
+    t = poly1305(otk, mac)
+    secure_zero(mut(otk))
+    return t
+
+
+def aead_seal(key, nonce, aad, plaintext) -> Vec[u8]:
+    """key 32 B, nonce 12 B. Returns ciphertext || 16-byte tag."""
+    ct = chacha20_xor(key, nonce, 1, plaintext)
+    tag = _aead_tag(key, nonce, aad, ct)
+    n = len(ct)
+    out = _vu8(n + 16)
+    for i in range(n):
+        out[i] = ct[i]
+    for i in range(16):
+        out[n + i] = tag[i]
+    return out
+
+
+def aead_verify(key, nonce, aad, sealed) -> bool:
+    sv = __pa_as_bytes(sealed)
+    n = len(sv) - 16
+    if n < 0:
+        return False
+    ct = _vu8(n)
+    for i in range(n):
+        ct[i] = sv[i]
+    want = _aead_tag(key, nonce, aad, ct)
+    got = _vu8(16)
+    for i in range(16):
+        got[i] = sv[n + i]
+    return ct_eq(want, got)
+
+
+def aead_open(key, nonce, aad, sealed) -> Vec[u8]:
+    """Decrypt only if the tag verifies; otherwise returns an empty Vec.
+    Call aead_verify first to distinguish failure from an empty plaintext."""
+    if not aead_verify(key, nonce, aad, sealed):
+        return _vu8(0)
+    sv = __pa_as_bytes(sealed)
+    n = len(sv) - 16
+    ct = _vu8(n)
+    for i in range(n):
+        ct[i] = sv[i]
+    return chacha20_xor(key, nonce, 1, ct)
+
+
+# ---- HMAC-SHA256 / HKDF-SHA256 --------------------------------------------
+
+def hmac_sha256(key, data) -> Vec[u8]:
+    kv = __pa_as_bytes(key)
+    dv = __pa_as_bytes(data)
+    kblk = _vu8(64)
+    kn = len(kv)
+    if kn > 64:
+        kd = _sha256_raw_bytes(kv)
+        for i in range(32):
+            kblk[i] = kd[i]
+    else:
+        for i in range(kn):
+            kblk[i] = kv[i]
+    dn = len(dv)
+    inner = _vu8(64 + dn)
+    for i in range(64):
+        inner[i] = u8(int(kblk[i]) ^ 0x36)
+    for i in range(dn):
+        inner[64 + i] = dv[i]
+    idig = _sha256_raw_bytes(__pa_as_bytes(inner))
+    outer = _vu8(96)
+    for i in range(64):
+        outer[i] = u8(int(kblk[i]) ^ 0x5C)
+    for i in range(32):
+        outer[64 + i] = idig[i]
+    return _sha256_raw_bytes(__pa_as_bytes(outer))
+
+
+def hkdf_extract(salt, ikm) -> Vec[u8]:
+    sv = __pa_as_bytes(salt)
+    if len(sv) == 0:
+        return hmac_sha256(_vu8(32), ikm)
+    return hmac_sha256(salt, ikm)
+
+
+def hkdf_expand(prk, info, length) -> Vec[u8]:
+    """length <= 255 * 32."""
+    iv = __pa_as_bytes(info)
+    inn = len(iv)
+    out = _vu8(length)
+    prev = _vu8(0)
+    pos = 0
+    ctr = 1
+    while pos < length:
+        buf = _vu8(len(prev) + inn + 1)
+        for i in range(len(prev)):
+            buf[i] = prev[i]
+        for i in range(inn):
+            buf[len(prev) + i] = iv[i]
+        buf[len(prev) + inn] = u8(ctr)
+        prev = hmac_sha256(prk, buf)
+        take = length - pos
+        if take > 32:
+            take = 32
+        for i in range(take):
+            out[pos + i] = prev[i]
+        pos += take
+        ctr += 1
+    return out
+
+
+def hkdf_sha256(salt, ikm, info, length) -> Vec[u8]:
+    prk = hkdf_extract(salt, ikm)
+    return hkdf_expand(prk, info, length)
