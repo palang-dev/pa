@@ -1,0 +1,317 @@
+"""Zero-libc native high-performance file reader (`libpa.io.read_file`).
+
+Provides zero-copy `mmap` read-only mapping (`fs_mmap_ro`/`fs_munmap_ro` -> direct
+Linux `openat`/`mmap`/`close`/`munmap` syscalls in `pac_mini`), hardware SIMD
+newline & NUL scanning (`libpa.vec.find_byte` -> SSE2/AVX2 `pmovmskb`+`bsf32`
+and ARM64 NEON), UTF-8 boundary alignment, and zero-allocation windowed reading.
+"""
+
+from libpa.bytes import as_bytes, bytes_copy_into
+from libpa.io import fs_mmap_ro, fs_munmap_ro, io_last_error
+from libpa.vec import find_byte
+
+CONTENT_VALID_TEXT = 0
+CONTENT_BINARY_NUL = 1
+CONTENT_MINIFIED_LONG_LINE = 2
+PROBE_LIMIT = 512
+DEFAULT_MAX_BYTES = 32768
+
+
+@struct
+class MappedFile:
+    buf: bytes_view
+    length: int
+    err: int
+
+
+@struct
+class ByteSpan:
+    start_offset: int
+    end_offset: int
+    actual_lines: int
+    total_lines_scanned: int
+
+
+@struct
+class SafeRange:
+    safe_start: int
+    safe_end: int
+
+
+@struct
+class ReadFileResult:
+    written: int
+    file_size: int
+    content_kind: int
+    start_offset: int
+    end_offset: int
+    actual_lines: int
+    truncated: bool
+    err: int
+
+
+def sys_mmap_readonly(path) -> MappedFile:
+    """Zero-libc read-only mmap via direct openat/size/mmap/close syscalls."""
+    mv = fs_mmap_ro(path)
+    err = io_last_error()
+    if err != 0:
+        if len(mv) > 0:
+            fs_munmap_ro(mv)
+        return MappedFile(buf=as_bytes(""), length=0, err=err)
+    return MappedFile(buf=mv, length=len(mv), err=0)
+
+
+def sys_munmap(f) -> void:
+    """Release a read-only file mapping safely (no-op for empty mappings)."""
+    if f.length > 0 and len(f.buf) > 0:
+        fs_munmap_ro(f.buf)
+
+
+def probe_content_meta(buf) -> int:
+    """Sniff first min(len(buf), 512) bytes via SIMD find_byte for NUL or minified single-line files."""
+    n = len(buf)
+    if n == 0:
+        return CONTENT_VALID_TEXT
+    probe_n = n if n < PROBE_LIMIT else PROBE_LIMIT
+    head = span(buf, 0, probe_n)
+    if find_byte(head, 0, 0) >= 0:
+        return CONTENT_BINARY_NUL
+    if n > PROBE_LIMIT and find_byte(head, 10, 0) < 0:
+        return CONTENT_MINIFIED_LONG_LINE
+    return CONTENT_VALID_TEXT
+
+
+def simd_find_line_range(buf, start_line, end_line) -> ByteSpan:
+    """Locate 1-based inclusive line range [start_line, end_line] via hardware SIMD find_byte."""
+    n = len(buf)
+    s_line = start_line if start_line >= 1 else 1
+    if n == 0 or end_line < s_line:
+        return ByteSpan(start_offset=0, end_offset=0, actual_lines=0, total_lines_scanned=0)
+    pos = 0
+    cur_line = 1
+    start_off = n
+    end_off = n
+    actual = 0
+    found_start = 0
+    while pos < n:
+        if cur_line == s_line and found_start == 0:
+            start_off = pos
+            found_start = 1
+        nl = find_byte(buf, 10, pos)
+        line_end = (nl + 1) if nl >= 0 else n
+        if cur_line >= s_line and cur_line <= end_line:
+            end_off = line_end
+            actual += 1
+        if cur_line >= end_line:
+            return ByteSpan(
+                start_offset=start_off,
+                end_offset=end_off,
+                actual_lines=actual,
+                total_lines_scanned=cur_line,
+            )
+        if nl < 0:
+            if found_start == 0:
+                start_off = n
+                end_off = n
+            return ByteSpan(
+                start_offset=start_off,
+                end_offset=end_off,
+                actual_lines=actual,
+                total_lines_scanned=cur_line,
+            )
+        pos = nl + 1
+        cur_line += 1
+    if found_start == 0:
+        start_off = n
+        end_off = n
+    return ByteSpan(
+        start_offset=start_off,
+        end_offset=end_off,
+        actual_lines=actual,
+        total_lines_scanned=cur_line - 1,
+    )
+
+
+def _utf8_seq_len(lead) -> int:
+    if lead < 0x80:
+        return 1
+    if (lead & 0xE0) == 0xC0:
+        return 2
+    if (lead & 0xF0) == 0xE0:
+        return 3
+    if (lead & 0xF8) == 0xF0:
+        return 4
+    return 0
+
+
+def sanitize_utf8_boundary(buf, start_offset, end_offset) -> SafeRange:
+    """Align [start_offset, end_offset) to valid UTF-8 codepoint boundaries."""
+    n = len(buf)
+    s = start_offset if start_offset >= 0 else 0
+    if s > n:
+        s = n
+    e = end_offset if end_offset <= n else n
+    if e < s:
+        e = s
+    fwd = 0
+    while s < e and fwd < 3 and (int(buf[s]) & 0xC0) == 0x80:
+        s += 1
+        fwd += 1
+    if e <= s:
+        return SafeRange(safe_start=s, safe_end=s)
+    back = e - 1
+    steps = 0
+    while back > s and steps < 3 and (int(buf[back]) & 0xC0) == 0x80:
+        back -= 1
+        steps += 1
+    need = _utf8_seq_len(int(buf[back]))
+    if need == 0 or (e - back) < need:
+        e = back
+    return SafeRange(safe_start=s, safe_end=e)
+
+
+def _buf_write_slice(out, pos, cap, src, src_off, count) -> int:
+    avail = cap - pos
+    n = count if count < avail else avail
+    if n <= 0:
+        return pos
+    copied = bytes_copy_into(dst=mut(out), dst_off=pos, src=src, src_off=src_off, count=n)
+    return pos + copied
+
+
+def _buf_write_str(out, pos, cap, text) -> int:
+    bv = as_bytes(text)
+    return _buf_write_slice(out=mut(out), pos=pos, cap=cap, src=bv, src_off=0, count=len(bv))
+
+
+def _buf_write_int(out, pos, cap, val) -> int:
+    if pos >= cap:
+        return pos
+    v = val
+    if v < 0:
+        out[pos] = u8(45)
+        pos += 1
+        v = -v
+    div = 1
+    while div <= v // 10:
+        div = div * 10
+    while div > 0 and pos < cap:
+        d = v // div
+        out[pos] = u8(48 + d)
+        pos += 1
+        v = v - d * div
+        div = div // 10
+    return pos
+
+
+def _format_binary_notice(out, cap, file_size) -> int:
+    p = _buf_write_str(out=mut(out), pos=0, cap=cap, text="[binary file omitted: ")
+    p = _buf_write_int(out=mut(out), pos=p, cap=cap, val=file_size)
+    p = _buf_write_str(out=mut(out), pos=p, cap=cap, text=" bytes]\n")
+    return p
+
+
+def _format_trunc_footer(out, pos, cap, kept_bytes, file_size, lines_shown) -> int:
+    p = _buf_write_str(out=mut(out), pos=pos, cap=cap, text="\n... [truncated: ")
+    p = _buf_write_int(out=mut(out), pos=p, cap=cap, val=kept_bytes)
+    p = _buf_write_str(out=mut(out), pos=p, cap=cap, text="B shown, ")
+    p = _buf_write_int(out=mut(out), pos=p, cap=cap, val=lines_shown)
+    p = _buf_write_str(out=mut(out), pos=p, cap=cap, text=" lines, file=")
+    p = _buf_write_int(out=mut(out), pos=p, cap=cap, val=file_size)
+    p = _buf_write_str(out=mut(out), pos=p, cap=cap, text="B]\n")
+    return p
+
+
+def _count_lines_in_range(buf, start_off, end_off) -> int:
+    if end_off <= start_off:
+        return 0
+    cnt = 0
+    pos = start_off
+    while pos < end_off:
+        nl = find_byte(buf, 10, pos)
+        if nl < 0 or nl >= end_off:
+            cnt += 1
+            break
+        cnt += 1
+        pos = nl + 1
+    return cnt
+
+
+def read_file_window(path, start_line, end_line, max_bytes, out) -> ReadFileResult:
+    """Zero-libc, zero-heap-allocation windowed file reader with binary sniffing, SIMD line slicing, and UTF-8 protection."""
+    cap = len(out)
+    lim = max_bytes if max_bytes > 0 else DEFAULT_MAX_BYTES
+    if lim > cap:
+        lim = cap
+    mf = sys_mmap_readonly(path)
+    if mf.err != 0:
+        sys_munmap(mf)
+        return ReadFileResult(
+            written=0,
+            file_size=0,
+            content_kind=CONTENT_VALID_TEXT,
+            start_offset=0,
+            end_offset=0,
+            actual_lines=0,
+            truncated=False,
+            err=mf.err,
+        )
+    kind = probe_content_meta(mf.buf)
+    if kind == CONTENT_BINARY_NUL:
+        n_w = _format_binary_notice(out=mut(out), cap=cap, file_size=mf.length)
+        sys_munmap(mf)
+        return ReadFileResult(
+            written=n_w,
+            file_size=mf.length,
+            content_kind=kind,
+            start_offset=0,
+            end_offset=0,
+            actual_lines=0,
+            truncated=False,
+            err=0,
+        )
+    sp = simd_find_line_range(buf=mf.buf, start_line=start_line, end_line=end_line)
+    span_len = sp.end_offset - sp.start_offset
+    if span_len > lim:
+        body_lim = (lim - 72) if (lim == cap and lim > 80) else lim
+        sr = sanitize_utf8_boundary(buf=mf.buf, start_offset=sp.start_offset, end_offset=sp.start_offset + body_lim)
+        body_len = sr.safe_end - sr.safe_start
+        kept_lines = _count_lines_in_range(mf.buf, sr.safe_start, sr.safe_end)
+        p = _buf_write_slice(out=mut(out), pos=0, cap=cap, src=mf.buf, src_off=sr.safe_start, count=body_len)
+        p = _format_trunc_footer(
+            out=mut(out),
+            pos=p,
+            cap=cap,
+            kept_bytes=body_len,
+            file_size=mf.length,
+            lines_shown=kept_lines,
+        )
+        sys_munmap(mf)
+        return ReadFileResult(
+            written=p,
+            file_size=mf.length,
+            content_kind=kind,
+            start_offset=sr.safe_start,
+            end_offset=sr.safe_end,
+            actual_lines=kept_lines,
+            truncated=True,
+            err=0,
+        )
+    p = _buf_write_slice(out=mut(out), pos=0, cap=cap, src=mf.buf, src_off=sp.start_offset, count=span_len)
+    sys_munmap(mf)
+    return ReadFileResult(
+        written=p,
+        file_size=mf.length,
+        content_kind=kind,
+        start_offset=sp.start_offset,
+        end_offset=sp.end_offset,
+        actual_lines=sp.actual_lines,
+        truncated=False,
+        err=0,
+    )
+
+
+
+
+
+
