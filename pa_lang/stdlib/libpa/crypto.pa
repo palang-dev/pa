@@ -59,6 +59,9 @@ def ct_eq(a, b) -> bool:
 
 
 def secure_zero(buf) -> void:
+    # Contract: the stores must not be removed as dead. The fast backend has no dead-store
+    # elimination today; tests/test_libpa_crypto_asm.py fails if that ever changes. Any future
+    # DSE/inlining pass must treat this function as a volatile/barrier before landing.
     for i in range(len(buf)):
         buf[i] = u8(0)
 
