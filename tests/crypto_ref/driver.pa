@@ -1,0 +1,119 @@
+"""Differential driver: reads 'op arg...' lines (hex, '-' = empty) from argv[1], prints one hex result per line."""
+
+from libpa.bytes import as_bytes, bytes_from_hex, bytes_to_hex
+from libpa.cli import cli_arg
+from libpa.crypto import aead_open, aead_seal, aead_verify, chacha20_xor, hkdf_sha256, hmac_sha256, poly1305
+from libpa.hash import blake3_hex, blake3_keyed_hex, sha256_hex
+from libpa.io import fs_read_text
+from libpa.string import str_try_parse_i64
+
+
+def _field(line, idx) -> String:
+    pos = 0
+    for _ in range(idx):
+        sp = line.find(" ", pos)
+        if sp < 0:
+            return ""
+        pos = sp + 1
+    end = line.find(" ", pos)
+    tok = line[pos:end] if end >= 0 else line[pos:len(line)]
+    if tok == "-":
+        return ""
+    return f"{tok}"
+
+
+def _hx(line, idx) -> Bytes:
+    t = _field(line, idx)
+    return bytes_from_hex(t)
+
+
+def _out_vec(v) -> void:
+    s = bytes_to_hex(as_bytes(v))
+    print(s)
+
+
+def _op_aead(op, line) -> void:
+    key = _hx(line, 1)
+    nonce = _hx(line, 2)
+    aad = _hx(line, 3)
+    data = _hx(line, 4)
+    if op == "seal":
+        r = aead_seal(key, nonce, aad, data)
+        _out_vec(r)
+        return
+    if not aead_verify(key, nonce, aad, data):
+        print("FAIL")
+        return
+    r = aead_open(key, nonce, aad, data)
+    _out_vec(r)
+
+
+def _op_mac(op, line) -> void:
+    a = _hx(line, 1)
+    b = _hx(line, 2)
+    if op == "poly":
+        r = poly1305(a, b)
+        _out_vec(r)
+        return
+    r = hmac_sha256(a, b)
+    _out_vec(r)
+
+
+def _op_hash(op, line) -> void:
+    if op == "sha256":
+        d = _hx(line, 1)
+        s = sha256_hex(as_bytes(d))
+        print(s)
+        return
+    if op == "b3":
+        d = _hx(line, 1)
+        s = blake3_hex(as_bytes(d))
+        print(s)
+        return
+    k = _hx(line, 1)
+    d = _hx(line, 2)
+    s = blake3_keyed_hex(as_bytes(k), as_bytes(d))
+    print(s)
+
+
+def _op_other(op, line) -> void:
+    if op == "chacha":
+        key = _hx(line, 1)
+        nonce = _hx(line, 2)
+        cs = _field(line, 3)
+        ctr = str_try_parse_i64(cs, 0)
+        data = _hx(line, 4)
+        r = chacha20_xor(key, nonce, ctr, data)
+        _out_vec(r)
+        return
+    salt = _hx(line, 1)
+    ikm = _hx(line, 2)
+    info = _hx(line, 3)
+    ls = _field(line, 4)
+    ln = str_try_parse_i64(ls, 32)
+    r = hkdf_sha256(salt, ikm, info, ln)
+    _out_vec(r)
+
+
+def main() -> int:
+    path = cli_arg(1)
+    text = fs_read_text(path)
+    pos = 0
+    n = len(text)
+    while pos < n:
+        nl = text.find("\n", pos)
+        end = nl if nl >= 0 else n
+        line = text[pos:end]
+        pos = end + 1
+        if len(line) == 0:
+            continue
+        op = _field(line, 0)
+        if op == "seal" or op == "open":
+            _op_aead(op, line)
+        elif op == "poly" or op == "hmac":
+            _op_mac(op, line)
+        elif op == "sha256" or op == "b3" or op == "b3k":
+            _op_hash(op, line)
+        else:
+            _op_other(op, line)
+    return 0
