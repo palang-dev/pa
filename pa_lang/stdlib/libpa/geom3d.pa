@@ -1,0 +1,589 @@
+"""Zero-libc 3D mesh, binary STL parser, Moller-Trumbore raycasting, and flat AABB-BVH."""
+
+from libpa.bytes import bytes_f32_at
+
+@struct
+class Vec3:
+    x: float
+    y: float
+    z: float
+
+
+def pa_sqrt(x) -> float:
+    """Compute square root of x via pure-Pa Newton-Raphson iterations (zero libc)."""
+    if x <= 0.0:
+        return 0.0
+    g = x if x >= 1.0 else 1.0
+    for _ in range(24):
+        g = 0.5 * (g + x / g)
+    return g
+
+
+@inline
+def vec3_add(a, b) -> Vec3:
+    return Vec3(x=a.x + b.x, y=a.y + b.y, z=a.z + b.z)
+
+
+@inline
+def vec3_sub(a, b) -> Vec3:
+    return Vec3(x=a.x - b.x, y=a.y - b.y, z=a.z - b.z)
+
+
+@inline
+def vec3_dot(a, b) -> float:
+    return fma(a.x, b.x, fma(a.y, b.y, a.z * b.z))
+
+
+@inline
+def vec3_cross(a, b) -> Vec3:
+    return Vec3(
+        x=fma(a.y, b.z, -(a.z * b.y)),
+        y=fma(a.z, b.x, -(a.x * b.z)),
+        z=fma(a.x, b.y, -(a.y * b.x)),
+    )
+
+
+def vec3_length(v) -> float:
+    return pa_sqrt(vec3_dot(v, v))
+
+
+def vec3_normalize(v) -> Vec3:
+    lv = vec3_length(v)
+    if lv < 1e-12:
+        return Vec3(x=0.0, y=0.0, z=0.0)
+    inv = 1.0 / lv
+    return Vec3(x=v.x * inv, y=v.y * inv, z=v.z * inv)
+
+
+@inline
+def vec3_min(a, b) -> Vec3:
+    return Vec3(
+        x=min(a.x, b.x),
+        y=min(a.y, b.y),
+        z=min(a.z, b.z),
+    )
+
+
+@inline
+def vec3_max(a, b) -> Vec3:
+    return Vec3(
+        x=max(a.x, b.x),
+        y=max(a.y, b.y),
+        z=max(a.z, b.z),
+    )
+
+
+@struct
+class Tri3:
+    n: Vec3
+    v0: Vec3
+    v1: Vec3
+    v2: Vec3
+
+
+def stl_read_u32_le(buf, off) -> int:
+    b0 = int(buf[off])
+    b1 = int(buf[off + 1])
+    b2 = int(buf[off + 2])
+    b3 = int(buf[off + 3])
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+
+
+def stl_read_vec3_le(buf, off) -> Vec3:
+    return Vec3(
+        x=bytes_f32_at(buf, off),
+        y=bytes_f32_at(buf, off + 4),
+        z=bytes_f32_at(buf, off + 8),
+    )
+
+
+def tri_area(v0, v1, v2) -> float:
+    e1 = vec3_sub(v1, v0)
+    e2 = vec3_sub(v2, v0)
+    return 0.5 * vec3_length(vec3_cross(e1, e2))
+
+
+def stl_parse_into(buf, out_tris) -> int:
+    """Parse binary STL byte slice into caller-provided `out_tris`, dropping area < 1e-8."""
+    n = len(buf)
+    if n < 84:
+        return -1
+    tri_count = stl_read_u32_le(buf, 80)
+    if tri_count < 0 or n != 84 + 50 * tri_count:
+        return -1
+    kept = 0
+    for i in range(tri_count):
+        base = 84 + i * 50
+        nrm = stl_read_vec3_le(buf, base)
+        v0 = stl_read_vec3_le(buf, base + 12)
+        v1 = stl_read_vec3_le(buf, base + 24)
+        v2 = stl_read_vec3_le(buf, base + 36)
+        if tri_area(v0, v1, v2) >= 1e-8:
+            out_tris.append(Tri3(n=nrm, v0=v0, v1=v1, v2=v2))
+            kept += 1
+    return kept
+
+@struct
+class Aabb3:
+    min_pt: Vec3
+    max_pt: Vec3
+
+
+@struct
+class MeshProps:
+    bounds: Aabb3
+    area: float
+    volume: float
+    centroid: Vec3
+
+
+def aabb_empty() -> Aabb3:
+    big = 1e30
+    return Aabb3(
+        min_pt=Vec3(x=big, y=big, z=big),
+        max_pt=Vec3(x=-big, y=-big, z=-big),
+    )
+
+
+def aabb_expand_pt(box, p) -> Aabb3:
+    return Aabb3(min_pt=vec3_min(box.min_pt, p), max_pt=vec3_max(box.max_pt, p))
+
+
+def aabb_expand_tri(box, tri) -> Aabb3:
+    b1 = aabb_expand_pt(box, tri.v0)
+    b2 = aabb_expand_pt(b1, tri.v1)
+    return aabb_expand_pt(b2, tri.v2)
+
+
+@inline
+def _vec3_min_tri(mn, tri) -> Vec3:
+    a = vec3_min(mn, tri.v0)
+    b = vec3_min(a, tri.v1)
+    return vec3_min(b, tri.v2)
+
+
+@inline
+def _vec3_max_tri(mx, tri) -> Vec3:
+    a = vec3_max(mx, tri.v0)
+    b = vec3_max(a, tri.v1)
+    return vec3_max(b, tri.v2)
+
+
+def mesh_compute_aabb(tris) -> Aabb3:
+    if len(tris) == 0:
+        z = Vec3(x=0.0, y=0.0, z=0.0)
+        return Aabb3(min_pt=z, max_pt=z)
+    big = 1e30
+    mn = Vec3(x=big, y=big, z=big)
+    mx = Vec3(x=-big, y=-big, z=-big)
+    for i in range(len(tris)):
+        mn = _vec3_min_tri(mn, tris[i])
+        mx = _vec3_max_tri(mx, tris[i])
+    return Aabb3(min_pt=mn, max_pt=mx)
+
+
+def mesh_compute_props(tris) -> MeshProps:
+    """Compute AABB, total surface area, signed volume, and volume-weighted centroid."""
+    n = len(tris)
+    if n == 0:
+        z = Vec3(x=0.0, y=0.0, z=0.0)
+        return MeshProps(bounds=Aabb3(min_pt=z, max_pt=z), area=0.0, volume=0.0, centroid=z)
+    big = 1e30
+    mn = Vec3(x=big, y=big, z=big)
+    mx = Vec3(x=-big, y=-big, z=-big)
+    total_area = 0.0
+    vol6 = 0.0
+    cx = 0.0
+    cy = 0.0
+    cz = 0.0
+    for i in range(n):
+        t = tris[i]
+        mn = _vec3_min_tri(mn, t)
+        mx = _vec3_max_tri(mx, t)
+        total_area += tri_area(t.v0, t.v1, t.v2)
+        v6 = vec3_dot(t.v0, vec3_cross(t.v1, t.v2))
+        vol6 += v6
+        cx += v6 * (t.v0.x + t.v1.x + t.v2.x)
+        cy += v6 * (t.v0.y + t.v1.y + t.v2.y)
+        cz += v6 * (t.v0.z + t.v1.z + t.v2.z)
+    box = Aabb3(min_pt=mn, max_pt=mx)
+    vol = vol6 / 6.0
+    abs_v6 = -vol6 if vol6 < 0.0 else vol6
+    if abs_v6 > 1e-12:
+        inv = 1.0 / (4.0 * vol6)
+        cen = Vec3(x=cx * inv, y=cy * inv, z=cz * inv)
+    else:
+        cen = Vec3(
+            x=0.5 * (mn.x + mx.x),
+            y=0.5 * (mn.y + mx.y),
+            z=0.5 * (mn.z + mx.z),
+        )
+    return MeshProps(bounds=box, area=total_area, volume=vol, centroid=cen)
+
+
+@struct
+class Ray3:
+    origin: Vec3
+    dir: Vec3
+
+
+@struct
+class RayHit:
+    hit: bool
+    t: float
+    tri_idx: int
+
+
+@inline
+def ray_tri_intersect(ray, tri, cull_back, t_min, t_max) -> RayHit:
+    """Standard Moller-Trumbore ray-triangle intersection with optional backface culling."""
+    eps = 1e-8
+    e1 = vec3_sub(tri.v1, tri.v0)
+    e2 = vec3_sub(tri.v2, tri.v0)
+    pvec = vec3_cross(ray.dir, e2)
+    det = vec3_dot(e1, pvec)
+    if cull_back:
+        if det < eps:
+            return RayHit(hit=False, t=t_max, tri_idx=-1)
+    else:
+        if abs(det) < eps:
+            return RayHit(hit=False, t=t_max, tri_idx=-1)
+    inv_det = 1.0 / det
+    tvec = vec3_sub(ray.origin, tri.v0)
+    u = vec3_dot(tvec, pvec) * inv_det
+    if u < 0.0 or u > 1.0:
+        return RayHit(hit=False, t=t_max, tri_idx=-1)
+    qvec = vec3_cross(tvec, e1)
+    v = vec3_dot(ray.dir, qvec) * inv_det
+    if v < 0.0 or u + v > 1.0:
+        return RayHit(hit=False, t=t_max, tri_idx=-1)
+    t = vec3_dot(e2, qvec) * inv_det
+    if t < t_min or t > t_max:
+        return RayHit(hit=False, t=t_max, tri_idx=-1)
+    return RayHit(hit=True, t=t, tri_idx=-1)
+
+
+def ray_mesh_intersect_linear(ray, tris, cull_back, t_min, t_max) -> RayHit:
+    """Single-pass linear ray-mesh intersection returning closest hit."""
+    best = RayHit(hit=False, t=t_max, tri_idx=-1)
+    for i in range(len(tris)):
+        h = ray_tri_intersect(ray=ray, tri=tris[i], cull_back=cull_back, t_min=t_min, t_max=best.t)
+        if h.hit:
+            best = RayHit(hit=True, t=h.t, tri_idx=i)
+    return best
+
+
+@struct
+class BvhNode:
+    bounds: Aabb3
+    left: int
+    right: int
+    start: int
+    count: int
+
+
+@inline
+def _slab_axis(o, d, bmin, bmax, t0, t1) -> Vec3:
+    """Return Vec3(x=ok_flag, y=new_t0, z=new_t1) for one AABB slab axis."""
+    if abs(d) < 1e-12:
+        if o < bmin or o > bmax:
+            return Vec3(x=0.0, y=t0, z=t1)
+        return Vec3(x=1.0, y=t0, z=t1)
+    inv_d = 1.0 / d
+    ta = (bmin - o) * inv_d
+    tb = (bmax - o) * inv_d
+    nt0 = max(t0, min(ta, tb))
+    nt1 = min(t1, max(ta, tb))
+    if nt1 < nt0:
+        return Vec3(x=0.0, y=nt0, z=nt1)
+    return Vec3(x=1.0, y=nt0, z=nt1)
+
+
+@inline
+def _ray_aabb_hit_safe(ray, box, t_min, t_max) -> bool:
+    rx = _slab_axis(o=ray.origin.x, d=ray.dir.x, bmin=box.min_pt.x, bmax=box.max_pt.x, t0=t_min, t1=t_max)
+    if rx.x < 0.5:
+        return False
+    ry = _slab_axis(o=ray.origin.y, d=ray.dir.y, bmin=box.min_pt.y, bmax=box.max_pt.y, t0=rx.y, t1=rx.z)
+    if ry.x < 0.5:
+        return False
+    rz = _slab_axis(o=ray.origin.z, d=ray.dir.z, bmin=box.min_pt.z, bmax=box.max_pt.z, t0=ry.y, t1=ry.z)
+    return rz.x >= 0.5
+
+
+@inline
+def ray_aabb_hit(ray, box, t_min, t_max) -> bool:
+    """Branch-safe slab-method ray-AABB intersection using hardware min/max (zero libc)."""
+    dx = ray.dir.x
+    dy = ray.dir.y
+    dz = ray.dir.z
+    if abs(dx) < 1e-12 or abs(dy) < 1e-12 or abs(dz) < 1e-12:
+        return _ray_aabb_hit_safe(ray=ray, box=box, t_min=t_min, t_max=t_max)
+    inv_x = 1.0 / dx
+    ta = (box.min_pt.x - ray.origin.x) * inv_x
+    tb = (box.max_pt.x - ray.origin.x) * inv_x
+    t0 = max(t_min, min(ta, tb))
+    t1 = min(t_max, max(ta, tb))
+    if t1 < t0:
+        return False
+    inv_y = 1.0 / dy
+    ta = (box.min_pt.y - ray.origin.y) * inv_y
+    tb = (box.max_pt.y - ray.origin.y) * inv_y
+    t0 = max(t0, min(ta, tb))
+    t1 = min(t1, max(ta, tb))
+    if t1 < t0:
+        return False
+    inv_z = 1.0 / dz
+    ta = (box.min_pt.z - ray.origin.z) * inv_z
+    tb = (box.max_pt.z - ray.origin.z) * inv_z
+    t0 = max(t0, min(ta, tb))
+    t1 = min(t1, max(ta, tb))
+    return t1 >= t0
+
+
+@inline
+def _tri_centroid_axis(tri, axis) -> float:
+    if axis == 0:
+        return tri.v0.x + tri.v1.x + tri.v2.x
+    if axis == 1:
+        return tri.v0.y + tri.v1.y + tri.v2.y
+    return tri.v0.z + tri.v1.z + tri.v2.z
+
+
+def _bvh_range_bounds(tris, indices, start, count) -> Aabb3:
+    big = 1e30
+    mnx = big
+    mny = big
+    mnz = big
+    mxx = -big
+    mxy = -big
+    mxz = -big
+    for i in range(start, start + count):
+        t = tris[indices[i]]
+        mnx = min(min(mnx, t.v0.x), min(t.v1.x, t.v2.x))
+        mny = min(min(mny, t.v0.y), min(t.v1.y, t.v2.y))
+        mnz = min(min(mnz, t.v0.z), min(t.v1.z, t.v2.z))
+        mxx = max(max(mxx, t.v0.x), max(t.v1.x, t.v2.x))
+        mxy = max(max(mxy, t.v0.y), max(t.v1.y, t.v2.y))
+        mxz = max(max(mxz, t.v0.z), max(t.v1.z, t.v2.z))
+    return Aabb3(min_pt=Vec3(x=mnx, y=mny, z=mnz), max_pt=Vec3(x=mxx, y=mxy, z=mxz))
+
+
+@inline
+def _bvh_longest_axis(box) -> int:
+    ex = box.max_pt.x - box.min_pt.x
+    ey = box.max_pt.y - box.min_pt.y
+    ez = box.max_pt.z - box.min_pt.z
+    if ex >= ey and ex >= ez:
+        return 0
+    if ey >= ez:
+        return 1
+    return 2
+
+
+def _bvh_partition_mid(tris, indices, start, count, axis) -> int:
+    cmin = 1e30
+    cmax = -1e30
+    for i in range(start, start + count):
+        c = _tri_centroid_axis(tris[indices[i]], axis)
+        if c < cmin:
+            cmin = c
+        if c > cmax:
+            cmax = c
+    mid = 0.5 * (cmin + cmax)
+    i = start
+    j = start + count - 1
+    while i <= j:
+        if _tri_centroid_axis(tris[indices[i]], axis) < mid:
+            i += 1
+        else:
+            tmp = indices[i]
+            indices[i] = indices[j]
+            indices[j] = tmp
+            j -= 1
+    left_cnt = i - start
+    if left_cnt <= 0 or left_cnt >= count:
+        left_cnt = count // 2
+    return left_cnt
+
+
+def bvh_build_into(tris, indices, nodes) -> int:
+    """Build flat AABB-BVH tree into caller-provided `indices` and `nodes` using stack arrays."""
+    n = len(tris)
+    if n == 0:
+        return -1
+    for i in range(n):
+        indices.append(i)
+    root_box = _bvh_range_bounds(tris=tris, indices=indices, start=0, count=n)
+    nodes.append(BvhNode(bounds=root_box, left=-1, right=-1, start=0, count=n))
+    stack = [0] * 64
+    sp = 0
+    stack[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        ni = stack[sp]
+        nd = nodes[ni]
+        if nd.count <= 2 or sp + 2 >= 64:
+            continue
+        axis = _bvh_longest_axis(nd.bounds)
+        left_cnt = _bvh_partition_mid(tris=tris, indices=mut(indices), start=nd.start, count=nd.count, axis=axis)
+        right_cnt = nd.count - left_cnt
+        l_start = nd.start
+        r_start = nd.start + left_cnt
+        l_box = _bvh_range_bounds(tris=tris, indices=indices, start=l_start, count=left_cnt)
+        r_box = _bvh_range_bounds(tris=tris, indices=indices, start=r_start, count=right_cnt)
+        l_idx = len(nodes)
+        nodes.append(BvhNode(bounds=l_box, left=-1, right=-1, start=l_start, count=left_cnt))
+        r_idx = len(nodes)
+        nodes.append(BvhNode(bounds=r_box, left=-1, right=-1, start=r_start, count=right_cnt))
+        nodes[ni] = BvhNode(bounds=nd.bounds, left=l_idx, right=r_idx, start=nd.start, count=0)
+        stack[sp] = r_idx
+        sp += 1
+        stack[sp] = l_idx
+        sp += 1
+    return 0
+
+
+@inline
+def _ray_aabb_hit_inv(ray, ix, iy, iz, box, t_max) -> bool:
+    """Fast slab-method AABB test using precomputed inverse ray direction."""
+    ta = (box.min_pt.x - ray.origin.x) * ix
+    tb = (box.max_pt.x - ray.origin.x) * ix
+    t0 = max(1e-6, min(ta, tb))
+    t1 = min(t_max, max(ta, tb))
+    if t1 < t0:
+        return False
+    ta = (box.min_pt.y - ray.origin.y) * iy
+    tb = (box.max_pt.y - ray.origin.y) * iy
+    t0 = max(t0, min(ta, tb))
+    t1 = min(t1, max(ta, tb))
+    if t1 < t0:
+        return False
+    ta = (box.min_pt.z - ray.origin.z) * iz
+    tb = (box.max_pt.z - ray.origin.z) * iz
+    t0 = max(t0, min(ta, tb))
+    t1 = min(t1, max(ta, tb))
+    return t1 >= t0
+
+
+@inline
+def _bvh_test_leaf(ray, tris, indices, nd, cull_back, best) -> RayHit:
+    out = best
+    for k in range(nd.start, nd.start + nd.count):
+        ti = indices[k]
+        h = ray_tri_intersect(ray=ray, tri=tris[ti], cull_back=cull_back, t_min=1e-6, t_max=out.t)
+        if h.hit:
+            out = RayHit(hit=True, t=h.t, tri_idx=ti)
+    return out
+
+
+def _bvh_intersect_safe(ray, tris, indices, nodes, cull_back, stack) -> RayHit:
+    best = RayHit(hit=False, t=1e30, tri_idx=-1)
+    best_t = 1e30
+    sp = 0
+    stack[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        nd = nodes[stack[sp]]
+        if not ray_aabb_hit(ray=ray, box=nd.bounds, t_min=1e-6, t_max=best_t):
+            continue
+        if nd.count > 0:
+            best = _bvh_test_leaf(ray=ray, tris=tris, indices=indices, nd=nd, cull_back=cull_back, best=best)
+            best_t = best.t
+            continue
+        if nd.right >= 0 and sp < 64:
+            stack[sp] = nd.right
+            sp += 1
+        if nd.left >= 0 and sp < 64:
+            stack[sp] = nd.left
+            sp += 1
+    return best
+
+
+def bvh_intersect_with_stack(ray, tris, indices, nodes, cull_back, stack) -> RayHit:
+    """Iterative BVH ray intersection using caller-provided int stack (`len >= 64`)."""
+    best = RayHit(hit=False, t=1e30, tri_idx=-1)
+    if len(nodes) == 0 or len(stack) < 64:
+        return best
+    dx = ray.dir.x
+    dy = ray.dir.y
+    dz = ray.dir.z
+    if abs(dx) < 1e-12 or abs(dy) < 1e-12 or abs(dz) < 1e-12:
+        return _bvh_intersect_safe(ray=ray, tris=tris, indices=indices, nodes=nodes, cull_back=cull_back, stack=mut(stack))
+    inv_x = 1.0 / dx
+    inv_y = 1.0 / dy
+    inv_z = 1.0 / dz
+    best_t = 1e30
+    sp = 0
+    stack[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        nd = nodes[stack[sp]]
+        if not _ray_aabb_hit_inv(ray=ray, ix=inv_x, iy=inv_y, iz=inv_z, box=nd.bounds, t_max=best_t):
+            continue
+        if nd.count > 0:
+            best = _bvh_test_leaf(ray=ray, tris=tris, indices=indices, nd=nd, cull_back=cull_back, best=best)
+            best_t = best.t
+            continue
+        if nd.right >= 0 and sp < 64:
+            stack[sp] = nd.right
+            sp += 1
+        if nd.left >= 0 and sp < 64:
+            stack[sp] = nd.left
+            sp += 1
+    return best
+
+
+def bvh_intersect(ray, tris, indices, nodes, cull_back) -> RayHit:
+    """Iterative zero-alloc stack-based BVH ray intersection over [1e-6, 1e30]."""
+    stack = [0] * 64
+    return bvh_intersect_with_stack(
+        ray=ray, tris=tris, indices=indices, nodes=nodes, cull_back=cull_back, stack=mut(stack)
+    )
+
+def geom3d_unit_cube_stl() -> bytes_view:
+    """Hardcoded 12-triangle unit cube ([-0.5, 0.5]^3) binary STL (684 bytes)."""
+    return b"\x50\x41\x5f\x47\x45\x4f\x4d\x33\x44\x5f\x55\x4e\x49\x54\x5f\x43\x55\x42\x45\x5f\x31\x58\x31\x58\x31\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbf\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbf\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x80\x3f\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x80\x3f\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x00\x80\xbf\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x00\x80\xbf\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x00\x80\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x00\x80\x3f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\x3f\x00\x00\x00\xbf\x00\x00\x00\x3f\x00\x00"
+
+
+def _fabs(x) -> float:
+    return -x if x < 0.0 else x
+
+
+def geom3d_selftest() -> int:
+    """Verify unit-cube STL parsing, area==6.0, volume==1.0, and center ray hit t==0.5."""
+    raw = geom3d_unit_cube_stl()
+    tris: Vec[Tri3] = []
+    cnt = stl_parse_into(raw, mut(tris))
+    if cnt != 12 or len(tris) != 12:
+        return 1
+    props = mesh_compute_props(tris)
+    if _fabs(props.area - 6.0) > 1e-6:
+        return 2
+    if _fabs(props.volume - 1.0) > 1e-6:
+        return 3
+    if _fabs(props.centroid.x) > 1e-6 or _fabs(props.centroid.y) > 1e-6 or _fabs(props.centroid.z) > 1e-6:
+        return 4
+    indices: Vec[int] = []
+    nodes: Vec[BvhNode] = []
+    root = bvh_build_into(tris=tris, indices=mut(indices), nodes=mut(nodes))
+    if root != 0 or len(nodes) == 0:
+        return 5
+    ray_ext = Ray3(origin=Vec3(x=0.0, y=0.0, z=-1.0), dir=Vec3(x=0.0, y=0.0, z=1.0))
+    h_lin = ray_mesh_intersect_linear(ray=ray_ext, tris=tris, cull_back=True, t_min=1e-6, t_max=1e30)
+    h_bvh = bvh_intersect(ray=ray_ext, tris=tris, indices=indices, nodes=nodes, cull_back=True)
+    if not h_lin.hit or _fabs(h_lin.t - 0.5) > 1e-6:
+        return 6
+    if not h_bvh.hit or _fabs(h_bvh.t - 0.5) > 1e-6:
+        return 7
+    ray_in = Ray3(origin=Vec3(x=0.0, y=0.0, z=0.0), dir=Vec3(x=0.0, y=0.0, z=1.0))
+    h_cull = bvh_intersect(ray=ray_in, tris=tris, indices=indices, nodes=nodes, cull_back=True)
+    h_nocull = bvh_intersect(ray=ray_in, tris=tris, indices=indices, nodes=nodes, cull_back=False)
+    if h_cull.hit:
+        return 8
+    if not h_nocull.hit or _fabs(h_nocull.t - 0.5) > 1e-6:
+        return 9
+    return 0
