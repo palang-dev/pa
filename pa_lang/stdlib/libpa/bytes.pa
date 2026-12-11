@@ -469,3 +469,20 @@ def bytes_f64_at(buf, byte_off) -> float:
 def bytes_i64_at(buf, byte_off) -> int:
     """Zero-copy little-endian signed int64 read at `buf[byte_off..byte_off+8]`."""
     return __pa_bytes_i64_at(buf, byte_off)
+
+
+def bytes_copy_into(dst, dst_off, src, src_off, count) -> int:
+    """Copy up to `count` bytes from `src[src_off..]` into `dst[dst_off..]` (bounds-clamped), returning bytes copied."""
+    if count <= 0 or dst_off < 0 or src_off < 0:
+        return 0
+    d_avail = len(dst) - dst_off
+    s_avail = len(src) - src_off
+    if d_avail <= 0 or s_avail <= 0:
+        return 0
+    n = count if count < d_avail else d_avail
+    if s_avail < n:
+        n = s_avail
+    for i in range(n):
+        dst[dst_off + i] = src[src_off + i]
+    return n
+
