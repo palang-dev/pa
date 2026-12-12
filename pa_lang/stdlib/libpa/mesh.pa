@@ -85,15 +85,35 @@ def _hz(heights, spec, i, j) -> float:
     return heights[jj * spec.w + ii] * spec.amp
 
 
+def _span_lo(i) -> int:
+    if i > 0:
+        return i - 1
+    return 0
+
+
+def _span_hi(i, n) -> int:
+    if i < n - 1:
+        return i + 1
+    return n - 1
+
+
 def terrain_mesh_into(heights, spec, vbo, ibo) -> void:
-    """Grid terrain: vertex (i, j) at (i*cell, height*amp, j*cell), normals by central differences, uv in [0,1]."""
+    """Grid terrain: vertex (i, j) at (i*cell, height*amp, j*cell), normals by central differences (one-sided at
+    the border, divided by the actual sample span), uv in [0,1]. Degenerate input (w < 2, h < 2, cell <= 0 or
+    len(heights) < w*h) appends nothing."""
+    if spec.w < 2 or spec.h < 2 or spec.cell <= 0.0 or len(heights) < spec.w * spec.h:
+        return
     base = mesh_vertex_count(vbo)
     inv_x = 1.0 / float(spec.w - 1)
     inv_z = 1.0 / float(spec.h - 1)
     for j in range(spec.h):
+        jlo = _span_lo(j)
+        jhi = _span_hi(j, spec.h)
         for i in range(spec.w):
-            dhdx = (_hz(heights=heights, spec=spec, i=i + 1, j=j) - _hz(heights=heights, spec=spec, i=i - 1, j=j)) / (2.0 * spec.cell)
-            dhdz = (_hz(heights=heights, spec=spec, i=i, j=j + 1) - _hz(heights=heights, spec=spec, i=i, j=j - 1)) / (2.0 * spec.cell)
+            ilo = _span_lo(i)
+            ihi = _span_hi(i, spec.w)
+            dhdx = (_hz(heights=heights, spec=spec, i=ihi, j=j) - _hz(heights=heights, spec=spec, i=ilo, j=j)) / (float(ihi - ilo) * spec.cell)
+            dhdz = (_hz(heights=heights, spec=spec, i=i, j=jhi) - _hz(heights=heights, spec=spec, i=i, j=jlo)) / (float(jhi - jlo) * spec.cell)
             nrm = vec3_normalize(Vec3(x=-dhdx, y=1.0, z=-dhdz))
             pos = Vec3(x=float(i) * spec.cell, y=_hz(heights=heights, spec=spec, i=i, j=j), z=float(j) * spec.cell)
             _push_vertex(mut(vbo), Vertex(p=pos, n=nrm, u=float(i) * inv_x, v=float(j) * inv_z))
@@ -118,7 +138,12 @@ def _profile_normal(radii, ys, i) -> Vec3:
     dr = radii[hi] - radii[lo]
     dy = ys[hi] - ys[lo]
     if radii[i] < 1e-12:
+        # pole on the axis: radius grows above it -> bottom pole (-Y); shrinks -> top pole (+Y)
         if dr > 0.0:
+            return Vec3(x=0.0, y=-1.0, z=0.0)
+        if dr < 0.0:
+            return Vec3(x=0.0, y=1.0, z=0.0)
+        if i == 0:
             return Vec3(x=0.0, y=-1.0, z=0.0)
         return Vec3(x=0.0, y=1.0, z=0.0)
     ln = sqrt(dr * dr + dy * dy)
@@ -128,40 +153,65 @@ def _profile_normal(radii, ys, i) -> Vec3:
 
 
 def lathe_mesh_into(radii, ys, segments, vbo, ibo) -> void:
-    """Revolve the profile (radii[i], ys[i]) (y increasing) about the Y axis; (segments+1) verts per ring (uv seam)."""
+    """Revolve the profile (radii[i], ys[i]) (y increasing) about the Y axis; (segments+1) verts per ring (uv seam).
+    Rings with radius < 1e-12 are poles: each quad touching one emits a single triangle (no zero-area triangles).
+    Degenerate input (fewer than 2 rings, segments < 3, len(ys) != len(radii)) appends nothing."""
     rings = len(radii)
+    if rings < 2 or segments < 3 or len(ys) != rings:
+        return
     base = mesh_vertex_count(vbo)
     stride = segments + 1
+    cs = [1.0] * stride
+    ss = [0.0] * stride
+    for s in range(1, segments):
+        th = 2.0 * MESH_PI * float(s) / float(segments)
+        cs[s] = fcos(th)
+        ss[s] = fsin(th)
+    inv_s = 1.0 / float(segments)
+    inv_r = 1.0 / float(rings - 1)
     for r in range(rings):
         pn = _profile_normal(radii, ys, r)
         for s in range(stride):
-            th = 2.0 * MESH_PI * float(s) / float(segments)
-            c = fcos(th)
-            sn = fsin(th)
+            c = cs[s]
+            sn = ss[s]
             pos = Vec3(x=radii[r] * c, y=ys[r], z=radii[r] * sn)
             nrm = Vec3(x=pn.x * c, y=pn.y, z=pn.x * sn)
-            _push_vertex(mut(vbo), Vertex(p=pos, n=nrm, u=float(s) / float(segments), v=float(r) / float(rings - 1)))
+            _push_vertex(mut(vbo), Vertex(p=pos, n=nrm, u=float(s) * inv_s, v=float(r) * inv_r))
     for r in range(rings - 1):
+        lo_pole = radii[r] < 1e-12
+        hi_pole = radii[r + 1] < 1e-12
+        if lo_pole and hi_pole:
+            continue
         for s in range(segments):
             a = base + r * stride + s
             q = Quad4(i00=a, i01=a + 1, i10=a + stride, i11=a + stride + 1)
-            _push_tri(ibo=mut(ibo), a=q.i00, b=q.i10, c=q.i01)
-            _push_tri(ibo=mut(ibo), a=q.i01, b=q.i10, c=q.i11)
+            if not lo_pole:
+                _push_tri(ibo=mut(ibo), a=q.i00, b=q.i10, c=q.i01)
+            if not hi_pole:
+                _push_tri(ibo=mut(ibo), a=q.i01, b=q.i10, c=q.i11)
 
 
 def uv_sphere_into(radius, segments, rings, vbo, ibo) -> void:
-    """UV sphere centered at the origin (pole to pole along Y)."""
+    """UV sphere centered at the origin (pole to pole along Y): (rings+1)*(segments+1) vertices and
+    2*segments*(rings-1) triangles. Pole radii are exactly 0 with normals (0, -1, 0) / (0, +1, 0).
+    Degenerate input (rings < 2, segments < 3) appends nothing."""
+    if rings < 2 or segments < 3:
+        return
     radii = [0.0] * (rings + 1)
     ys = [0.0] * (rings + 1)
-    for i in range(rings + 1):
+    for i in range(1, rings):
         ph = MESH_PI * float(i) / float(rings)
         radii[i] = radius * fsin(ph)
         ys[i] = -radius * fcos(ph)
+    ys[0] = -radius
+    ys[rings] = radius
     lathe_mesh_into(radii=radii, ys=ys, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
 
 
 def disc_cap_into(y, radius, up, segments, vbo, ibo) -> void:
-    """Flat disc at height y facing +Y (up=1.0) or -Y (up=-1.0)."""
+    """Flat disc at height y facing +Y (up=1.0) or -Y (up=-1.0). segments < 3 appends nothing."""
+    if segments < 3:
+        return
     base = mesh_vertex_count(vbo)
     nrm = Vec3(x=0.0, y=up, z=0.0)
     _push_vertex(mut(vbo), Vertex(p=Vec3(x=0.0, y=y, z=0.0), n=nrm, u=0.5, v=0.5))
@@ -178,7 +228,9 @@ def disc_cap_into(y, radius, up, segments, vbo, ibo) -> void:
 
 
 def cylinder_mesh_into(radius, y0, y1, segments, vbo, ibo) -> void:
-    """Capped cylinder (e.g. a propellant column whose y1 follows the fuel level)."""
+    """Capped cylinder (e.g. a propellant column whose y1 follows the fuel level). segments < 3 appends nothing."""
+    if segments < 3:
+        return
     radii = [radius, radius]
     ys = [y0, y1]
     lathe_mesh_into(radii=radii, ys=ys, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
@@ -341,9 +393,21 @@ def mesh_pack_vbo(vbo, dst) -> void:
     pack_f32_vec(vbo, mut(dst))
 
 
-def mesh_pack_ibo_u32(ibo, dst) -> void:
+MESH_U32_MAX = 4294967295
+
+
+def mesh_pack_ibo_u32(ibo, dst) -> int:
+    """Append the IBO as little-endian u32 to `dst`. Returns the number of indices outside [0, 2^32-1];
+    if that is nonzero nothing is written (all-or-nothing, so triangles never get misaligned)."""
+    bad = 0
+    for i in range(len(ibo)):
+        if ibo[i] < 0 or ibo[i] > MESH_U32_MAX:
+            bad += 1
+    if bad != 0:
+        return bad
     for i in range(len(ibo)):
         write_u32_le(mut(dst), ibo[i])
+    return 0
 
 
 # ---- self test ----
@@ -376,6 +440,18 @@ def _selftest_terrain() -> int:
         return 4
     if mesh_check_winding(vbo2, ibo2) != 0:
         return 5
+    # analytic plane h = 0.25*x + 0.125*z: every normal (border included) must equal the interior one
+    for j in range(4):
+        for i in range(4):
+            hs[j * 4 + i] = float(i) * 0.5 + float(j) * 0.25
+    vbo3: Vec[float] = []
+    ibo3: Vec[int] = []
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=4, h=4, cell=2.0, amp=1.0), vbo=mut(vbo3), ibo=mut(ibo3))
+    want = vec3_normalize(Vec3(x=-0.25, y=1.0, z=-0.125))
+    for k in range(16):
+        m = _vnorm(vbo3, k)
+        if not (_close(m.x, want.x, 1e-12) and _close(m.y, want.y, 1e-12) and _close(m.z, want.z, 1e-12)):
+            return 6
     return 0
 
 
@@ -385,6 +461,19 @@ def _selftest_solids() -> int:
     uv_sphere_into(radius=2.0, segments=24, rings=12, vbo=mut(vbo), ibo=mut(ibo))
     if mesh_check_indices(vbo, ibo) != 0 or mesh_check_winding(vbo, ibo) != 0:
         return 10
+    # 2*segments*(rings-1) triangles, none of zero area; poles exactly on the axis with axial normals
+    if mesh_vertex_count(vbo) != 13 * 25 or len(ibo) != 3 * 2 * 24 * 11:
+        return 16
+    for t in range(len(ibo) // 3):
+        pa0 = _vtx(vbo, ibo[3 * t])
+        fn = vec3_cross(vec3_sub(_vtx(vbo, ibo[3 * t + 1]), pa0), vec3_sub(_vtx(vbo, ibo[3 * t + 2]), pa0))
+        if vec3_length(fn) < 1e-9:
+            return 17
+    last = mesh_vertex_count(vbo) - 1
+    if not (_vtx(vbo, 0).x == 0.0 and _vtx(vbo, 0).y == -2.0 and _vnorm(vbo, 0).y == -1.0 and _vnorm(vbo, 0).x == 0.0):
+        return 18
+    if not (_vtx(vbo, last).z == 0.0 and _vtx(vbo, last).y == 2.0 and _vnorm(vbo, last).y == 1.0 and _vnorm(vbo, last).z == 0.0):
+        return 19
     for i in range(mesh_vertex_count(vbo)):
         if not _close(vec3_length(_vtx(vbo, i)), 2.0, 1e-6):
             return 11
@@ -402,6 +491,37 @@ def _selftest_solids() -> int:
     cylinder_mesh_into(radius=0.5, y0=1.0, y1=3.0, segments=16, vbo=mut(cv), ibo=mut(ci))
     if mesh_check_indices(cv, ci) != 0 or mesh_check_winding(cv, ci) != 0:
         return 15
+    return 0
+
+
+def _selftest_degenerate() -> int:
+    """Degenerate parameters must neither crash nor divide by zero; they append nothing."""
+    vbo: Vec[float] = []
+    ibo: Vec[int] = []
+    hs = [1.0] * 4
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=1, h=4, cell=1.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=4, h=1, cell=1.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=0, h=0, cell=1.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=2, h=2, cell=0.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=3, h=3, cell=1.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    uv_sphere_into(radius=1.0, segments=8, rings=1, vbo=mut(vbo), ibo=mut(ibo))
+    uv_sphere_into(radius=1.0, segments=8, rings=0, vbo=mut(vbo), ibo=mut(ibo))
+    uv_sphere_into(radius=1.0, segments=0, rings=6, vbo=mut(vbo), ibo=mut(ibo))
+    one_r = [1.0]
+    one_y = [0.0]
+    lathe_mesh_into(radii=one_r, ys=one_y, segments=8, vbo=mut(vbo), ibo=mut(ibo))
+    two_r = [1.0, 1.0]
+    two_y = [0.0, 1.0]
+    lathe_mesh_into(radii=two_r, ys=two_y, segments=0, vbo=mut(vbo), ibo=mut(ibo))
+    cylinder_mesh_into(radius=1.0, y0=0.0, y1=1.0, segments=0, vbo=mut(vbo), ibo=mut(ibo))
+    disc_cap_into(y=0.0, radius=1.0, up=1.0, segments=0, vbo=mut(vbo), ibo=mut(ibo))
+    if len(vbo) != 0 or len(ibo) != 0:
+        return 40
+    # two pole rings only: vertices but no triangles
+    pole_r = [0.0, 0.0]
+    lathe_mesh_into(radii=pole_r, ys=two_y, segments=4, vbo=mut(vbo), ibo=mut(ibo))
+    if len(ibo) != 0 or mesh_vertex_count(vbo) != 10:
+        return 41
     return 0
 
 
@@ -458,9 +578,12 @@ def _selftest_pack() -> int:
     if not _close(bytes_f32_at(buf, 0), vbo[0], 1e-6) or not _close(bytes_f32_at(buf, 4 * 9), vbo[9], 1e-6):
         return 31
     ib = bytes_new(256)
-    mesh_pack_ibo_u32(ibo, mut(ib))
-    if len(ib) != len(ibo) * 4:
+    if mesh_pack_ibo_u32(ibo, mut(ib)) != 0 or len(ib) != len(ibo) * 4:
         return 32
+    bad_ibo = [0, -1, 4294967296, 4294967295]
+    ib2 = bytes_new(64)
+    if mesh_pack_ibo_u32(bad_ibo, mut(ib2)) != 2 or len(ib2) != 0:
+        return 33
     return 0
 
 
@@ -473,6 +596,9 @@ def mesh_selftest() -> int:
     if r != 0:
         return r
     r = _selftest_rocket()
+    if r != 0:
+        return r
+    r = _selftest_degenerate()
     if r != 0:
         return r
     return _selftest_pack()
