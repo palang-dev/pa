@@ -1,0 +1,478 @@
+"""pa.mesh: parametric mesh generators that fill caller-owned vertex/index buffers (zero libc).
+
+VBO layout: interleaved f32-compatible `Vec[float]`, stride 8 = (px, py, pz, nx, ny, nz, u, v), Y-up.
+IBO: `Vec[int]` of triangle-list indices (counter-clockwise = front face), values fit u32.
+Generators APPEND to the buffers (indices are offset by the current vertex count), so several parts can
+share one buffer pair. Re-generating a deformed mesh each frame: `.clear()` the Vecs (or keep fixed counts
+and call the generator again) and pack with `mesh_pack_vbo` / `mesh_pack_ibo_u32` for a zero-copy `.paw` hand-off.
+"""
+
+from libpa.geom3d import Vec3, vec3_add, vec3_sub, vec3_dot, vec3_cross, vec3_length, vec3_normalize
+from libpa.math3d import Quat, quat_mul, quat_rotate, quat_from_axis_angle, quat_identity, vec3_scale
+from libpa.nn import pack_f32_vec
+from libpa.bytes import bytes_new, write_u32_le, bytes_f32_at
+from libpa.trig import fsin, fcos, fabs_
+
+MESH_STRIDE = 8
+MESH_PI = 3.14159265358979323846
+
+
+@struct
+class Vertex:
+    p: Vec3
+    n: Vec3
+    u: float
+    v: float
+
+
+@struct
+class Quad4:
+    i00: int
+    i01: int
+    i10: int
+    i11: int
+
+
+@struct
+class TerrainSpec:
+    w: int
+    h: int
+    cell: float
+    amp: float
+
+
+def mesh_vertex_count(vbo) -> int:
+    return len(vbo) // MESH_STRIDE
+
+
+def _push_vertex(vbo, vt) -> void:
+    vbo.append(vt.p.x)
+    vbo.append(vt.p.y)
+    vbo.append(vt.p.z)
+    vbo.append(vt.n.x)
+    vbo.append(vt.n.y)
+    vbo.append(vt.n.z)
+    vbo.append(vt.u)
+    vbo.append(vt.v)
+
+
+def _push_tri(ibo, a, b, c) -> void:
+    ibo.append(a)
+    ibo.append(b)
+    ibo.append(c)
+
+
+def _push_quad_ccw(ibo, q) -> void:
+    """Quad with i00,i01 along +u and i00,i10 along +v; emits (i00,i10,i01) and (i01,i10,i11)."""
+    _push_tri(ibo=mut(ibo), a=q.i00, b=q.i10, c=q.i01)
+    _push_tri(ibo=mut(ibo), a=q.i01, b=q.i10, c=q.i11)
+
+
+# ---- terrain from a heightmap ----
+
+
+def _hz(heights, spec, i, j) -> float:
+    ii = i
+    jj = j
+    if ii < 0:
+        ii = 0
+    if jj < 0:
+        jj = 0
+    if ii > spec.w - 1:
+        ii = spec.w - 1
+    if jj > spec.h - 1:
+        jj = spec.h - 1
+    return heights[jj * spec.w + ii] * spec.amp
+
+
+def terrain_mesh_into(heights, spec, vbo, ibo) -> void:
+    """Grid terrain: vertex (i, j) at (i*cell, height*amp, j*cell), normals by central differences, uv in [0,1]."""
+    base = mesh_vertex_count(vbo)
+    inv_x = 1.0 / float(spec.w - 1)
+    inv_z = 1.0 / float(spec.h - 1)
+    for j in range(spec.h):
+        for i in range(spec.w):
+            dhdx = (_hz(heights=heights, spec=spec, i=i + 1, j=j) - _hz(heights=heights, spec=spec, i=i - 1, j=j)) / (2.0 * spec.cell)
+            dhdz = (_hz(heights=heights, spec=spec, i=i, j=j + 1) - _hz(heights=heights, spec=spec, i=i, j=j - 1)) / (2.0 * spec.cell)
+            nrm = vec3_normalize(Vec3(x=-dhdx, y=1.0, z=-dhdz))
+            pos = Vec3(x=float(i) * spec.cell, y=_hz(heights=heights, spec=spec, i=i, j=j), z=float(j) * spec.cell)
+            _push_vertex(mut(vbo), Vertex(p=pos, n=nrm, u=float(i) * inv_x, v=float(j) * inv_z))
+    for j in range(spec.h - 1):
+        for i in range(spec.w - 1):
+            a = base + j * spec.w + i
+            _push_quad_ccw(mut(ibo), Quad4(i00=a, i01=a + 1, i10=a + spec.w, i11=a + spec.w + 1))
+
+
+# ---- surface of revolution (rocket bodies, tanks, spheres) ----
+
+
+def _profile_normal(radii, ys, i) -> Vec3:
+    """Outward (radial, y) normal of a profile polyline at ring i; returned as Vec3(x=radial, y=ny)."""
+    n = len(radii)
+    lo = i - 1
+    hi = i + 1
+    if lo < 0:
+        lo = 0
+    if hi > n - 1:
+        hi = n - 1
+    dr = radii[hi] - radii[lo]
+    dy = ys[hi] - ys[lo]
+    if radii[i] < 1e-12:
+        if dr > 0.0:
+            return Vec3(x=0.0, y=-1.0, z=0.0)
+        return Vec3(x=0.0, y=1.0, z=0.0)
+    ln = sqrt(dr * dr + dy * dy)
+    if ln < 1e-300:
+        return Vec3(x=1.0, y=0.0, z=0.0)
+    return Vec3(x=dy / ln, y=-dr / ln, z=0.0)
+
+
+def lathe_mesh_into(radii, ys, segments, vbo, ibo) -> void:
+    """Revolve the profile (radii[i], ys[i]) (y increasing) about the Y axis; (segments+1) verts per ring (uv seam)."""
+    rings = len(radii)
+    base = mesh_vertex_count(vbo)
+    stride = segments + 1
+    for r in range(rings):
+        pn = _profile_normal(radii, ys, r)
+        for s in range(stride):
+            th = 2.0 * MESH_PI * float(s) / float(segments)
+            c = fcos(th)
+            sn = fsin(th)
+            pos = Vec3(x=radii[r] * c, y=ys[r], z=radii[r] * sn)
+            nrm = Vec3(x=pn.x * c, y=pn.y, z=pn.x * sn)
+            _push_vertex(mut(vbo), Vertex(p=pos, n=nrm, u=float(s) / float(segments), v=float(r) / float(rings - 1)))
+    for r in range(rings - 1):
+        for s in range(segments):
+            a = base + r * stride + s
+            q = Quad4(i00=a, i01=a + 1, i10=a + stride, i11=a + stride + 1)
+            _push_tri(ibo=mut(ibo), a=q.i00, b=q.i10, c=q.i01)
+            _push_tri(ibo=mut(ibo), a=q.i01, b=q.i10, c=q.i11)
+
+
+def uv_sphere_into(radius, segments, rings, vbo, ibo) -> void:
+    """UV sphere centered at the origin (pole to pole along Y)."""
+    radii = [0.0] * (rings + 1)
+    ys = [0.0] * (rings + 1)
+    for i in range(rings + 1):
+        ph = MESH_PI * float(i) / float(rings)
+        radii[i] = radius * fsin(ph)
+        ys[i] = -radius * fcos(ph)
+    lathe_mesh_into(radii=radii, ys=ys, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
+
+
+def disc_cap_into(y, radius, up, segments, vbo, ibo) -> void:
+    """Flat disc at height y facing +Y (up=1.0) or -Y (up=-1.0)."""
+    base = mesh_vertex_count(vbo)
+    nrm = Vec3(x=0.0, y=up, z=0.0)
+    _push_vertex(mut(vbo), Vertex(p=Vec3(x=0.0, y=y, z=0.0), n=nrm, u=0.5, v=0.5))
+    for s in range(segments + 1):
+        th = 2.0 * MESH_PI * float(s) / float(segments)
+        c = fcos(th)
+        sn = fsin(th)
+        _push_vertex(mut(vbo), Vertex(p=Vec3(x=radius * c, y=y, z=radius * sn), n=nrm, u=0.5 + 0.5 * c, v=0.5 + 0.5 * sn))
+    for s in range(segments):
+        if up > 0.0:
+            _push_tri(ibo=mut(ibo), a=base, b=base + 2 + s, c=base + 1 + s)
+        else:
+            _push_tri(ibo=mut(ibo), a=base, b=base + 1 + s, c=base + 2 + s)
+
+
+def cylinder_mesh_into(radius, y0, y1, segments, vbo, ibo) -> void:
+    """Capped cylinder (e.g. a propellant column whose y1 follows the fuel level)."""
+    radii = [radius, radius]
+    ys = [y0, y1]
+    lathe_mesh_into(radii=radii, ys=ys, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
+    disc_cap_into(y=y0, radius=radius, up=-1.0, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
+    disc_cap_into(y=y1, radius=radius, up=1.0, segments=segments, vbo=mut(vbo), ibo=mut(ibo))
+
+
+# ---- box ----
+
+
+@struct
+class Face:
+    c0: Vec3
+    c1: Vec3
+    c2: Vec3
+    c3: Vec3
+    n: Vec3
+
+
+def _push_face(vbo, ibo, f) -> void:
+    base = mesh_vertex_count(vbo)
+    _push_vertex(mut(vbo), Vertex(p=f.c0, n=f.n, u=0.0, v=0.0))
+    _push_vertex(mut(vbo), Vertex(p=f.c1, n=f.n, u=1.0, v=0.0))
+    _push_vertex(mut(vbo), Vertex(p=f.c2, n=f.n, u=0.0, v=1.0))
+    _push_vertex(mut(vbo), Vertex(p=f.c3, n=f.n, u=1.0, v=1.0))
+    _push_quad_ccw(mut(ibo), Quad4(i00=base, i01=base + 2, i10=base + 1, i11=base + 3))
+
+
+def box_mesh_into(half, vbo, ibo) -> void:
+    """Axis-aligned box centered at the origin with half extents `half` (24 vertices, 36 indices)."""
+    x = half.x
+    y = half.y
+    z = half.z
+    # each face: c0 origin corner, c1 = +u, c2 = +v with (c1-c0) x (c2-c0) pointing outward
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=x, y=-y, z=-z), c1=Vec3(x=x, y=y, z=-z), c2=Vec3(x=x, y=-y, z=z), c3=Vec3(x=x, y=y, z=z), n=Vec3(x=1.0, y=0.0, z=0.0)))
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=-x, y=-y, z=z), c1=Vec3(x=-x, y=y, z=z), c2=Vec3(x=-x, y=-y, z=-z), c3=Vec3(x=-x, y=y, z=-z), n=Vec3(x=-1.0, y=0.0, z=0.0)))
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=-x, y=y, z=-z), c1=Vec3(x=-x, y=y, z=z), c2=Vec3(x=x, y=y, z=-z), c3=Vec3(x=x, y=y, z=z), n=Vec3(x=0.0, y=1.0, z=0.0)))
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=-x, y=-y, z=z), c1=Vec3(x=-x, y=-y, z=-z), c2=Vec3(x=x, y=-y, z=z), c3=Vec3(x=x, y=-y, z=-z), n=Vec3(x=0.0, y=-1.0, z=0.0)))
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=-x, y=-y, z=z), c1=Vec3(x=x, y=-y, z=z), c2=Vec3(x=-x, y=y, z=z), c3=Vec3(x=x, y=y, z=z), n=Vec3(x=0.0, y=0.0, z=1.0)))
+    _push_face(mut(vbo), mut(ibo), Face(c0=Vec3(x=x, y=-y, z=-z), c1=Vec3(x=-x, y=-y, z=-z), c2=Vec3(x=x, y=y, z=-z), c3=Vec3(x=-x, y=y, z=-z), n=Vec3(x=0.0, y=0.0, z=-1.0)))
+
+
+# ---- in-place deformation of an already generated vertex range ----
+
+
+@struct
+class XForm:
+    pivot: Vec3
+    rot: Quat
+    offset: Vec3
+
+
+def mesh_xform_range(vbo, first, count, xf) -> void:
+    """p' = pivot + rot*(p - pivot) + offset and n' = rot*n for vertices [first, first+count). Used for gimbals/fins."""
+    for k in range(count):
+        o = (first + k) * MESH_STRIDE
+        p = Vec3(x=vbo[o], y=vbo[o + 1], z=vbo[o + 2])
+        n = Vec3(x=vbo[o + 3], y=vbo[o + 4], z=vbo[o + 5])
+        q = vec3_add(vec3_add(xf.pivot, quat_rotate(xf.rot, vec3_sub(p, xf.pivot))), xf.offset)
+        m = quat_rotate(xf.rot, n)
+        vbo[o] = q.x
+        vbo[o + 1] = q.y
+        vbo[o + 2] = q.z
+        vbo[o + 3] = m.x
+        vbo[o + 4] = m.y
+        vbo[o + 5] = m.z
+
+
+# ---- rocket ----
+
+
+@struct
+class RocketMeshSpec:
+    length: float
+    radius: float
+    nose_len: float
+    nozzle_len: float
+    nozzle_exit_radius: float
+    gimbal_pitch: float
+    gimbal_yaw: float
+    segments: int
+
+
+def rocket_mesh_into(spec, vbo, ibo) -> void:
+    """Rocket shell along +Y with the engine bell at y=0 and a tangent-ogive-like nose; the bell deflects by the
+    gimbal angles (pitch about +Z, yaw about +X) around the hinge ring at y = nozzle_len."""
+    body_top = spec.length - spec.nose_len
+    radii = [spec.nozzle_exit_radius, spec.radius * 0.55, spec.radius, spec.radius, spec.radius * 0.92, spec.radius * 0.7, spec.radius * 0.4, 0.0]
+    ys = [0.0, spec.nozzle_len, spec.nozzle_len + 0.001, body_top, body_top + spec.nose_len * 0.35, body_top + spec.nose_len * 0.65, body_top + spec.nose_len * 0.88, spec.length]
+    first = mesh_vertex_count(vbo)
+    lathe_mesh_into(radii=radii, ys=ys, segments=spec.segments, vbo=mut(vbo), ibo=mut(ibo))
+    hinge = Vec3(x=0.0, y=spec.nozzle_len, z=0.0)
+    qp = quat_from_axis_angle(Vec3(x=0.0, y=0.0, z=1.0), spec.gimbal_pitch)
+    qy = quat_from_axis_angle(Vec3(x=1.0, y=0.0, z=0.0), spec.gimbal_yaw)
+    xf = XForm(pivot=hinge, rot=quat_mul(qp, qy), offset=Vec3(x=0.0, y=0.0, z=0.0))
+    mesh_xform_range(vbo=mut(vbo), first=first, count=2 * (spec.segments + 1), xf=xf)
+
+
+@struct
+class FinSpec:
+    hinge: Vec3
+    span: float
+    chord: float
+    thick: float
+    angle: float
+
+
+def grid_fin_mesh_into(fin, vbo, ibo) -> void:
+    """Flat fin plate extending along +X from `hinge`, deflected by `angle` about the hinge's X (span) axis."""
+    first = mesh_vertex_count(vbo)
+    box_mesh_into(Vec3(x=fin.span * 0.5, y=fin.thick * 0.5, z=fin.chord * 0.5), mut(vbo), mut(ibo))
+    rot = quat_from_axis_angle(Vec3(x=1.0, y=0.0, z=0.0), fin.angle)
+    xf = XForm(pivot=Vec3(x=0.0, y=0.0, z=0.0), rot=rot, offset=vec3_add(fin.hinge, Vec3(x=fin.span * 0.5, y=0.0, z=0.0)))
+    mesh_xform_range(vbo=mut(vbo), first=first, count=mesh_vertex_count(vbo) - first, xf=xf)
+
+
+# ---- validation & packing ----
+
+
+def mesh_check_indices(vbo, ibo) -> int:
+    """Number of indices that are out of range (0 = valid) plus 1 if len(ibo) is not a multiple of 3."""
+    nv = mesh_vertex_count(vbo)
+    bad = 0
+    for i in range(len(ibo)):
+        if ibo[i] < 0 or ibo[i] >= nv:
+            bad += 1
+    if len(ibo) % 3 != 0:
+        bad += 1
+    return bad
+
+
+def _vtx(vbo, i) -> Vec3:
+    o = i * MESH_STRIDE
+    return Vec3(x=vbo[o], y=vbo[o + 1], z=vbo[o + 2])
+
+
+def _vnorm(vbo, i) -> Vec3:
+    o = i * MESH_STRIDE
+    return Vec3(x=vbo[o + 3], y=vbo[o + 4], z=vbo[o + 5])
+
+
+def mesh_check_winding(vbo, ibo) -> int:
+    """Number of non-degenerate triangles whose geometric normal opposes the average vertex normal."""
+    bad = 0
+    for t in range(len(ibo) // 3):
+        a = ibo[3 * t]
+        b = ibo[3 * t + 1]
+        c = ibo[3 * t + 2]
+        fn = vec3_cross(vec3_sub(_vtx(vbo, b), _vtx(vbo, a)), vec3_sub(_vtx(vbo, c), _vtx(vbo, a)))
+        if vec3_length(fn) < 1e-12:
+            continue
+        vn = vec3_add(vec3_add(_vnorm(vbo, a), _vnorm(vbo, b)), _vnorm(vbo, c))
+        if vec3_dot(fn, vn) <= 0.0:
+            bad += 1
+    return bad
+
+
+def mesh_pack_vbo(vbo, dst) -> void:
+    """Append the VBO as little-endian f32 to `dst` (Bytes) for zero-copy `.paw`/WebGPU upload."""
+    pack_f32_vec(vbo, mut(dst))
+
+
+def mesh_pack_ibo_u32(ibo, dst) -> void:
+    for i in range(len(ibo)):
+        write_u32_le(mut(dst), ibo[i])
+
+
+# ---- self test ----
+
+
+def _close(a, b, tol) -> bool:
+    return fabs_(a - b) <= tol
+
+
+def _selftest_terrain() -> int:
+    hs = [0.0] * 16
+    vbo: Vec[float] = []
+    ibo: Vec[int] = []
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=4, h=4, cell=2.0, amp=1.0), vbo=mut(vbo), ibo=mut(ibo))
+    if mesh_vertex_count(vbo) != 16 or len(ibo) != 54:
+        return 1
+    if mesh_check_indices(vbo, ibo) != 0 or mesh_check_winding(vbo, ibo) != 0:
+        return 2
+    if not (_close(_vnorm(vbo, 5).y, 1.0, 1e-12) and _close(_vtx(vbo, 15).x, 6.0, 1e-12) and _close(_vtx(vbo, 15).z, 6.0, 1e-12)):
+        return 3
+    # slope: h = x/cell*0.5 -> dh/dx = 0.25 -> normal tilts toward -x
+    for j in range(4):
+        for i in range(4):
+            hs[j * 4 + i] = float(i) * 0.5
+    vbo2: Vec[float] = []
+    ibo2: Vec[int] = []
+    terrain_mesh_into(heights=hs, spec=TerrainSpec(w=4, h=4, cell=2.0, amp=1.0), vbo=mut(vbo2), ibo=mut(ibo2))
+    n = _vnorm(vbo2, 5)
+    if not (n.x < 0.0 and _close(n.x / n.y, -0.25, 1e-9)):
+        return 4
+    if mesh_check_winding(vbo2, ibo2) != 0:
+        return 5
+    return 0
+
+
+def _selftest_solids() -> int:
+    vbo: Vec[float] = []
+    ibo: Vec[int] = []
+    uv_sphere_into(radius=2.0, segments=24, rings=12, vbo=mut(vbo), ibo=mut(ibo))
+    if mesh_check_indices(vbo, ibo) != 0 or mesh_check_winding(vbo, ibo) != 0:
+        return 10
+    for i in range(mesh_vertex_count(vbo)):
+        if not _close(vec3_length(_vtx(vbo, i)), 2.0, 1e-6):
+            return 11
+        if vec3_dot(_vnorm(vbo, i), vec3_normalize(_vtx(vbo, i))) < 0.0 and vec3_length(_vtx(vbo, i)) > 1e-9:
+            return 12
+    bv: Vec[float] = []
+    bi: Vec[int] = []
+    box_mesh_into(Vec3(x=1.0, y=2.0, z=3.0), mut(bv), mut(bi))
+    if mesh_vertex_count(bv) != 24 or len(bi) != 36:
+        return 13
+    if mesh_check_indices(bv, bi) != 0 or mesh_check_winding(bv, bi) != 0:
+        return 14
+    cv: Vec[float] = []
+    ci: Vec[int] = []
+    cylinder_mesh_into(radius=0.5, y0=1.0, y1=3.0, segments=16, vbo=mut(cv), ibo=mut(ci))
+    if mesh_check_indices(cv, ci) != 0 or mesh_check_winding(cv, ci) != 0:
+        return 15
+    return 0
+
+
+def _rocket_spec(pitch) -> RocketMeshSpec:
+    return RocketMeshSpec(length=10.0, radius=0.5, nose_len=1.5, nozzle_len=0.6, nozzle_exit_radius=0.45, gimbal_pitch=pitch, gimbal_yaw=0.0, segments=16)
+
+
+def _selftest_rocket() -> int:
+    v0: Vec[float] = []
+    i0: Vec[int] = []
+    rocket_mesh_into(_rocket_spec(0.0), mut(v0), mut(i0))
+    v1: Vec[float] = []
+    i1: Vec[int] = []
+    rocket_mesh_into(_rocket_spec(0.2), mut(v1), mut(i1))
+    if mesh_vertex_count(v0) != mesh_vertex_count(v1) or len(i0) != len(i1):
+        return 20
+    if mesh_check_indices(v0, i0) != 0:
+        return 21
+    # exit-ring vertex 0 is at (0.45, 0, 0); deflected about hinge (0, 0.6, 0) by +0.2 rad about +Z -> x shrinks, y moves
+    a = _vtx(v0, 0)
+    b = _vtx(v1, 0)
+    if _close(a.x, b.x, 1e-6) and _close(a.y, b.y, 1e-6):
+        return 22
+    ha = vec3_length(vec3_sub(a, Vec3(x=0.0, y=0.6, z=0.0)))
+    hb = vec3_length(vec3_sub(b, Vec3(x=0.0, y=0.6, z=0.0)))
+    if not _close(ha, hb, 1e-9):
+        return 23
+    # nose tip (last vertex of the last ring) is unaffected by the gimbal
+    last = mesh_vertex_count(v0) - 1
+    if not _close(_vtx(v0, last).y, 10.0, 1e-9) or not _close(_vtx(v1, last).y, 10.0, 1e-9):
+        return 24
+    fv: Vec[float] = []
+    fi: Vec[int] = []
+    grid_fin_mesh_into(FinSpec(hinge=Vec3(x=0.5, y=8.0, z=0.0), span=0.6, chord=0.3, thick=0.02, angle=0.5), mut(fv), mut(fi))
+    if mesh_vertex_count(fv) != 24 or mesh_check_indices(fv, fi) != 0:
+        return 25
+    lo = 1e9
+    for i in range(24):
+        if _vtx(fv, i).x < lo:
+            lo = _vtx(fv, i).x
+    if not _close(lo, 0.5, 1e-9):
+        return 26
+    return 0
+
+
+def _selftest_pack() -> int:
+    vbo: Vec[float] = []
+    ibo: Vec[int] = []
+    box_mesh_into(Vec3(x=0.5, y=0.25, z=0.125), mut(vbo), mut(ibo))
+    buf = bytes_new(1024)
+    mesh_pack_vbo(vbo, mut(buf))
+    if len(buf) != len(vbo) * 4:
+        return 30
+    if not _close(bytes_f32_at(buf, 0), vbo[0], 1e-6) or not _close(bytes_f32_at(buf, 4 * 9), vbo[9], 1e-6):
+        return 31
+    ib = bytes_new(256)
+    mesh_pack_ibo_u32(ibo, mut(ib))
+    if len(ib) != len(ibo) * 4:
+        return 32
+    return 0
+
+
+def mesh_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _selftest_terrain()
+    if r != 0:
+        return r
+    r = _selftest_solids()
+    if r != 0:
+        return r
+    r = _selftest_rocket()
+    if r != 0:
+        return r
+    return _selftest_pack()
