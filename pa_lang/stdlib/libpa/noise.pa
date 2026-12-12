@@ -1,0 +1,331 @@
+"""pa.noise: zero-libc gradient noise (Perlin 2D/3D, Simplex 3D), fBm, turbulent wind and terrain heightmaps.
+
+No permutation table: lattice gradients come from an integer hash, so there is no static state and
+the same (point, seed) always gives the same value on every target. Output range is about [-1, 1].
+"""
+
+from libpa.geom3d import Vec3
+from libpa.trig import ffloor, fabs_
+
+MASK32 = 0xFFFFFFFF
+
+
+@struct
+class FbmSpec:
+    octaves: int
+    lacunarity: float
+    gain: float
+    seed: int
+
+
+def fbm_default(seed) -> FbmSpec:
+    return FbmSpec(octaves=5, lacunarity=2.0, gain=0.5, seed=seed)
+
+
+def _hash3(ix, iy, iz, seed) -> int:
+    x = (ix * 374761393 + iy * 668265263 + iz * 2147483647 + seed * 1274126177) & MASK32
+    x = (x ^ (x >> 13)) & MASK32
+    x = (x * 1274126177) & MASK32
+    x = (x ^ (x >> 16)) & MASK32
+    x = (x * 2246822519) & MASK32
+    return (x ^ (x >> 15)) & MASK32
+
+
+def _fade(t) -> float:
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+def _lerp(a, b, t) -> float:
+    return a + (b - a) * t
+
+
+def _grad3(h, x, y, z) -> float:
+    """Improved-Perlin gradient: 12 edge directions selected by the low 4 hash bits."""
+    hh = h & 15
+    u = y
+    if hh < 8:
+        u = x
+    v = z
+    if hh < 4:
+        v = y
+    elif hh == 12 or hh == 14:
+        v = x
+    if hh & 1 != 0:
+        u = -u
+    if hh & 2 != 0:
+        v = -v
+    return u + v
+
+
+def perlin3(p, seed) -> float:
+    """Improved Perlin noise at point p (Vec3); 0 on integer lattice points."""
+    fx = ffloor(p.x)
+    fy = ffloor(p.y)
+    fz = ffloor(p.z)
+    ix = int(fx)
+    iy = int(fy)
+    iz = int(fz)
+    x = p.x - fx
+    y = p.y - fy
+    z = p.z - fz
+    u = _fade(x)
+    v = _fade(y)
+    w = _fade(z)
+    n000 = _grad3(h=_hash3(ix=ix, iy=iy, iz=iz, seed=seed), x=x, y=y, z=z)
+    n100 = _grad3(h=_hash3(ix=ix + 1, iy=iy, iz=iz, seed=seed), x=x - 1.0, y=y, z=z)
+    n010 = _grad3(h=_hash3(ix=ix, iy=iy + 1, iz=iz, seed=seed), x=x, y=y - 1.0, z=z)
+    n110 = _grad3(h=_hash3(ix=ix + 1, iy=iy + 1, iz=iz, seed=seed), x=x - 1.0, y=y - 1.0, z=z)
+    n001 = _grad3(h=_hash3(ix=ix, iy=iy, iz=iz + 1, seed=seed), x=x, y=y, z=z - 1.0)
+    n101 = _grad3(h=_hash3(ix=ix + 1, iy=iy, iz=iz + 1, seed=seed), x=x - 1.0, y=y, z=z - 1.0)
+    n011 = _grad3(h=_hash3(ix=ix, iy=iy + 1, iz=iz + 1, seed=seed), x=x, y=y - 1.0, z=z - 1.0)
+    n111 = _grad3(h=_hash3(ix=ix + 1, iy=iy + 1, iz=iz + 1, seed=seed), x=x - 1.0, y=y - 1.0, z=z - 1.0)
+    x1 = _lerp(_lerp(n000, n100, u), _lerp(n010, n110, u), v)
+    x2 = _lerp(_lerp(n001, n101, u), _lerp(n011, n111, u), v)
+    return _lerp(x1, x2, w)
+
+
+def _grad2(h, x, y) -> float:
+    hh = h & 7
+    if hh == 0:
+        return x + y
+    elif hh == 1:
+        return x - y
+    elif hh == 2:
+        return -x + y
+    elif hh == 3:
+        return -x - y
+    elif hh == 4:
+        return x
+    elif hh == 5:
+        return -x
+    elif hh == 6:
+        return y
+    else:
+        return -y
+
+
+def perlin2(x, y, seed) -> float:
+    fx = ffloor(x)
+    fy = ffloor(y)
+    ix = int(fx)
+    iy = int(fy)
+    dx = x - fx
+    dy = y - fy
+    u = _fade(dx)
+    v = _fade(dy)
+    n00 = _grad2(_hash3(ix=ix, iy=iy, iz=0, seed=seed), dx, dy)
+    n10 = _grad2(_hash3(ix=ix + 1, iy=iy, iz=0, seed=seed), dx - 1.0, dy)
+    n01 = _grad2(_hash3(ix=ix, iy=iy + 1, iz=0, seed=seed), dx, dy - 1.0)
+    n11 = _grad2(_hash3(ix=ix + 1, iy=iy + 1, iz=0, seed=seed), dx - 1.0, dy - 1.0)
+    return _lerp(_lerp(n00, n10, u), _lerp(n01, n11, u), v) * 0.7071067811865476
+
+
+def _simplex_corner(h, x, y, z) -> float:
+    t = 0.6 - x * x - y * y - z * z
+    if t < 0.0:
+        return 0.0
+    t = t * t
+    return t * t * _grad3(h=h, x=x, y=y, z=z)
+
+
+def _simplex_order(x0, y0, z0) -> Vec3:
+    """Second simplex corner offset (i1, j1, k1) from the ordering of x0, y0, z0."""
+    if x0 >= y0:
+        if y0 >= z0:
+            return Vec3(x=1.0, y=0.0, z=0.0)
+        elif x0 >= z0:
+            return Vec3(x=1.0, y=0.0, z=0.0)
+        return Vec3(x=0.0, y=0.0, z=1.0)
+    if y0 < z0:
+        return Vec3(x=0.0, y=0.0, z=1.0)
+    return Vec3(x=0.0, y=1.0, z=0.0)
+
+
+def _simplex_third(x0, y0, z0) -> Vec3:
+    """Third simplex corner offset (i2, j2, k2)."""
+    if x0 >= y0:
+        if y0 >= z0:
+            return Vec3(x=1.0, y=1.0, z=0.0)
+        elif x0 >= z0:
+            return Vec3(x=1.0, y=0.0, z=1.0)
+        return Vec3(x=1.0, y=0.0, z=1.0)
+    if y0 < z0:
+        return Vec3(x=0.0, y=1.0, z=1.0)
+    elif x0 < z0:
+        return Vec3(x=0.0, y=1.0, z=1.0)
+    return Vec3(x=1.0, y=1.0, z=0.0)
+
+
+def simplex3(p, seed) -> float:
+    """3D simplex noise (Gustavson), range ~[-1, 1], 0 on integer lattice points."""
+    s = (p.x + p.y + p.z) * (1.0 / 3.0)
+    fi = ffloor(p.x + s)
+    fj = ffloor(p.y + s)
+    fk = ffloor(p.z + s)
+    t = (fi + fj + fk) * (1.0 / 6.0)
+    x0 = p.x - (fi - t)
+    y0 = p.y - (fj - t)
+    z0 = p.z - (fk - t)
+    c1 = _simplex_order(x0, y0, z0)
+    c2 = _simplex_third(x0, y0, z0)
+    i = int(fi)
+    j = int(fj)
+    k = int(fk)
+    g = 1.0 / 6.0
+    n0 = _simplex_corner(h=_hash3(ix=i, iy=j, iz=k, seed=seed), x=x0, y=y0, z=z0)
+    n1 = _simplex_corner(h=_hash3(ix=i + int(c1.x), iy=j + int(c1.y), iz=k + int(c1.z), seed=seed), x=x0 - c1.x + g, y=y0 - c1.y + g, z=z0 - c1.z + g)
+    n2 = _simplex_corner(h=_hash3(ix=i + int(c2.x), iy=j + int(c2.y), iz=k + int(c2.z), seed=seed), x=x0 - c2.x + 2.0 * g, y=y0 - c2.y + 2.0 * g, z=z0 - c2.z + 2.0 * g)
+    n3 = _simplex_corner(h=_hash3(ix=i + 1, iy=j + 1, iz=k + 1, seed=seed), x=x0 - 1.0 + 3.0 * g, y=y0 - 1.0 + 3.0 * g, z=z0 - 1.0 + 3.0 * g)
+    return 32.0 * (n0 + n1 + n2 + n3)
+
+
+def fbm_perlin3(p, spec) -> float:
+    """Fractional Brownian motion: sum of octaves, normalized by total amplitude to stay in ~[-1, 1]."""
+    total = 0.0
+    amp = 1.0
+    norm = 0.0
+    f = 1.0
+    for o in range(spec.octaves):
+        q = Vec3(x=p.x * f, y=p.y * f, z=p.z * f)
+        total = total + amp * perlin3(q, spec.seed + o)
+        norm = norm + amp
+        amp = amp * spec.gain
+        f = f * spec.lacunarity
+    return total / norm
+
+
+def fbm_simplex3(p, spec) -> float:
+    total = 0.0
+    amp = 1.0
+    norm = 0.0
+    f = 1.0
+    for o in range(spec.octaves):
+        q = Vec3(x=p.x * f, y=p.y * f, z=p.z * f)
+        total = total + amp * simplex3(q, spec.seed + o)
+        norm = norm + amp
+        amp = amp * spec.gain
+        f = f * spec.lacunarity
+    return total / norm
+
+
+def fbm_perlin2(x, y, spec) -> float:
+    total = 0.0
+    amp = 1.0
+    norm = 0.0
+    f = 1.0
+    for o in range(spec.octaves):
+        total = total + amp * perlin2(x * f, y * f, spec.seed + o)
+        norm = norm + amp
+        amp = amp * spec.gain
+        f = f * spec.lacunarity
+    return total / norm
+
+
+def turbulence_wind(p, spec) -> Vec3:
+    """Decorrelated 3-component turbulent wind in ~[-1, 1] per axis; fold time into p.z (p = (x*f, y*f, z*f + t))."""
+    a = fbm_simplex3(Vec3(x=p.x + 31.416, y=p.y + 47.853, z=p.z + 12.791), spec)
+    b = fbm_simplex3(Vec3(x=p.x - 17.321, y=p.y + 91.103, z=p.z - 63.272), spec)
+    c = fbm_simplex3(Vec3(x=p.x + 73.918, y=p.y - 28.664, z=p.z + 55.005), spec)
+    return Vec3(x=a, y=b, z=c)
+
+
+def heightmap_fill(out, w, h, scale, spec) -> void:
+    """Fill out[j*w + i] (row-major, preallocated len w*h) with fBm terrain height in ~[-1, 1] at frequency `scale`."""
+    for j in range(h):
+        for i in range(w):
+            out[j * w + i] = fbm_perlin2(float(i) * scale, float(j) * scale, spec)
+
+
+# ---- self test ----
+
+
+def _selftest_perlin() -> int:
+    if fabs_(perlin3(Vec3(x=3.0, y=-2.0, z=5.0), 7)) > 1e-12:
+        return 1
+    a = perlin3(Vec3(x=0.37, y=1.91, z=-2.43), 7)
+    b = perlin3(Vec3(x=0.37, y=1.91, z=-2.43), 7)
+    c = perlin3(Vec3(x=0.37, y=1.91, z=-2.43), 8)
+    if a != b or a == c:
+        return 2
+    lo = 0.0
+    hi = 0.0
+    sm = 0.0
+    prev = perlin3(Vec3(x=0.0, y=0.3, z=0.7), 3)
+    for i in range(1, 4000):
+        v = perlin3(Vec3(x=float(i) * 0.013, y=0.3 + float(i) * 0.0071, z=0.7 + float(i) * 0.0097), 3)
+        if v < lo:
+            lo = v
+        if v > hi:
+            hi = v
+        sm = sm + v
+        if fabs_(v - prev) > 0.1:
+            return 3
+        prev = v
+    if hi > 1.05 or lo < -1.05 or hi < 0.3 or lo > -0.3:
+        return 4
+    if fabs_(sm / 4000.0) > 0.1:
+        return 5
+    if fabs_(perlin2(4.0, -3.0, 1)) > 1e-12:
+        return 6
+    e = perlin2(0.4, 0.9, 1)
+    if e > 1.05 or e < -1.05:
+        return 7
+    return 0
+
+
+def _selftest_simplex() -> int:
+    if fabs_(simplex3(Vec3(x=3.0, y=-2.0, z=5.0), 7)) > 1e-12:
+        return 10
+    lo = 0.0
+    hi = 0.0
+    sm = 0.0
+    prev = simplex3(Vec3(x=0.1, y=0.3, z=0.7), 3)
+    for i in range(1, 4000):
+        v = simplex3(Vec3(x=0.1 + float(i) * 0.013, y=0.3 + float(i) * 0.0071, z=0.7 + float(i) * 0.0097), 3)
+        if v < lo:
+            lo = v
+        if v > hi:
+            hi = v
+        sm = sm + v
+        if fabs_(v - prev) > 0.2:
+            return 11
+        prev = v
+    if hi > 1.1 or lo < -1.1 or hi < 0.3 or lo > -0.3:
+        return 12
+    if fabs_(sm / 4000.0) > 0.1:
+        return 13
+    return 0
+
+
+def _selftest_fbm() -> int:
+    spec = fbm_default(42)
+    w = turbulence_wind(Vec3(x=0.3, y=0.2, z=0.1), spec)
+    w2 = turbulence_wind(Vec3(x=0.3, y=0.2, z=0.1), spec)
+    if w.x != w2.x or w.x == w.y or w.y == w.z:
+        return 20
+    hm = [0.0] * 4096
+    heightmap_fill(out=mut(hm), w=64, h=64, scale=0.08, spec=spec)
+    lo = 9.0
+    hi = -9.0
+    for i in range(4096):
+        if hm[i] < lo:
+            lo = hm[i]
+        if hm[i] > hi:
+            hi = hm[i]
+    if hi > 1.05 or lo < -1.05 or hi - lo < 0.3:
+        return 21
+    f = fbm_perlin3(Vec3(x=1.5, y=2.5, z=3.5), spec)
+    if f > 1.05 or f < -1.05:
+        return 22
+    return 0
+
+
+def noise_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _selftest_perlin()
+    if r != 0:
+        return r
+    r = _selftest_simplex()
+    if r != 0:
+        return r
+    return _selftest_fbm()
