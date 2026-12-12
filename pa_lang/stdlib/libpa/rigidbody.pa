@@ -1,17 +1,18 @@
 """pa.rigidbody: variable-mass rocket properties, ISA atmosphere, aero and TVC wrenches, SAT OBB, frustum culling.
 
-Body frame: +x is the longitudinal axis (nose), right-handed. Angle of attack alpha = atan2(w, u).
+Body frame (FRD): +x is the longitudinal axis toward the nose, +y to the right (starboard), +z down,
+right-handed. Angle of attack alpha = atan2(w, u). Moments follow the right-hand rule, so My > 0 is nose-up.
 All functions are zero-libc and allocation-free (structs only).
 """
 
-from libpa.geom3d import Vec3, Tri3, Ray3, RayHit, Aabb3, vec3_add, vec3_sub, vec3_dot, vec3_cross, vec3_length, vec3_normalize, ray_tri_intersect
-from libpa.math3d import Mat3, vec3_scale, mat3_diag, mat4_perspective, mat4_look_at, mat4_mul
-from libpa.trig import fsin, fcos, fatan2, fasin, fabs_
+from libpa.geom3d import Vec3, Tri3, Ray3, RayHit, Aabb3, vec3_add, vec3_sub, vec3_dot, vec3_cross, vec3_length, ray_tri_intersect
+from libpa.math3d import Mat3, vec3_scale, mat3_diag, mat4_perspective, mat4_perspective_zo, mat4_look_at, mat4_mul
+from libpa.trig import fsin, fcos, fsincos, fatan2, fasin, fabs_, fexp, fpow
 
 GRAVITY_0 = 9.80665
 RHO_0 = 1.225
 GAMMA_AIR = 1.4
-R_AIR = 287.05
+R_AIR = 287.05287
 
 
 @struct
@@ -33,6 +34,7 @@ class RocketSpec:
     tank_x0: float
     tank_radius: float
     prop_density: float
+    tank_length: float
 
 
 @struct
@@ -47,15 +49,25 @@ def update_mass_inertia(spec, prop_mass) -> MassProps:
 
     The propellant fills the tank from its base `tank_x0` upward (settled in +x acceleration).
     As propellant burns, the CG moves toward the dry CG and I(t) evolves via the parallel-axis theorem.
+    The column height is clamped to `tank_length` when that is > 0 (overfill keeps the mass but not the
+    height); `tank_length <= 0` means unlimited. A zero tank cross-section or density yields a point mass
+    at `tank_x0`, and a zero total mass reports the dry CG.
     """
     mp = prop_mass
-    if mp < 0.0:
+    if not (mp > 0.0):
         mp = 0.0
     area = 3.14159265358979323846 * spec.tank_radius * spec.tank_radius
-    h = mp / (spec.prop_density * area)
+    col = spec.prop_density * area
+    h = 0.0
+    if col > 0.0:
+        h = mp / col
+    if spec.tank_length > 0.0 and h > spec.tank_length:
+        h = spec.tank_length
     p_cx = spec.tank_x0 + 0.5 * h
     total = spec.dry_mass + mp
-    cg_x = (spec.dry_mass * spec.dry_cg_x + mp * p_cx) / total
+    cg_x = spec.dry_cg_x
+    if total > 0.0:
+        cg_x = (spec.dry_mass * spec.dry_cg_x + mp * p_cx) / total
     r2 = spec.tank_radius * spec.tank_radius
     p_ixx = 0.5 * mp * r2
     p_iyy = mp * (3.0 * r2 + h * h) / 12.0
@@ -70,63 +82,88 @@ def update_mass_inertia(spec, prop_mass) -> MassProps:
 # ---- atmosphere / aerodynamics ----
 
 
-def atmosphere_density(alt) -> float:
-    """ISA density [kg/m^3] up to 86 km (troposphere power law, isothermal 11-20 km, exponential above)."""
-    h = alt
-    if h < 0.0:
-        h = 0.0
-    if h <= 11000.0:
-        t = 1.0 - 2.25577e-5 * h
-        # t^4.25588 = t^4 * t^0.25588 ~ via sqrt chain (t^0.25 ~ sqrt(sqrt(t)))
-        return RHO_0 * t * t * t * t * _pow_small(t, 0.25588)
-    elif h <= 20000.0:
-        return 0.36391 * _exp_neg((h - 11000.0) / 6341.62)
+@struct
+class AtmoState:
+    t: float
+    p: float
+    rho: float
+    a: float
+
+
+@struct
+class _IsaLayer:
+    hb: float
+    tb: float
+    lapse: float
+    pb: float
+
+
+def _isa_layer(i) -> _IsaLayer:
+    """ISA 1976 layer table: base geopotential height [m], base T [K], lapse [K/m], base p [Pa].
+
+    Base pressures are the closed-form continuation of the layer below (R = 287.05287, g0 = 9.80665);
+    `_selftest_isa` re-derives each one from the previous layer.
+    """
+    if i == 0:
+        return _IsaLayer(hb=0.0, tb=288.15, lapse=-0.0065, pb=101325.0)
+    elif i == 1:
+        return _IsaLayer(hb=11000.0, tb=216.65, lapse=0.0, pb=22632.040095007786)
+    elif i == 2:
+        return _IsaLayer(hb=20000.0, tb=216.65, lapse=0.001, pb=5474.877424281042)
+    elif i == 3:
+        return _IsaLayer(hb=32000.0, tb=228.65, lapse=0.0028, pb=868.0157766202144)
+    elif i == 4:
+        return _IsaLayer(hb=47000.0, tb=270.65, lapse=0.0, pb=110.90577336730999)
+    elif i == 5:
+        return _IsaLayer(hb=51000.0, tb=270.65, lapse=-0.0028, pb=66.9385281211797)
     else:
-        return 0.08803 * _exp_neg((h - 20000.0) / 6900.0)
+        return _IsaLayer(hb=71000.0, tb=214.65, lapse=-0.002, pb=3.956392160396601)
 
 
-def _pow_small(t, e) -> float:
-    """t^e for t in (0,1], 0 < e < 1: exp(e ln t) via series on ln."""
-    return _exp_neg(-e * _ln(t))
+def _isa_eval(ly, h) -> AtmoState:
+    """State at geopotential height h inside (or extrapolated from) layer `ly`."""
+    dh = h - ly.hb
+    t = ly.tb + ly.lapse * dh
+    p = 0.0
+    if ly.lapse == 0.0:
+        p = ly.pb * fexp(-9.80665 * dh / (287.05287 * ly.tb))
+    else:
+        p = ly.pb * fpow(t / ly.tb, -9.80665 / (287.05287 * ly.lapse))
+    return AtmoState(t=t, p=p, rho=p / (287.05287 * t), a=sqrt(1.4 * 287.05287 * t))
 
 
-def _ln(x) -> float:
-    """Natural log for x > 0 (reduce to [0.7, 1.4], then atanh series)."""
-    k = 0.0
-    m = x
-    while m > 1.4142135623730951:
-        m = m * 0.5
-        k = k + 1.0
-    while m < 0.7071067811865476:
-        m = m * 2.0
-        k = k - 1.0
-    z = (m - 1.0) / (m + 1.0)
-    z2 = z * z
-    s = z * (2.0 + z2 * (2.0 / 3.0 + z2 * (2.0 / 5.0 + z2 * (2.0 / 7.0 + z2 * (2.0 / 9.0 + z2 * (2.0 / 11.0))))))
-    return s + k * 0.6931471805599453
+def isa_state(alt) -> AtmoState:
+    """ISA 1976 temperature [K], pressure [Pa], density [kg/m^3] and speed of sound [m/s] at `alt`.
+
+    `alt` is geopotential altitude [m] (see `geopotential_altitude` for geometric input). Seven layers
+    0/11/20/32/47/51/71 km up to the ISA top at 84.852 km (= 86 km geometric); above the top the
+    top-of-model state is returned. Below 0 the troposphere is extrapolated down to -5 km (clamped there).
+    NaN propagates; +-Inf clamps to the ends.
+    """
+    h = alt
+    if h > 84852.0:
+        h = 84852.0
+    if h < -5000.0:
+        h = -5000.0
+    i = 0
+    while i < 6 and h >= _isa_layer(i + 1).hb:
+        i += 1
+    return _isa_eval(_isa_layer(i), h)
 
 
-def _exp_neg(x) -> float:
-    """exp(-x) for x >= 0 (also valid for small negative x): halve until small, Taylor, square back."""
-    y = -x
-    n = 0
-    while y < -0.5 or y > 0.5:
-        y = y * 0.5
-        n += 1
-    e = 1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y * (1.0 / 24.0 + y * (1.0 / 120.0 + y * (1.0 / 720.0))))))
-    for _ in range(n):
-        e = e * e
-    return e
+def geopotential_altitude(z) -> float:
+    """Geometric altitude z [m] -> geopotential altitude [m] (ISA Earth radius 6356766 m)."""
+    return 6356766.0 * z / (6356766.0 + z)
+
+
+def atmosphere_density(alt) -> float:
+    """ISA 1976 density [kg/m^3] at geopotential altitude `alt` [m] (see `isa_state`)."""
+    return isa_state(alt).rho
 
 
 def speed_of_sound(alt) -> float:
-    h = alt
-    if h < 0.0:
-        h = 0.0
-    t = 288.15 - 0.0065 * h
-    if h > 11000.0:
-        t = 216.65
-    return sqrt(GAMMA_AIR * R_AIR * t)
+    """ISA 1976 speed of sound [m/s] at geopotential altitude `alt` [m] (see `isa_state`)."""
+    return isa_state(alt).a
 
 
 def dynamic_pressure(rho, speed) -> float:
@@ -202,9 +239,15 @@ def wrench_at(force, arm) -> Wrench:
 
 
 def tvc_thrust_wrench(thrust, pitch, yaw, nozzle_arm) -> Wrench:
-    """Gimballed thrust: direction (cp*cy, cp*sy, -sp) for gimbal pitch/yaw [rad]; torque from nozzle_arm = nozzle - CG."""
-    cp = fcos(pitch)
-    d = Vec3(x=cp * fcos(yaw), y=cp * fsin(yaw), z=-fsin(pitch))
+    """Gimballed thrust: direction (cp*cy, cp*sy, -sp) for gimbal pitch/yaw [rad]; torque from nozzle_arm = nozzle - CG.
+
+    FRD body axes (x nose, z down). With the nozzle aft of the CG (nozzle_arm.x < 0), pitch > 0 tilts the
+    thrust toward -z (tail pushed up) and gives My = nozzle_arm.x * T * sin(pitch) < 0 (nose-down);
+    yaw > 0 gives F_y > 0 and Mz = nozzle_arm.x * T * cos(pitch) * sin(yaw) < 0 (nose-left).
+    """
+    sp = fsincos(pitch)
+    sy = fsincos(yaw)
+    d = Vec3(x=sp.c * sy.c, y=sp.c * sy.s, z=-sp.s)
     return wrench_at(vec3_scale(d, thrust), nozzle_arm)
 
 
@@ -213,8 +256,8 @@ def tvc_thrust_wrench(thrust, pitch, yaw, nozzle_arm) -> Wrench:
 
 def ray_triangle_intersect(ray, v0, v1, v2) -> RayHit:
     """Two-sided Moller-Trumbore ray vs triangle over t in [1e-9, 1e30]."""
-    n = vec3_normalize(vec3_cross(vec3_sub(v1, v0), vec3_sub(v2, v0)))
-    tri = Tri3(n=n, v0=v0, v1=v1, v2=v2)
+    # ray_tri_intersect only reads the vertices, so the face normal is left zero.
+    tri = Tri3(n=Vec3(x=0.0, y=0.0, z=0.0), v0=v0, v1=v1, v2=v2)
     return ray_tri_intersect(ray=ray, tri=tri, cull_back=False, t_min=1e-9, t_max=1e30)
 
 
@@ -316,6 +359,22 @@ def frustum_from_mat4(vp) -> Frustum:
     )
 
 
+def frustum_from_mat4_zo(vp) -> Frustum:
+    """Gribb-Hartmann planes (normals point inside) for clip depth [0, 1] (WebGPU/Vulkan/D3D, `mat4_perspective_zo`).
+
+    Identical to `frustum_from_mat4` except the near plane is row 2 alone (0 <= z_clip).
+    """
+    gl = frustum_from_mat4(vp)
+    return Frustum(
+        left=gl.left,
+        right=gl.right,
+        bottom=gl.bottom,
+        top=gl.top,
+        near=_plane_norm(a=vp.m02, b=vp.m12, c=vp.m22, d=vp.m32),
+        far=gl.far,
+    )
+
+
 def _plane_dist(p, pt) -> float:
     return p.a * pt.x + p.b * pt.y + p.c * pt.z + p.d
 
@@ -371,7 +430,7 @@ def _close(a, b, tol) -> bool:
 
 
 def _test_spec() -> RocketSpec:
-    return RocketSpec(dry_mass=1000.0, dry_cg_x=5.0, dry_ixx=500.0, dry_iyy=8000.0, dry_izz=8000.0, tank_x0=1.0, tank_radius=0.5, prop_density=1000.0)
+    return RocketSpec(dry_mass=1000.0, dry_cg_x=5.0, dry_ixx=500.0, dry_iyy=8000.0, dry_izz=8000.0, tank_x0=1.0, tank_radius=0.5, prop_density=1000.0, tank_length=4.0)
 
 
 def _selftest_mass() -> int:
@@ -397,6 +456,21 @@ def _selftest_mass() -> int:
         return 5
     if not _close(f.inertia.m00, 500.0 + 0.5 * mp * 0.25, 1e-6):
         return 6
+    return _selftest_mass_edges(spec, mp)
+
+
+def _selftest_mass_edges(spec, mp) -> int:
+    # overfill: column height clamps at tank_length = 4 m (cg of column at x = 3)
+    g = update_mass_inertia(spec, 10.0 * mp)
+    if not _close(g.cg.x, (1000.0 * 5.0 + 10.0 * mp * 3.0) / (1000.0 + 10.0 * mp), 1e-9):
+        return 7
+    z = RocketSpec(dry_mass=0.0, dry_cg_x=2.0, dry_ixx=0.0, dry_iyy=0.0, dry_izz=0.0, tank_x0=1.0, tank_radius=0.0, prop_density=0.0, tank_length=0.0)
+    e0 = update_mass_inertia(z, 0.0)
+    if not (e0.mass == 0.0 and e0.cg.x == 2.0 and e0.inertia.m11 == 0.0):
+        return 8
+    e1 = update_mass_inertia(z, 5.0)
+    if not (_close(e1.cg.x, 1.0, 1e-12) and e1.inertia.m11 == 0.0):
+        return 9
     return 0
 
 
@@ -409,6 +483,9 @@ def _selftest_aero() -> int:
         return 12
     if not _close(speed_of_sound(0.0), 340.29, 0.05):
         return 13
+    r = _selftest_isa()
+    if r != 0:
+        return r
     ae = AeroSpec(s_ref=2.0, cd0=0.3, cd_k=0.0, cl_alpha=2.0)
     fd = aero_drag_lift(Vec3(x=100.0, y=0.0, z=0.0), 1.2, ae)
     q = 0.5 * 1.2 * 100.0 * 100.0
@@ -430,6 +507,69 @@ def _selftest_aero() -> int:
     return 0
 
 
+def _rel_ok(got, want, tol) -> bool:
+    return fabs_(got - want) <= tol * fabs_(want)
+
+
+def _isa_ok(h, ref) -> bool:
+    """isa_state(h) vs an independent CPython ISA 1976 reference (all fields), relative error < 1e-6."""
+    s = isa_state(h)
+    return _rel_ok(s.t, ref.t, 1e-6) and _rel_ok(s.p, ref.p, 1e-6) and _rel_ok(s.rho, ref.rho, 1e-6) and _rel_ok(s.a, ref.a, 1e-6)
+
+
+def _selftest_isa_layers() -> int:
+    """Layer bases and interior points (reference: closed-form ISA 1976 evaluated in CPython)."""
+    if not (_isa_ok(0.0, AtmoState(t=288.15, p=101325.0, rho=1.225000018124288, a=340.293988026089)) and _isa_ok(11000.0, AtmoState(t=216.65, p=22632.040095007786, rho=0.36391764810160326, a=295.0694935090715))):
+        return 50
+    if not (_isa_ok(20000.0, AtmoState(t=216.65, p=5474.877424281042, rho=0.0880346847886863, a=295.0694935090715)) and _isa_ok(32000.0, AtmoState(t=228.65, p=868.0157766202144, rho=0.013224964644819138, a=303.13115019030954))):
+        return 51
+    if not (_isa_ok(47000.0, AtmoState(t=270.65, p=110.90577336730999, rho=0.0014275266667897399, a=329.79873100377444)) and _isa_ok(51000.0, AtmoState(t=270.65, p=66.9385281211797, rho=0.0008616010783511174, a=329.79873100377444))):
+        return 52
+    if not (_isa_ok(71000.0, AtmoState(t=214.65, p=3.956392160396601, rho=6.421057314412157e-05, a=293.7043717136332)) and _isa_ok(86000.0, AtmoState(t=186.946, p=0.37338030188215005, rho=6.957822285571984e-06, a=274.0962242881649))):
+        return 53
+    if not (_isa_ok(5000.0, AtmoState(t=255.65, p=54019.888188145764, rho=0.7361155473991516, a=320.5293944425378)) and _isa_ok(15000.0, AtmoState(t=216.65, p=12044.55280715281, rho=0.19367345195634722, a=295.0694935090715))):
+        return 54
+    if not (_isa_ok(25000.0, AtmoState(t=221.65, p=2511.0168179486122, rho=0.039465716558838695, a=298.45498168015223)) and _isa_ok(40000.0, AtmoState(t=251.05, p=277.5204014823775, rho=0.0038509935926590378, a=317.6326057238142))):
+        return 55
+    if not (_isa_ok(49000.0, AtmoState(t=270.65, p=86.16187805142633, rho=0.0011090349478177035, a=329.79873100377444)) and _isa_ok(60000.0, AtmoState(t=245.45, p=20.314139311333832, rho=0.0002883191551111714, a=314.0700204064374))):
+        return 56
+    if not (_isa_ok(80000.0, AtmoState(t=196.65, p=0.8862722385790776, rho=1.570042113233354e-05, a=281.12012670689376)) and _isa_ok(-1000.0, AtmoState(t=294.65, p=113929.09247592044, rho=1.3469959785344914, a=344.11070806311733))):
+        return 57
+    # table continuity: each base pressure/temperature is the top of the layer below
+    for i in range(6):
+        nx = _isa_layer(i + 1)
+        top = _isa_eval(_isa_layer(i), nx.hb)
+        if not (_rel_ok(top.p, nx.pb, 1e-12) and _rel_ok(top.t, nx.tb, 1e-12)):
+            return 58
+    return 0
+
+
+def _selftest_isa() -> int:
+    r = _selftest_isa_layers()
+    if r != 0:
+        return r
+    # published ISA 1976 values
+    if not (_close(isa_state(11000.0).t, 216.65, 1e-9) and _close(isa_state(11000.0).p, 22632.0, 0.1)):
+        return 60
+    if not (_close(isa_state(20000.0).p, 5474.9, 0.05) and _close(isa_state(32000.0).p, 868.02, 0.005)):
+        return 61
+    if not _close(isa_state(84852.0).t, 186.946, 1e-6):
+        return 62
+    # top / bottom clamping and non-finite safety
+    inf = 1e308 * 10.0
+    if not (isa_state(1e9).p == isa_state(84852.0).p and isa_state(inf).t == isa_state(84852.0).t):
+        return 63
+    lo = isa_state(-inf)
+    if not (lo.t == isa_state(-5000.0).t and lo.p == lo.p and lo.p > 0.0):
+        return 64
+    nan = inf - inf
+    if isa_state(nan).p == isa_state(nan).p:
+        return 65
+    if not _close(geopotential_altitude(86000.0), 84852.0, 0.5):
+        return 66
+    return 0
+
+
 def _selftest_tvc() -> int:
     arm = Vec3(x=-5.0, y=0.0, z=0.0)
     w0 = tvc_thrust_wrench(thrust=1000.0, pitch=0.0, yaw=0.0, nozzle_arm=arm)
@@ -439,8 +579,15 @@ def _selftest_tvc() -> int:
     # |F| preserved, torque = arm x F with arm along -x, F_z = -T sin(0.1)  => torque_y = -arm.x * ... nonzero
     if not _close(vec3_length(w1.force), 1000.0, 1e-6):
         return 21
-    if not _close(fabs_(w1.torque.y), 5.0 * 1000.0 * fsin(0.1), 1e-6):
+    # FRD: nozzle aft (arm.x = -5), pitch > 0 -> F_z < 0 and My = arm.x * T * sin(pitch) < 0 (nose-down)
+    if not (w1.force.z < 0.0 and w1.torque.y < 0.0):
         return 22
+    if not _close(w1.torque.y, -5.0 * 1000.0 * fsin(0.1), 1e-6):
+        return 23
+    w2 = tvc_thrust_wrench(thrust=1000.0, pitch=0.0, yaw=0.1, nozzle_arm=arm)
+    # yaw > 0 -> F_y > 0, Mz = arm.x * F_y < 0, no pitching moment
+    if not (w2.force.y > 0.0 and _close(w2.torque.z, -5.0 * 1000.0 * fsin(0.1), 1e-6) and _close(w2.torque.y, 0.0, 1e-9)):
+        return 24
     return 0
 
 
@@ -489,6 +636,24 @@ def _selftest_frustum() -> int:
         return 43
     if frustum_intersects_sphere(f, Vec3(x=0.0, y=0.0, z=-200.0), 1.0):
         return 44
+    return _selftest_frustum_zo(vw)
+
+
+def _selftest_frustum_zo(vw) -> int:
+    """ZO clip depth: near/far planes at view z = -0.1 / -100 for mat4_perspective_zo."""
+    f = frustum_from_mat4_zo(mat4_mul(mat4_perspective_zo(fovy=1.5707963267948966, aspect=1.0, near=0.1, far=100.0), vw))
+    if not (frustum_intersects_sphere(f, Vec3(x=0.0, y=0.0, z=-0.11), 0.0) and frustum_intersects_sphere(f, Vec3(x=0.0, y=0.0, z=-99.9), 0.0)):
+        return 45
+    if frustum_intersects_sphere(f, Vec3(x=0.0, y=0.0, z=-0.09), 0.0):
+        return 46
+    if frustum_intersects_sphere(f, Vec3(x=0.0, y=0.0, z=-100.1), 0.0):
+        return 47
+    if not (_close(_plane_dist(f.near, Vec3(x=0.0, y=0.0, z=-0.1)), 0.0, 1e-9) and _close(_plane_dist(f.far, Vec3(x=0.0, y=0.0, z=-100.0)), 0.0, 1e-9)):
+        return 48
+    # the GL extractor misplaces the near plane on a ZO matrix (it would accept z = -0.09)
+    g = frustum_from_mat4(mat4_mul(mat4_perspective_zo(fovy=1.5707963267948966, aspect=1.0, near=0.1, far=100.0), vw))
+    if not frustum_intersects_sphere(g, Vec3(x=0.0, y=0.0, z=-0.09), 0.0):
+        return 49
     return 0
 
 
