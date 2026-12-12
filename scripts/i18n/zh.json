@@ -1447,8 +1447,8 @@
         "02 / 内置原生标准库（零 Python 依赖）"
       ],
       [
-        "20 built-in modules for standalone native binaries.",
-        "20 个内置模块，支撑零 Python 独立原生闭环。"
+        "33 built-in modules for standalone native binaries.",
+        "33 个内置模块，支撑零 Python 独立原生闭环。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1517,6 +1517,22 @@
       [
         "              Synchronous GET/POST over runtime-loaded <code class=\"font-mono text-ink-primary\">libcurl</code> (TLS peer/host verification, timeouts, body limits) with built-in HTTP/1.1 socket fallback, CRLF injection blocking, <code class=\"font-mono text-ink-primary\">PA_ALLOW_NET</code> allowlists, and RAII <code class=\"font-mono text-ink-primary\">TcpStream</code>.",
         "              运行时动态加载 <code class=\"font-mono text-ink-primary\">libcurl</code> 实现同步 GET/POST（默认强校 TLS 证书与主机名、超时及响应体上限），内置 HTTP/1.1 Socket 回退、CRLF 注入拦截、<code class=\"font-mono text-ink-primary\">PA_ALLOW_NET</code> 白名单与 RAII <code class=\"font-mono text-ink-primary\">TcpStream</code>。"
+      ],
+      [
+        "05 · SIMULATION &amp; GRAPHICS",
+        "05 · 仿真与图形"
+      ],
+      [
+        "Zero-libc · Allocation-free",
+        "零 libc · 无堆分配"
+      ],
+      [
+        "Trig, 3D Math, ODE, Rigid Body, Noise, Mesh &amp; SPH",
+        "三角函数、3D 数学、ODE、刚体、噪声、网格与 SPH"
+      ],
+      [
+        "              No-libm <code class=\"font-mono text-ink-primary\">fsin</code>/<code class=\"font-mono text-ink-primary\">fsincos</code>/<code class=\"font-mono text-ink-primary\">fexp</code>/<code class=\"font-mono text-ink-primary\">flog</code> (≤ 1–3 ulp), <code class=\"font-mono text-ink-primary\">Mat4</code>/<code class=\"font-mono text-ink-primary\">Quat</code> math with checked inverses, RK4 / Dormand-Prince RK45 stage helpers, variable-mass rigid bodies with ISA 1976 atmosphere and TVC, Perlin/Simplex fBm, parametric VBO/IBO meshes, and a spatial-hash SPH solver with <code class=\"font-mono text-ink-primary\">parallel(n)</code> passes.",
+        "              不依赖 libm 的 <code class=\"font-mono text-ink-primary\">fsin</code>/<code class=\"font-mono text-ink-primary\">fsincos</code>/<code class=\"font-mono text-ink-primary\">fexp</code>/<code class=\"font-mono text-ink-primary\">flog</code>（误差 ≤ 1–3 ulp）、可检测奇异矩阵的 <code class=\"font-mono text-ink-primary\">Mat4</code>/<code class=\"font-mono text-ink-primary\">Quat</code> 数学、RK4 / Dormand-Prince RK45 分步辅助、含 ISA 1976 大气与推力矢量的变质量刚体、Perlin/Simplex fBm、参数化 VBO/IBO 网格，以及支持 <code class=\"font-mono text-ink-primary\">parallel(n)</code> 的空间哈希 SPH 求解器。"
       ],
       [
         "standalone_pipeline.pa — zero Python, zero libpython",

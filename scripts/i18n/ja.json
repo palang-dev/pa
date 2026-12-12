@@ -1428,8 +1428,8 @@
         "02 / 同梱ネイティブ標準ライブラリ（Python 不要）"
       ],
       [
-        "20 built-in modules for standalone native binaries.",
-        "単体ネイティブバイナリ向け 20 標準モジュール。"
+        "33 built-in modules for standalone native binaries.",
+        "単体ネイティブバイナリ向け 33 標準モジュール。"
       ],
       [
         "            Ships inside <code class=\"font-mono text-xs text-ink-primary\">pa-compiler</code> with zero <code class=\"font-mono text-xs text-ink-primary\">-I</code> flags and zero <code class=\"font-mono text-xs text-ink-primary\">libpython</code> linkage. Import any module via <code class=\"font-mono text-xs text-ink-primary\">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class=\"font-mono text-xs text-ink-primary\">pac sig libpa.json</code>.",
@@ -1498,6 +1498,22 @@
       [
         "              Synchronous GET/POST over runtime-loaded <code class=\"font-mono text-ink-primary\">libcurl</code> (TLS peer/host verification, timeouts, body limits) with built-in HTTP/1.1 socket fallback, CRLF injection blocking, <code class=\"font-mono text-ink-primary\">PA_ALLOW_NET</code> allowlists, and RAII <code class=\"font-mono text-ink-primary\">TcpStream</code>.",
         "              実行時ロード <code class=\"font-mono text-ink-primary\">libcurl</code> による同期 GET/POST（TLS 証明書・ホスト検証、タイムアウト、応答サイズ上限）と内蔵 HTTP/1.1 ソケットフォールバック、CRLF インジェクション防御、<code class=\"font-mono text-ink-primary\">PA_ALLOW_NET</code> 許可リスト、RAII <code class=\"font-mono text-ink-primary\">TcpStream</code> を提供。"
+      ],
+      [
+        "05 · SIMULATION &amp; GRAPHICS",
+        "05 · シミュレーションとグラフィックス"
+      ],
+      [
+        "Zero-libc · Allocation-free",
+        "libc 不要 · ヒープ確保なし"
+      ],
+      [
+        "Trig, 3D Math, ODE, Rigid Body, Noise, Mesh &amp; SPH",
+        "三角関数・3D 数学・ODE・剛体・ノイズ・メッシュ・SPH"
+      ],
+      [
+        "              No-libm <code class=\"font-mono text-ink-primary\">fsin</code>/<code class=\"font-mono text-ink-primary\">fsincos</code>/<code class=\"font-mono text-ink-primary\">fexp</code>/<code class=\"font-mono text-ink-primary\">flog</code> (≤ 1–3 ulp), <code class=\"font-mono text-ink-primary\">Mat4</code>/<code class=\"font-mono text-ink-primary\">Quat</code> math with checked inverses, RK4 / Dormand-Prince RK45 stage helpers, variable-mass rigid bodies with ISA 1976 atmosphere and TVC, Perlin/Simplex fBm, parametric VBO/IBO meshes, and a spatial-hash SPH solver with <code class=\"font-mono text-ink-primary\">parallel(n)</code> passes.",
+        "              libm に依存しない <code class=\"font-mono text-ink-primary\">fsin</code>/<code class=\"font-mono text-ink-primary\">fsincos</code>/<code class=\"font-mono text-ink-primary\">fexp</code>/<code class=\"font-mono text-ink-primary\">flog</code>（誤差 1〜3 ulp 以内）、特異行列を検出できる <code class=\"font-mono text-ink-primary\">Mat4</code>/<code class=\"font-mono text-ink-primary\">Quat</code> 演算、RK4 と Dormand-Prince RK45 のステージ関数、ISA 1976 大気と推力偏向を備えた質量変化剛体、Perlin/Simplex fBm、パラメトリックな VBO/IBO メッシュ、<code class=\"font-mono text-ink-primary\">parallel(n)</code> 対応の空間ハッシュ SPH ソルバーを収録しています。"
       ],
       [
         "standalone_pipeline.pa — zero Python, zero libpython",

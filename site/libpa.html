@@ -355,7 +355,7 @@
             02 / Bundled Native Standard Library (Zero-Python)
           </p>
           <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight text-ink-primary">
-            20 built-in modules for standalone native binaries.
+            33 built-in modules for standalone native binaries.
           </h2>
           <p class="mt-3 text-sm leading-relaxed text-ink-secondary">
             Ships inside <code class="font-mono text-xs text-ink-primary">pa-compiler</code> with zero <code class="font-mono text-xs text-ink-primary">-I</code> flags and zero <code class="font-mono text-xs text-ink-primary">libpython</code> linkage. Import any module via <code class="font-mono text-xs text-ink-primary">from libpa.&lt;mod&gt; import ...</code> or inspect signatures with <code class="font-mono text-xs text-ink-primary">pac sig libpa.json</code>.
@@ -424,6 +424,22 @@
             </p>
             <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
               <span class="text-ink-secondary">libpa.http</span> · <span class="text-ink-secondary">libpa.net</span>
+            </div>
+          </article>
+
+          <article class="bg-surface border hairline rounded-md p-6">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="font-mono text-[11px] text-[#5EEAD4] font-semibold">05 · SIMULATION &amp; GRAPHICS</span>
+              <span class="font-mono text-[10px] text-ink-muted border hairline bg-canvas px-2 py-0.5 rounded">Zero-libc · Allocation-free</span>
+            </div>
+            <h3 class="text-base font-semibold tracking-tight text-ink-primary">
+              Trig, 3D Math, ODE, Rigid Body, Noise, Mesh &amp; SPH
+            </h3>
+            <p class="mt-2 text-xs leading-relaxed text-ink-secondary">
+              No-libm <code class="font-mono text-ink-primary">fsin</code>/<code class="font-mono text-ink-primary">fsincos</code>/<code class="font-mono text-ink-primary">fexp</code>/<code class="font-mono text-ink-primary">flog</code> (≤ 1–3 ulp), <code class="font-mono text-ink-primary">Mat4</code>/<code class="font-mono text-ink-primary">Quat</code> math with checked inverses, RK4 / Dormand-Prince RK45 stage helpers, variable-mass rigid bodies with ISA 1976 atmosphere and TVC, Perlin/Simplex fBm, parametric VBO/IBO meshes, and a spatial-hash SPH solver with <code class="font-mono text-ink-primary">parallel(n)</code> passes.
+            </p>
+            <div class="mt-4 pt-3 border-t hairline font-mono text-[11px] text-ink-muted">
+              <span class="text-ink-secondary">libpa.trig</span> · <span class="text-ink-secondary">libpa.math3d</span> · <span class="text-ink-secondary">libpa.ode</span> · <span class="text-ink-secondary">libpa.rigidbody</span> · <span class="text-ink-secondary">libpa.noise</span> · <span class="text-ink-secondary">libpa.mesh</span> · <span class="text-ink-secondary">libpa.particle</span>
             </div>
           </article>
         </div>
