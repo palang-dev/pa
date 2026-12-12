@@ -5,9 +5,15 @@ split into allocation-free *stage helpers* on flat `Vec[float]` buffers; the cal
 derivative (inline, in the same native loop as the control law) between helper calls:
 
     rk4:     k1=f(y); ode_axpy(y,k1,h/2,tmp); k2=f(tmp); ode_axpy(y,k2,h/2,tmp); k3=f(tmp);
-             ode_axpy(y,k3,h,tmp); k4=f(tmp); rk4_combine(y,k1,k2,k3,k4,h,out)  # out must not alias y
+             ode_axpy(y,k3,h,tmp); k4=f(tmp); rk4_combine(y,k1,k2,k3,k4,h,out)
     rk45:    ks is a flat Vec[float] of 7*n. k_j lives at ks[j*n : (j+1)*n]. See `dp_*` below.
-    sympl.:  a = accel(q, v); symplectic_euler_step(q, v, a, n, h)
+    sympl.:  a = accel(q, v); symplectic_euler_step(q, v, a, h)
+    rk45 step control: h *= dp_step_factor_ex(err_norm, rejected) where `rejected` is 1 when the
+             previous attempt was rejected (caps the factor at 1, like scipy's step_rejected).
+
+All kernels are strictly element-wise (out[i] reads only index i of its inputs), so in-place use
+would be numerically safe, but Pa's borrow rule PA_E089 forbids passing the same buffer twice when
+one occurrence is mut(); always give `out` its own buffer and copy back.
 """
 
 DP_SAFETY = 0.9
@@ -16,7 +22,7 @@ DP_MAX_FACTOR = 5.0
 
 
 def ode_axpy(y, k, a, out) -> void:
-    """out[i] = y[i] + a * k[i] (out may alias y)."""
+    """out[i] = y[i] + a * k[i] (element-wise; `out` must be a distinct buffer, see PA_E089)."""
     n = len(out)
     for i in range(n):
         out[i] = y[i] + a * k[i]
@@ -52,65 +58,72 @@ def verlet_drift(q, v, h) -> void:
         q[i] = q[i] + v[i] * h
 
 
-def _dp_coef(stage, j) -> float:
-    """Dormand-Prince a[stage][j]; stage in 1..6 (state used to evaluate k_{stage+1}), j in 0..stage-1."""
-    c = stage * 10 + j
-    if c == 10:
-        return 0.2
-    elif c == 20:
-        return 3.0 / 40.0
-    elif c == 21:
-        return 9.0 / 40.0
-    elif c == 30:
-        return 44.0 / 45.0
-    elif c == 31:
-        return -56.0 / 15.0
-    elif c == 32:
-        return 32.0 / 9.0
-    elif c == 40:
-        return 19372.0 / 6561.0
-    elif c == 41:
-        return -25360.0 / 2187.0
-    elif c == 42:
-        return 64448.0 / 6561.0
-    elif c == 43:
-        return -212.0 / 729.0
-    elif c == 50:
-        return 9017.0 / 3168.0
-    elif c == 51:
-        return -355.0 / 33.0
-    elif c == 52:
-        return 46732.0 / 5247.0
-    elif c == 53:
-        return 49.0 / 176.0
-    elif c == 54:
-        return -5103.0 / 18656.0
-    elif c == 60:
-        return 35.0 / 384.0
-    elif c == 62:
-        return 500.0 / 1113.0
-    elif c == 63:
-        return 125.0 / 192.0
-    elif c == 64:
-        return -2187.0 / 6784.0
-    elif c == 65:
-        return 11.0 / 84.0
-    else:
-        return 0.0
+def _dp_s1(y, ks, n, h, out) -> void:
+    for i in range(n):
+        out[i] = y[i] + h * (0.0 + 0.2 * ks[i])
+
+
+def _dp_s2(y, ks, n, h, out) -> void:
+    for i in range(n):
+        acc = 0.0 + 3.0 / 40.0 * ks[i] + 9.0 / 40.0 * ks[n + i]
+        out[i] = y[i] + h * acc
+
+
+def _dp_s3(y, ks, n, h, out) -> void:
+    for i in range(n):
+        acc = 0.0 + 44.0 / 45.0 * ks[i] + -56.0 / 15.0 * ks[n + i] + 32.0 / 9.0 * ks[2 * n + i]
+        out[i] = y[i] + h * acc
+
+
+def _dp_s4(y, ks, n, h, out) -> void:
+    for i in range(n):
+        acc = 0.0 + 19372.0 / 6561.0 * ks[i] + -25360.0 / 2187.0 * ks[n + i]
+        acc = acc + 64448.0 / 6561.0 * ks[2 * n + i] + -212.0 / 729.0 * ks[3 * n + i]
+        out[i] = y[i] + h * acc
+
+
+def _dp_s5(y, ks, n, h, out) -> void:
+    for i in range(n):
+        acc = 0.0 + 9017.0 / 3168.0 * ks[i] + -355.0 / 33.0 * ks[n + i]
+        acc = acc + 46732.0 / 5247.0 * ks[2 * n + i] + 49.0 / 176.0 * ks[3 * n + i]
+        acc = acc + -5103.0 / 18656.0 * ks[4 * n + i]
+        out[i] = y[i] + h * acc
+
+
+def _dp_s6(y, ks, n, h, out) -> void:
+    """5th-order weights b_j; b_1 (k2) is 0 and skipped."""
+    for i in range(n):
+        acc = 0.0 + 35.0 / 384.0 * ks[i] + 500.0 / 1113.0 * ks[2 * n + i]
+        acc = acc + 125.0 / 192.0 * ks[3 * n + i] + -2187.0 / 6784.0 * ks[4 * n + i]
+        acc = acc + 11.0 / 84.0 * ks[5 * n + i]
+        out[i] = y[i] + h * acc
 
 
 def dp_stage_state(y, ks, n, stage, h, out) -> void:
-    """State for k_{stage+1}: out = y + h * sum_j a[stage][j] * k_j  (stage 1..5; stage 6 gives the 5th-order solution)."""
-    for i in range(n):
-        acc = 0.0
-        for j in range(stage):
-            acc = acc + _dp_coef(stage, j) * ks[j * n + i]
-        out[i] = y[i] + h * acc
+    """State for k_{stage+1}: out = y + h * sum_j a[stage][j] * k_j  (stage 1..5; stage 6 gives the 5th-order solution).
+
+    Coefficients are unrolled per stage (one dispatch per call, no per-element table lookup).
+    """
+    if stage == 1:
+        _dp_s1(y=y, ks=ks, n=n, h=h, out=mut(out))
+    elif stage == 2:
+        _dp_s2(y=y, ks=ks, n=n, h=h, out=mut(out))
+    elif stage == 3:
+        _dp_s3(y=y, ks=ks, n=n, h=h, out=mut(out))
+    elif stage == 4:
+        _dp_s4(y=y, ks=ks, n=n, h=h, out=mut(out))
+    elif stage == 5:
+        _dp_s5(y=y, ks=ks, n=n, h=h, out=mut(out))
+    elif stage == 6:
+        _dp_s6(y=y, ks=ks, n=n, h=h, out=mut(out))
+    else:
+        for i in range(n):
+            out[i] = y[i]
 
 
 def dp_solution(y, ks, n, h, out) -> void:
     """5th-order solution y_{n+1} from k1..k6. Then evaluate k7 = f(out) into ks[6*n:7*n] (FSAL)."""
-    dp_stage_state(y=y, ks=ks, n=n, stage=6, h=h, out=mut(out))
+    _dp_s6(y=y, ks=ks, n=n, h=h, out=mut(out))
 
 
 def dp_error(ks, n, h, err) -> void:
@@ -134,8 +147,10 @@ def dp_fsal(ks, n) -> void:
 
 
 def dp_error_norm(err, y, y_new, atol, rtol) -> float:
-    """RMS of err_i / (atol + rtol * max(|y_i|, |y_new_i|)); step accepted iff <= 1."""
+    """RMS of err_i / (atol + rtol * max(|y_i|, |y_new_i|)); step accepted iff <= 1. Empty state -> 0."""
     n = len(err)
+    if n == 0:
+        return 0.0
     s = 0.0
     for i in range(n):
         a = y[i]
@@ -160,16 +175,41 @@ def _root5(e) -> float:
     return g
 
 
-def dp_step_factor(err_norm) -> float:
-    """Next-step scale factor = clamp(0.9 * err_norm^(-1/5), 0.2, 5)."""
-    if err_norm < 1e-12:
-        return DP_MAX_FACTOR
-    f = DP_SAFETY / _root5(err_norm)
-    if f < DP_MIN_FACTOR:
+def _dp_finite(x) -> bool:
+    """False for NaN (x != x) and +/-Inf."""
+    if x != x:
+        return False
+    if x > 1.7976931348623157e308 or x < -1.7976931348623157e308:
+        return False
+    return True
+
+
+def dp_step_factor_ex(err_norm, rejected) -> float:
+    """Next-step scale factor = clamp(0.9 * err_norm^(-1/5), 0.2, 5), with step-rejection memory.
+
+    Non-finite err_norm (NaN/Inf, e.g. f blew up) -> DP_MIN_FACTOR so h shrinks instead of becoming NaN.
+    rejected != 0 (the previous attempt was rejected) caps the factor at 1, as scipy's RK45 does.
+    """
+    if not _dp_finite(err_norm):
         return DP_MIN_FACTOR
-    if f > DP_MAX_FACTOR:
-        return DP_MAX_FACTOR
+    f = DP_MAX_FACTOR
+    if err_norm >= 1e-12:
+        f = DP_SAFETY / _root5(err_norm)
+        if not _dp_finite(f):
+            f = DP_MIN_FACTOR
+        if f < DP_MIN_FACTOR:
+            f = DP_MIN_FACTOR
+        if f > DP_MAX_FACTOR:
+            f = DP_MAX_FACTOR
+    if rejected != 0 and f > 1.0:
+        f = 1.0
     return f
+
+
+def dp_step_factor(err_norm) -> float:
+    """Stateless dp_step_factor_ex(err_norm, 0). Callers that retry rejected steps should prefer
+    dp_step_factor_ex with rejected=1 after a rejection (factor capped at 1)."""
+    return dp_step_factor_ex(err_norm=err_norm, rejected=0)
 
 
 # ---- self test: harmonic oscillator y'' = -y, y(0)=1, y'(0)=0 -> y = cos(t) ----
@@ -178,6 +218,15 @@ def dp_step_factor(err_norm) -> float:
 def _f_ho(y, out) -> void:
     out[0] = y[1]
     out[1] = -y[0]
+
+
+def _ho_check(y, tol, code) -> int:
+    """t = 10: cos(10) = -0.8390715290764524, -sin(10) = 0.5440211108893698."""
+    if abs(y[0] + 0.8390715290764524) > tol:
+        return code
+    if abs(y[1] - 0.5440211108893698) > tol:
+        return code + 1
+    return 0
 
 
 def _selftest_rk4() -> int:
@@ -222,6 +271,8 @@ def _selftest_rk45() -> int:
     t = 0.0
     h = 0.1
     steps = 0
+    rejected = 0
+    rej_seen = 0
     while t < 10.0 and steps < 10000:
         steps += 1
         if t + h > 10.0:
@@ -237,19 +288,24 @@ def _selftest_rk45() -> int:
             kk[6 * n + i] = k[i]
         dp_error(ks=kk, n=n, h=h, err=mut(err))
         en = dp_error_norm(err=err, y=y, y_new=yn, atol=1e-10, rtol=1e-10)
+        fac = dp_step_factor_ex(err_norm=en, rejected=rejected)
         if en <= 1.0:
             t = t + h
             for i in range(n):
                 y[i] = yn[i]
             dp_fsal(mut(kk), n)
-        h = h * dp_step_factor(en)
+            rejected = 0
+        else:
+            rej_seen = 1
+            if fac > 1.0:
+                return 12
+            rejected = 1
+        h = h * fac
     if steps >= 10000:
         return 3
-    if abs(y[0] + 0.8390715290764524) > 1e-7:
-        return 4
-    if abs(y[1] - 0.5440211108893698) > 1e-7:
-        return 5
-    return 0
+    if rej_seen == 0:
+        return 11
+    return _ho_check(y, 1e-7, 4)
 
 
 def _energy(q, v) -> float:
@@ -288,12 +344,45 @@ def _selftest_symplectic() -> int:
     return 0
 
 
+def _selftest_factor() -> int:
+    z = 0.0
+    nan = z / z
+    inf = 1.0 / (z + 1e-300) * 1e300
+    f = dp_step_factor(nan)
+    if not _dp_finite(f) or f > 1.0 or f != DP_MIN_FACTOR:
+        return 13
+    f = dp_step_factor(inf)
+    if not _dp_finite(f) or f != DP_MIN_FACTOR:
+        return 14
+    if dp_step_factor_ex(err_norm=nan, rejected=1) != DP_MIN_FACTOR:
+        return 15
+    # tiny error after a rejection: capped at 1 (not 5)
+    if dp_step_factor_ex(err_norm=0.0, rejected=1) != 1.0:
+        return 16
+    if dp_step_factor_ex(err_norm=1e-6, rejected=1) != 1.0:
+        return 17
+    if dp_step_factor(0.0) != DP_MAX_FACTOR:
+        return 18
+    # large error: shrink regardless of rejection state
+    f = dp_step_factor_ex(err_norm=100.0, rejected=1)
+    if f >= 1.0 or f < DP_MIN_FACTOR:
+        return 19
+    # n = 0: empty state has zero error, no division by zero
+    e0: Vec[float] = []
+    if dp_error_norm(err=e0, y=e0, y_new=e0, atol=1e-6, rtol=1e-6) != 0.0:
+        return 20
+    return 0
+
+
 def ode_selftest() -> int:
     """0 on success; nonzero code identifies the failing check."""
     r = _selftest_rk4()
     if r != 0:
         return r
     r = _selftest_rk45()
+    if r != 0:
+        return r
+    r = _selftest_factor()
     if r != 0:
         return r
     return _selftest_symplectic()
