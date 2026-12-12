@@ -1,0 +1,532 @@
+"""pa.particle: allocation-free SPH core (uniform-grid spatial hash, Poly6 / Spiky / viscosity kernels).
+
+Particle state lives in flat `Vec[float]` arrays (structure-of-arrays): pos/vel/acc have 3 floats per
+particle (x,y,z interleaved) so `pos` can be packed to f32 and handed to WebGPU / `.paw` without copying
+per particle. All scratch buffers are caller-preallocated; nothing here allocates.
+
+Per-step recipe (all calls use keyword arguments):
+    spatial_hash_build(pos, n, grid, cells, cell_of)          # cells: len cells+1+n (offsets, then sorted ids)
+    sph_density_pressure(pos, density, pressure, grid, cells, prm)   # or sph_density_pressure_par
+    sph_forces(pos, vel, density, acc, grid, cells, prm)             # or sph_forces_par + acc_unpack
+    symplectic_euler_step(q=pos, v=vel, a=acc, h=dt)    # libpa.ode
+    box_collide(pos, vel, lo, hi, restitution)
+Cell size must be >= the kernel radius h so a 3x3x3 cell neighborhood covers every neighbor.
+"""
+
+from libpa.geom3d import Vec3, vec3_add, vec3_sub, vec3_dot, vec3_length
+from libpa.math3d import vec3_scale
+from libpa.nn import pack_f32_vec
+from libpa.trig import ffloor, fabs_
+from libpa.ode import symplectic_euler_step
+
+SPH_PI = 3.14159265358979323846
+
+
+@struct
+class GridSpec:
+    origin: Vec3
+    cell: float
+    nx: int
+    ny: int
+    nz: int
+
+
+@struct
+class SphParams:
+    mass: float
+    h: float
+    rest_density: float
+    stiffness: float
+    viscosity: float
+    gravity: Vec3
+
+
+def grid_cell_count(grid) -> int:
+    return grid.nx * grid.ny * grid.nz
+
+
+def _p3(a, i) -> Vec3:
+    return Vec3(x=a[3 * i], y=a[3 * i + 1], z=a[3 * i + 2])
+
+
+def _clamp_i(v, lo, hi) -> int:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+def _cell_coord(x, o, cell, n) -> int:
+    return _clamp_i(int(ffloor((x - o) / cell)), 0, n - 1)
+
+
+def _cell_of_point(p, grid) -> int:
+    cx = _cell_coord(x=p.x, o=grid.origin.x, cell=grid.cell, n=grid.nx)
+    cy = _cell_coord(x=p.y, o=grid.origin.y, cell=grid.cell, n=grid.ny)
+    cz = _cell_coord(x=p.z, o=grid.origin.z, cell=grid.cell, n=grid.nz)
+    return (cz * grid.ny + cy) * grid.nx + cx
+
+
+def spatial_hash_build(pos, n, grid, cells, cell_of) -> void:
+    """Counting sort of particles into grid cells in O(N + cells).
+
+    cells layout (len >= cells+1+n): [0 .. nc] = cell start offsets, [nc+1 .. nc+n] = particle ids sorted by cell.
+    cell_of: len >= n scratch. Particles outside the grid are clamped into the border cells.
+    """
+    nc = grid_cell_count(grid)
+    so = nc + 1
+    for c in range(nc + 1):
+        cells[c] = 0
+    for i in range(n):
+        c = _cell_of_point(_p3(pos, i), grid)
+        cell_of[i] = c
+        cells[c + 1] = cells[c + 1] + 1
+    for c in range(nc):
+        cells[c + 1] = cells[c + 1] + cells[c]
+    for i in range(n):
+        c = cell_of[i]
+        cells[so + cells[c]] = i
+        cells[c] = cells[c] + 1
+    # cells[c] now holds the END of cell c; shift back to starts
+    c = nc
+    while c > 0:
+        cells[c] = cells[c - 1]
+        c -= 1
+    cells[0] = 0
+
+
+def neighbors_into(pos, i, radius, grid, cells, out) -> int:
+    """Ids of particles j != i with |pos_j - pos_i| < radius, written to out; returns the count.
+
+    out must hold at least n entries (or the true worst-case neighbor count). Requires radius <= grid.cell.
+    """
+    p = _p3(pos, i)
+    cx = _cell_coord(x=p.x, o=grid.origin.x, cell=grid.cell, n=grid.nx)
+    cy = _cell_coord(x=p.y, o=grid.origin.y, cell=grid.cell, n=grid.ny)
+    cz = _cell_coord(x=p.z, o=grid.origin.z, cell=grid.cell, n=grid.nz)
+    so = grid_cell_count(grid) + 1
+    r2 = radius * radius
+    cnt = 0
+    for o in range(27):
+        x = cx + o % 3 - 1
+        y = cy + (o // 3) % 3 - 1
+        z = cz + o // 9 - 1
+        if x < 0 or x >= grid.nx or y < 0 or y >= grid.ny or z < 0 or z >= grid.nz:
+            continue
+        c = (z * grid.ny + y) * grid.nx + x
+        for k in range(cells[c], cells[c + 1]):
+            j = cells[so + k]
+            d = vec3_sub(_p3(pos, j), p)
+            if j != i and vec3_dot(d, d) < r2:
+                out[cnt] = j
+                cnt += 1
+    return cnt
+
+
+# ---- kernels ----
+
+
+def kernel_poly6(r2, h) -> float:
+    """W = 315/(64 pi h^9) (h^2 - r^2)^3 for r < h (density kernel; integrates to 1)."""
+    h2 = h * h
+    if r2 >= h2:
+        return 0.0
+    d = h2 - r2
+    return 315.0 / (64.0 * SPH_PI * h2 * h2 * h2 * h2 * h) * d * d * d
+
+
+def kernel_spiky(r, h) -> float:
+    """W = 15/(pi h^6) (h - r)^3 for r < h (integrates to 1)."""
+    if r >= h:
+        return 0.0
+    d = h - r
+    h3 = h * h * h
+    return 15.0 / (SPH_PI * h3 * h3) * d * d * d
+
+
+def kernel_spiky_grad_mag(r, h) -> float:
+    """|grad W_spiky| = 45/(pi h^6) (h - r)^2 (the gradient points along -r_hat)."""
+    if r >= h:
+        return 0.0
+    d = h - r
+    h3 = h * h * h
+    return 45.0 / (SPH_PI * h3 * h3) * d * d
+
+
+def kernel_visc_laplacian(r, h) -> float:
+    """Laplacian of the viscosity kernel: 45/(pi h^6) (h - r)."""
+    if r >= h:
+        return 0.0
+    h3 = h * h * h
+    return 45.0 / (SPH_PI * h3 * h3) * (h - r)
+
+
+# ---- SPH ----
+
+
+def _pressure(rho, prm) -> float:
+    p = prm.stiffness * (rho - prm.rest_density)
+    if p < 0.0:
+        return 0.0
+    return p
+
+
+def _density_at(pos=pos, i=i, grid=grid, cells=cells, prm=prm) -> float:
+    """rho_i = sum_j m W_poly6(|r_ij|), self included. Read-only on all containers (safe inside parallel loops)."""
+    p = _p3(pos, i)
+    cx = _cell_coord(x=p.x, o=grid.origin.x, cell=grid.cell, n=grid.nx)
+    cy = _cell_coord(x=p.y, o=grid.origin.y, cell=grid.cell, n=grid.ny)
+    cz = _cell_coord(x=p.z, o=grid.origin.z, cell=grid.cell, n=grid.nz)
+    so = grid_cell_count(grid) + 1
+    rho = prm.mass * kernel_poly6(0.0, prm.h)
+    for o in range(27):
+        x = cx + o % 3 - 1
+        y = cy + (o // 3) % 3 - 1
+        z = cz + o // 9 - 1
+        if x < 0 or x >= grid.nx or y < 0 or y >= grid.ny or z < 0 or z >= grid.nz:
+            continue
+        c = (z * grid.ny + y) * grid.nx + x
+        for k in range(cells[c], cells[c + 1]):
+            j = cells[so + k]
+            d = vec3_sub(_p3(pos, j), p)
+            if j != i:
+                rho = rho + prm.mass * kernel_poly6(vec3_dot(d, d), prm.h)
+    return rho
+
+
+def _accel_at(pos=pos, vel=vel, density=density, i=i, grid=grid, cells=cells, prm=prm) -> Vec3:
+    """Gravity + symmetrized Spiky pressure + Laplacian viscosity acceleration of particle i (read-only inputs)."""
+    p = _p3(pos, i)
+    vi = _p3(vel, i)
+    cx = _cell_coord(x=p.x, o=grid.origin.x, cell=grid.cell, n=grid.nx)
+    cy = _cell_coord(x=p.y, o=grid.origin.y, cell=grid.cell, n=grid.ny)
+    cz = _cell_coord(x=p.z, o=grid.origin.z, cell=grid.cell, n=grid.nz)
+    so = grid_cell_count(grid) + 1
+    pi_p = _pressure(density[i], prm)
+    f = Vec3(x=0.0, y=0.0, z=0.0)
+    for o in range(27):
+        x = cx + o % 3 - 1
+        y = cy + (o // 3) % 3 - 1
+        z = cz + o // 9 - 1
+        if x < 0 or x >= grid.nx or y < 0 or y >= grid.ny or z < 0 or z >= grid.nz:
+            continue
+        c = (z * grid.ny + y) * grid.nx + x
+        for k in range(cells[c], cells[c + 1]):
+            j = cells[so + k]
+            d = vec3_sub(p, _p3(pos, j))
+            r = vec3_length(d)
+            if j == i or r < 1e-12 or r >= prm.h:
+                continue
+            fp = -prm.mass * (pi_p + _pressure(density[j], prm)) / (2.0 * density[j]) * kernel_spiky_grad_mag(r, prm.h)
+            f = vec3_add(f, vec3_scale(d, -fp / r))
+            fv = prm.viscosity * prm.mass * kernel_visc_laplacian(r, prm.h) / density[j]
+            f = vec3_add(f, vec3_scale(vec3_sub(_p3(vel, j), vi), fv))
+    inv = 1.0 / density[i]
+    return Vec3(x=f.x * inv + prm.gravity.x, y=f.y * inv + prm.gravity.y, z=f.z * inv + prm.gravity.z)
+
+
+def sph_density_pressure(pos, density, pressure, grid, cells, prm) -> void:
+    """Single-thread: rho_i = sum_j m W_poly6; p_i = max(0, k (rho_i - rho0))."""
+    n = len(density)
+    for i in range(n):
+        rho = _density_at(pos=pos, i=i, grid=grid, cells=cells, prm=prm)
+        density[i] = rho
+        pressure[i] = _pressure(rho, prm)
+
+
+def sph_density_pressure_par(pos, density, pressure, grid, cells, prm) -> void:
+    """Multi-core version of `sph_density_pressure` (`parallel(n)`); results are bitwise identical."""
+    n = len(density)
+    for i in parallel(n):
+        rho = _density_at(pos=pos, i=i, grid=grid, cells=cells, prm=prm)
+        density[i] = rho
+        pressure[i] = _pressure(rho, prm)
+
+
+def sph_forces(pos, vel, density, acc, grid, cells, prm) -> void:
+    """Single-thread: flat acc (3 floats per particle)."""
+    n = len(density)
+    for i in range(n):
+        a = _accel_at(pos=pos, vel=vel, density=density, i=i, grid=grid, cells=cells, prm=prm)
+        acc[3 * i] = a.x
+        acc[3 * i + 1] = a.y
+        acc[3 * i + 2] = a.z
+
+
+def sph_forces_par(pos, vel, density, acc_v, grid, cells, prm) -> void:
+    """Multi-core: acc_v is `Vec[Vec3]` (parallel loops require writes indexed directly by i); then call `acc_unpack`."""
+    n = len(density)
+    for i in parallel(n):
+        acc_v[i] = _accel_at(pos=pos, vel=vel, density=density, i=i, grid=grid, cells=cells, prm=prm)
+
+
+def acc_unpack(acc_v, acc) -> void:
+    """Copy `Vec[Vec3]` accelerations into the flat 3-per-particle array (O(N), serial)."""
+    for i in range(len(acc_v)):
+        acc[3 * i] = acc_v[i].x
+        acc[3 * i + 1] = acc_v[i].y
+        acc[3 * i + 2] = acc_v[i].z
+
+
+def _clamp_axis(pos, vel, idx, lo, hi, restitution) -> void:
+    q = pos[idx]
+    if q < lo:
+        pos[idx] = lo
+        if vel[idx] < 0.0:
+            vel[idx] = -vel[idx] * restitution
+    elif q > hi:
+        pos[idx] = hi
+        if vel[idx] > 0.0:
+            vel[idx] = -vel[idx] * restitution
+
+
+def box_collide(pos, vel, lo, hi, restitution) -> void:
+    """Clamp particles into the AABB [lo, hi], reflecting the normal velocity with `restitution` in [0, 1]."""
+    n = len(pos) // 3
+    for i in range(n):
+        _clamp_axis(pos=mut(pos), vel=mut(vel), idx=3 * i, lo=lo.x, hi=hi.x, restitution=restitution)
+        _clamp_axis(pos=mut(pos), vel=mut(vel), idx=3 * i + 1, lo=lo.y, hi=hi.y, restitution=restitution)
+        _clamp_axis(pos=mut(pos), vel=mut(vel), idx=3 * i + 2, lo=lo.z, hi=hi.z, restitution=restitution)
+
+
+def particles_pack_f32(pos, dst) -> void:
+    """Append positions as little-endian f32 (3 per particle) to `dst` for WebGPU / `.paw` upload."""
+    pack_f32_vec(pos, mut(dst))
+
+
+# ---- self test ----
+
+
+def _close(a, b, tol) -> bool:
+    return fabs_(a - b) <= tol
+
+
+def _selftest_kernels() -> int:
+    h = 0.7
+    steps = 4000
+    dr = h / float(steps)
+    s6 = 0.0
+    ss = 0.0
+    for k in range(steps):
+        r = (float(k) + 0.5) * dr
+        w = 4.0 * SPH_PI * r * r * dr
+        s6 = s6 + w * kernel_poly6(r * r, h)
+        ss = ss + w * kernel_spiky(r, h)
+    if not _close(s6, 1.0, 1e-3) or not _close(ss, 1.0, 1e-3):
+        return 1
+    # grad is the derivative of W_spiky: -dW/dr
+    r0 = 0.3
+    e = 1e-6
+    num = -(kernel_spiky(r0 + e, h) - kernel_spiky(r0 - e, h)) / (2.0 * e)
+    if not _close(num, kernel_spiky_grad_mag(r0, h), 1e-4):
+        return 2
+    if kernel_poly6(h * h, h) != 0.0 or kernel_visc_laplacian(h, h) != 0.0:
+        return 3
+    return 0
+
+
+def _lcg(s) -> int:
+    return (s * 1103515245 + 12345) & 0x7FFFFFFF
+
+
+def _selftest_grid() -> int:
+    n = 200
+    pos = [0.0] * (3 * n)
+    s = 12345
+    for i in range(3 * n):
+        s = _lcg(s)
+        pos[i] = float(s % 100000) / 100000.0 * 2.0 - 0.5
+    grid = GridSpec(origin=Vec3(x=-0.5, y=-0.5, z=-0.5), cell=0.25, nx=10, ny=10, nz=10)
+    cells = [0] * (1001 + n)
+    cell_of = [0] * n
+    spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    if cells[0] != 0 or cells[1000] != n:
+        return 10
+    seen = [0] * n
+    for k in range(n):
+        seen[cells[1001 + k]] += 1
+    for i in range(n):
+        if seen[i] != 1:
+            return 11
+    out = [0] * n
+    r = 0.25
+    for i in range(n):
+        got = neighbors_into(pos=pos, i=i, radius=r, grid=grid, cells=cells, out=mut(out))
+        want = 0
+        for j in range(n):
+            if j == i:
+                continue
+            d = vec3_sub(_p3(pos, j), _p3(pos, i))
+            if vec3_dot(d, d) < r * r:
+                want += 1
+        if got != want:
+            return 12
+    return 0
+
+
+def _lattice(m, spacing, pos) -> void:
+    idx = 0
+    for z in range(m):
+        for y in range(m):
+            for x in range(m):
+                pos[3 * idx] = float(x) * spacing
+                pos[3 * idx + 1] = float(y) * spacing
+                pos[3 * idx + 2] = float(z) * spacing
+                idx += 1
+
+
+def _selftest_density() -> int:
+    m = 7
+    n = m * m * m
+    sp = 0.1
+    pos = [0.0] * (3 * n)
+    _lattice(m, sp, mut(pos))
+    prm = SphParams(mass=1000.0 * sp * sp * sp, h=2.0 * sp, rest_density=1000.0, stiffness=50.0, viscosity=0.0, gravity=Vec3(x=0.0, y=0.0, z=0.0))
+    grid = GridSpec(origin=Vec3(x=-0.1, y=-0.1, z=-0.1), cell=prm.h, nx=6, ny=6, nz=6)
+    cells = [0] * (217 + n)
+    cell_of = [0] * n
+    spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    density = [0.0] * n
+    pressure = [0.0] * n
+    sph_density_pressure(pos=pos, density=mut(density), pressure=mut(pressure), grid=grid, cells=cells, prm=prm)
+    mid = 3 * m * m + 3 * m + 3
+    if not _close(density[mid] / 1000.0, 1.0, 0.1):
+        return 20
+    # a boundary corner particle has far fewer neighbors -> lower density
+    if not density[0] < density[mid] * 0.7:
+        return 21
+    return 0
+
+
+def _selftest_forces() -> int:
+    sp = 0.1
+    prm = SphParams(mass=1.0, h=0.2, rest_density=1.0, stiffness=1000.0, viscosity=0.0, gravity=Vec3(x=0.0, y=0.0, z=0.0))
+    pos = [0.0, 0.0, 0.0, 0.05, 0.0, 0.0]
+    vel = [0.0] * 6
+    grid = GridSpec(origin=Vec3(x=-0.4, y=-0.4, z=-0.4), cell=0.2, nx=4, ny=4, nz=4)
+    cells = [0] * 67
+    cell_of = [0] * 2
+    spatial_hash_build(pos=pos, n=2, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    density = [0.0] * 2
+    pressure = [0.0] * 2
+    acc = [0.0] * 6
+    sph_density_pressure(pos=pos, density=mut(density), pressure=mut(pressure), grid=grid, cells=cells, prm=prm)
+    sph_forces(pos=pos, vel=vel, density=density, acc=mut(acc), grid=grid, cells=cells, prm=prm)
+    # compressed pair repels along x with equal and opposite acceleration; no y/z component
+    if not (acc[0] < 0.0 and acc[3] > 0.0):
+        return 30
+    if not _close(acc[0] + acc[3], 0.0, 1e-9) or not _close(acc[1], 0.0, 1e-12) or not _close(acc[5], 0.0, 1e-12):
+        return 31
+    # viscosity drags velocities together
+    prm2 = SphParams(mass=1.0, h=0.2, rest_density=1.0, stiffness=0.0, viscosity=0.5, gravity=Vec3(x=0.0, y=0.0, z=0.0))
+    vel[0] = 1.0
+    sph_forces(pos=pos, vel=vel, density=density, acc=mut(acc), grid=grid, cells=cells, prm=prm2)
+    if not (acc[0] < 0.0 and acc[3] > 0.0):
+        return 32
+    return 0
+
+
+def _selftest_sim() -> int:
+    m = 5
+    n = m * m * m
+    sp = 0.1
+    pos = [0.0] * (3 * n)
+    vel = [0.0] * (3 * n)
+    acc = [0.0] * (3 * n)
+    _lattice(m, sp, mut(pos))
+    for i in range(n):
+        pos[3 * i] = pos[3 * i] + 0.05
+        pos[3 * i + 1] = pos[3 * i + 1] + 0.3
+        pos[3 * i + 2] = pos[3 * i + 2] + 0.05
+    prm = SphParams(mass=1000.0 * sp * sp * sp, h=2.0 * sp, rest_density=1000.0, stiffness=30.0, viscosity=0.3, gravity=Vec3(x=0.0, y=-9.81, z=0.0))
+    grid = GridSpec(origin=Vec3(x=0.0, y=0.0, z=0.0), cell=prm.h, nx=3, ny=8, nz=3)
+    ncell = grid_cell_count(grid)
+    cells = [0] * (ncell + 1 + n)
+    cell_of = [0] * n
+    density = [0.0] * n
+    pressure = [0.0] * n
+    lo = Vec3(x=0.0, y=0.0, z=0.0)
+    hi = Vec3(x=0.6, y=1.6, z=0.6)
+    y0 = 0.0
+    for i in range(n):
+        y0 = y0 + pos[3 * i + 1]
+    dt = 0.002
+    for _ in range(300):
+        spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+        sph_density_pressure(pos=pos, density=mut(density), pressure=mut(pressure), grid=grid, cells=cells, prm=prm)
+        sph_forces(pos=pos, vel=vel, density=density, acc=mut(acc), grid=grid, cells=cells, prm=prm)
+        symplectic_euler_step(q=mut(pos), v=mut(vel), a=acc, h=dt)
+        box_collide(pos=mut(pos), vel=mut(vel), lo=lo, hi=hi, restitution=0.3)
+    y1 = 0.0
+    for i in range(3 * n):
+        if not (pos[i] == pos[i]) or fabs_(pos[i]) > 10.0:
+            return 40
+    for i in range(n):
+        y1 = y1 + pos[3 * i + 1]
+    if not y1 < y0 - 0.01 * float(n):
+        return 41
+    if y1 < 0.0:
+        return 42
+    return 0
+
+
+def _selftest_parallel() -> int:
+    m = 9
+    n = m * m * m
+    sp = 0.1
+    pos = [0.0] * (3 * n)
+    vel = [0.0] * (3 * n)
+    _lattice(m, sp, mut(pos))
+    sd = 99
+    for i in range(3 * n):
+        sd = _lcg(sd)
+        pos[i] = pos[i] + (float(sd % 1000) / 1000.0 - 0.5) * 0.04
+        sd = _lcg(sd)
+        vel[i] = float(sd % 1000) / 1000.0 - 0.5
+    prm = SphParams(mass=1000.0 * sp * sp * sp, h=2.0 * sp, rest_density=1000.0, stiffness=30.0, viscosity=0.3, gravity=Vec3(x=0.0, y=-9.81, z=0.0))
+    grid = GridSpec(origin=Vec3(x=-0.2, y=-0.2, z=-0.2), cell=prm.h, nx=6, ny=6, nz=6)
+    cells = [0] * (grid_cell_count(grid) + 1 + n)
+    cell_of = [0] * n
+    spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    d1 = [0.0] * n
+    p1 = [0.0] * n
+    d2 = [0.0] * n
+    p2 = [0.0] * n
+    sph_density_pressure(pos=pos, density=mut(d1), pressure=mut(p1), grid=grid, cells=cells, prm=prm)
+    sph_density_pressure_par(pos=pos, density=mut(d2), pressure=mut(p2), grid=grid, cells=cells, prm=prm)
+    for i in range(n):
+        if d1[i] != d2[i] or p1[i] != p2[i]:
+            return 50
+    a1 = [0.0] * (3 * n)
+    a2 = [0.0] * (3 * n)
+    av: Vec[Vec3] = []
+    for i in range(n):
+        av.append(Vec3(x=0.0, y=0.0, z=0.0))
+    sph_forces(pos=pos, vel=vel, density=d1, acc=mut(a1), grid=grid, cells=cells, prm=prm)
+    sph_forces_par(pos=pos, vel=vel, density=d1, acc_v=mut(av), grid=grid, cells=cells, prm=prm)
+    acc_unpack(av, mut(a2))
+    for i in range(3 * n):
+        if a1[i] != a2[i]:
+            return 51
+    return 0
+
+
+def particle_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _selftest_kernels()
+    if r != 0:
+        return r
+    r = _selftest_grid()
+    if r != 0:
+        return r
+    r = _selftest_density()
+    if r != 0:
+        return r
+    r = _selftest_forces()
+    if r != 0:
+        return r
+    r = _selftest_sim()
+    if r != 0:
+        return r
+    return _selftest_parallel()

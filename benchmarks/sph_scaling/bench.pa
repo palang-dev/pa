@@ -1,0 +1,81 @@
+"""SPH step scaling: single-thread vs parallel(n) for density+force passes (libpa.particle).
+
+Build/run: pac_mini build --backend fast --stdlib pa_lang/stdlib -o sph_bench benchmarks/sph_scaling/bench.pa && ./sph_bench
+Prints, per particle count: N, serial ms/step, parallel ms/step, speedup, and 0 if both results are bit-identical.
+"""
+from libpa.geom3d import Vec3
+from libpa.particle import GridSpec, SphParams, grid_cell_count, spatial_hash_build, sph_density_pressure, sph_density_pressure_par, sph_forces, sph_forces_par, acc_unpack
+from libpa.time import now_ns, elapsed_ms
+
+
+def _fill_jittered_lattice(m, pos, vel) -> void:
+    sp = 0.1
+    s = 7
+    idx = 0
+    for z in range(m):
+        for y in range(m):
+            for x in range(m):
+                s = (s * 1103515245 + 12345) & 0x7FFFFFFF
+                pos[3 * idx] = float(x) * sp + (float(s % 1000) / 1000.0 - 0.5) * 0.03
+                pos[3 * idx + 1] = float(y) * sp + (float((s >> 10) % 1000) / 1000.0 - 0.5) * 0.03
+                pos[3 * idx + 2] = float(z) * sp + (float((s >> 20) % 1000) / 1000.0 - 0.5) * 0.03
+                vel[3 * idx] = float(s % 7) * 0.1
+                idx += 1
+
+
+def _count_diff(a, b) -> int:
+    bad = 0
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            bad += 1
+    return bad
+
+
+def bench(m, reps) -> int:
+    n = m * m * m
+    sp = 0.1
+    pos = [0.0] * (3 * n)
+    vel = [0.0] * (3 * n)
+    _fill_jittered_lattice(m, mut(pos), mut(vel))
+    prm = SphParams(mass=1000.0 * sp * sp * sp, h=2.0 * sp, rest_density=1000.0, stiffness=30.0, viscosity=0.3, gravity=Vec3(x=0.0, y=-9.81, z=0.0))
+    g = m // 2 + 2
+    grid = GridSpec(origin=Vec3(x=-0.2, y=-0.2, z=-0.2), cell=prm.h, nx=g, ny=g, nz=g)
+    cells = [0] * (grid_cell_count(grid) + 1 + n)
+    cell_of = [0] * n
+    spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    d1 = [0.0] * n
+    p1 = [0.0] * n
+    a1 = [0.0] * (3 * n)
+    a2 = [0.0] * (3 * n)
+    av: Vec[Vec3] = []
+    for i in range(n):
+        av.append(Vec3(x=0.0, y=0.0, z=0.0))
+    t0 = now_ns()
+    for _ in range(reps):
+        sph_density_pressure(pos=pos, density=mut(d1), pressure=mut(p1), grid=grid, cells=cells, prm=prm)
+        sph_forces(pos=pos, vel=vel, density=d1, acc=mut(a1), grid=grid, cells=cells, prm=prm)
+    t1 = now_ns()
+    d2 = [0.0] * n
+    p2 = [0.0] * n
+    for _ in range(reps):
+        sph_density_pressure_par(pos=pos, density=mut(d2), pressure=mut(p2), grid=grid, cells=cells, prm=prm)
+        sph_forces_par(pos=pos, vel=vel, density=d2, acc_v=mut(av), grid=grid, cells=cells, prm=prm)
+        acc_unpack(av, mut(a2))
+    t2 = now_ns()
+    bad = _count_diff(d1, d2) + _count_diff(a1, a2)
+    ser = elapsed_ms(t0, t1) / float(reps)
+    par = elapsed_ms(t1, t2) / float(reps)
+    print(n)
+    print(ser)
+    print(par)
+    print(ser / par)
+    print(bad)
+    return bad
+
+
+def main() -> int:
+    bad = bench(10, 20)
+    bad = bad + bench(16, 10)
+    bad = bad + bench(25, 4)
+    bad = bad + bench(32, 3)
+    return bad
