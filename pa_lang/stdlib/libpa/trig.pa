@@ -1,0 +1,94 @@
+"""Zero-libc trigonometry for the fast backend: fsin/fcos/ftan/fatan/fatan2/fasin/facos, ffloor, fabs_."""
+
+TRIG_PI = 3.14159265358979323846
+TRIG_TAU = 6.28318530717958647692
+TRIG_HALF_PI = 1.57079632679489661923
+
+
+def fabs_(x) -> float:
+    if x < 0.0:
+        return -x
+    return x
+
+
+def ffloor(x) -> float:
+    n = float(int(x))
+    if n > x:
+        return n - 1.0
+    return n
+
+
+def _wrap_pi(x) -> float:
+    """Reduce x to [-pi, pi]."""
+    r = x - float(int(x * 0.15915494309189535)) * TRIG_TAU
+    if r > TRIG_PI:
+        r = r - TRIG_TAU
+    if r < -TRIG_PI:
+        r = r + TRIG_TAU
+    return r
+
+
+def fsin(x) -> float:
+    """sin(x), abs error < 1e-12 on [-pi, pi]."""
+    r = _wrap_pi(x)
+    if r > TRIG_HALF_PI:
+        r = TRIG_PI - r
+    if r < -TRIG_HALF_PI:
+        r = -TRIG_PI - r
+    r2 = r * r
+    s = 1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362880.0 + r2 * (-1.0 / 39916800.0 + r2 * (1.0 / 6227020800.0 + r2 * (-1.0 / 1307674368000.0)))))))
+    return r * s
+
+
+def fcos(x) -> float:
+    return fsin(x + TRIG_HALF_PI)
+
+
+def ftan(x) -> float:
+    return fsin(x) / fcos(x)
+
+
+def fatan(x) -> float:
+    """atan(x) in (-pi/2, pi/2) via double half-angle reduction + Taylor."""
+    neg = x < 0.0
+    a = fabs_(x)
+    inv = a > 1.0
+    if inv:
+        a = 1.0 / a
+    a = a / (1.0 + sqrt(1.0 + a * a))
+    a = a / (1.0 + sqrt(1.0 + a * a))
+    a2 = a * a
+    t = a * (1.0 + a2 * (-1.0 / 3.0 + a2 * (1.0 / 5.0 + a2 * (-1.0 / 7.0 + a2 * (1.0 / 9.0 + a2 * (-1.0 / 11.0 + a2 * (1.0 / 13.0)))))))
+    t = t * 4.0
+    if inv:
+        t = TRIG_HALF_PI - t
+    if neg:
+        return -t
+    return t
+
+
+def fatan2(y, x) -> float:
+    if x > 0.0:
+        return fatan(y / x)
+    if x < 0.0:
+        if y >= 0.0:
+            return fatan(y / x) + TRIG_PI
+        return fatan(y / x) - TRIG_PI
+    if y > 0.0:
+        return TRIG_HALF_PI
+    if y < 0.0:
+        return -TRIG_HALF_PI
+    return 0.0
+
+
+def fasin(x) -> float:
+    v = x
+    if v > 1.0:
+        v = 1.0
+    if v < -1.0:
+        v = -1.0
+    return fatan2(v, sqrt(1.0 - v * v))
+
+
+def facos(x) -> float:
+    return TRIG_HALF_PI - fasin(x)

@@ -1,0 +1,621 @@
+"""pa.math3d: zero-libc vec4/mat3/mat4 (column-major, GL/WebGPU layout) and quaternions.
+
+Memory order of Mat4 fields: m00,m01,m02,m03 (column 0), m10.. (column 1), ... m33.
+mCR = column C, row R. Quat is (x, y, z, w). Euler angles are aerospace ZYX (roll=x, pitch=y, yaw=z).
+"""
+from libpa.geom3d import Vec3, vec3_add, vec3_sub, vec3_dot, vec3_cross, vec3_length, vec3_normalize
+from libpa.trig import fsin, fcos, ftan, fatan2, fasin, facos, fabs_
+
+@inline
+def vec3_scale(a, s) -> Vec3:
+    return Vec3(x=a.x * s, y=a.y * s, z=a.z * s)
+
+
+@inline
+def vec3_neg(a) -> Vec3:
+    return Vec3(x=-a.x, y=-a.y, z=-a.z)
+
+
+@inline
+def vec3_lerp(a, b, t) -> Vec3:
+    return Vec3(x=a.x + (b.x - a.x) * t, y=a.y + (b.y - a.y) * t, z=a.z + (b.z - a.z) * t)
+
+
+def vec3_norm(a) -> float:
+    return vec3_length(a)
+
+
+@struct
+class Vec4:
+    x: float
+    y: float
+    z: float
+    w: float
+
+
+@inline
+def vec4_add(a, b) -> Vec4:
+    return Vec4(x=a.x + b.x, y=a.y + b.y, z=a.z + b.z, w=a.w + b.w)
+
+
+@inline
+def vec4_sub(a, b) -> Vec4:
+    return Vec4(x=a.x - b.x, y=a.y - b.y, z=a.z - b.z, w=a.w - b.w)
+
+
+@inline
+def vec4_scale(a, s) -> Vec4:
+    return Vec4(x=a.x * s, y=a.y * s, z=a.z * s, w=a.w * s)
+
+
+@inline
+def vec4_dot(a, b) -> float:
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+
+
+def vec4_norm(a) -> float:
+    return sqrt(vec4_dot(a, a))
+
+@struct
+class Mat3:
+    m00: float
+    m01: float
+    m02: float
+    m10: float
+    m11: float
+    m12: float
+    m20: float
+    m21: float
+    m22: float
+
+
+def mat3_identity() -> Mat3:
+    return Mat3(m00=1.0, m01=0.0, m02=0.0, m10=0.0, m11=1.0, m12=0.0, m20=0.0, m21=0.0, m22=1.0)
+
+
+def mat3_mul(a, b) -> Mat3:
+    return Mat3(m00=a.m00 * b.m00 + a.m10 * b.m01 + a.m20 * b.m02, m01=a.m01 * b.m00 + a.m11 * b.m01 + a.m21 * b.m02, m02=a.m02 * b.m00 + a.m12 * b.m01 + a.m22 * b.m02, m10=a.m00 * b.m10 + a.m10 * b.m11 + a.m20 * b.m12, m11=a.m01 * b.m10 + a.m11 * b.m11 + a.m21 * b.m12, m12=a.m02 * b.m10 + a.m12 * b.m11 + a.m22 * b.m12, m20=a.m00 * b.m20 + a.m10 * b.m21 + a.m20 * b.m22, m21=a.m01 * b.m20 + a.m11 * b.m21 + a.m21 * b.m22, m22=a.m02 * b.m20 + a.m12 * b.m21 + a.m22 * b.m22)
+
+
+def mat3_transpose(a) -> Mat3:
+    return Mat3(m00=a.m00, m01=a.m10, m02=a.m20, m10=a.m01, m11=a.m11, m12=a.m21, m20=a.m02, m21=a.m12, m22=a.m22)
+
+def mat3_mul_vec3(a, v) -> Vec3:
+    return Vec3(
+        x=a.m00 * v.x + a.m10 * v.y + a.m20 * v.z,
+        y=a.m01 * v.x + a.m11 * v.y + a.m21 * v.z,
+        z=a.m02 * v.x + a.m12 * v.y + a.m22 * v.z,
+    )
+
+
+def mat3_det(a) -> float:
+    return (
+        a.m00 * (a.m11 * a.m22 - a.m21 * a.m12)
+        - a.m10 * (a.m01 * a.m22 - a.m21 * a.m02)
+        + a.m20 * (a.m01 * a.m12 - a.m11 * a.m02)
+    )
+
+
+def mat3_inverse(a) -> Mat3:
+    """Inverse via adjugate; returns identity if singular (|det| < 1e-300)."""
+    d = mat3_det(a)
+    if fabs_(d) < 1e-300:
+        return mat3_identity()
+    i = 1.0 / d
+    return Mat3(
+        m00=(a.m11 * a.m22 - a.m21 * a.m12) * i,
+        m01=(a.m21 * a.m02 - a.m01 * a.m22) * i,
+        m02=(a.m01 * a.m12 - a.m11 * a.m02) * i,
+        m10=(a.m20 * a.m12 - a.m10 * a.m22) * i,
+        m11=(a.m00 * a.m22 - a.m20 * a.m02) * i,
+        m12=(a.m10 * a.m02 - a.m00 * a.m12) * i,
+        m20=(a.m10 * a.m21 - a.m20 * a.m11) * i,
+        m21=(a.m20 * a.m01 - a.m00 * a.m21) * i,
+        m22=(a.m00 * a.m11 - a.m10 * a.m01) * i,
+    )
+
+
+def mat3_diag(x, y, z) -> Mat3:
+    return Mat3(m00=x, m01=0.0, m02=0.0, m10=0.0, m11=y, m12=0.0, m20=0.0, m21=0.0, m22=z)
+
+
+@struct
+class Mat4:
+    m00: float
+    m01: float
+    m02: float
+    m03: float
+    m10: float
+    m11: float
+    m12: float
+    m13: float
+    m20: float
+    m21: float
+    m22: float
+    m23: float
+    m30: float
+    m31: float
+    m32: float
+    m33: float
+
+
+def mat4_identity() -> Mat4:
+    return Mat4(m00=1.0, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=1.0, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=1.0, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_mul(a, b) -> Mat4:
+    """a * b (apply b first, then a)."""
+    return Mat4(
+        m00=a.m00 * b.m00 + a.m10 * b.m01 + a.m20 * b.m02 + a.m30 * b.m03,
+        m01=a.m01 * b.m00 + a.m11 * b.m01 + a.m21 * b.m02 + a.m31 * b.m03,
+        m02=a.m02 * b.m00 + a.m12 * b.m01 + a.m22 * b.m02 + a.m32 * b.m03,
+        m03=a.m03 * b.m00 + a.m13 * b.m01 + a.m23 * b.m02 + a.m33 * b.m03,
+        m10=a.m00 * b.m10 + a.m10 * b.m11 + a.m20 * b.m12 + a.m30 * b.m13,
+        m11=a.m01 * b.m10 + a.m11 * b.m11 + a.m21 * b.m12 + a.m31 * b.m13,
+        m12=a.m02 * b.m10 + a.m12 * b.m11 + a.m22 * b.m12 + a.m32 * b.m13,
+        m13=a.m03 * b.m10 + a.m13 * b.m11 + a.m23 * b.m12 + a.m33 * b.m13,
+        m20=a.m00 * b.m20 + a.m10 * b.m21 + a.m20 * b.m22 + a.m30 * b.m23,
+        m21=a.m01 * b.m20 + a.m11 * b.m21 + a.m21 * b.m22 + a.m31 * b.m23,
+        m22=a.m02 * b.m20 + a.m12 * b.m21 + a.m22 * b.m22 + a.m32 * b.m23,
+        m23=a.m03 * b.m20 + a.m13 * b.m21 + a.m23 * b.m22 + a.m33 * b.m23,
+        m30=a.m00 * b.m30 + a.m10 * b.m31 + a.m20 * b.m32 + a.m30 * b.m33,
+        m31=a.m01 * b.m30 + a.m11 * b.m31 + a.m21 * b.m32 + a.m31 * b.m33,
+        m32=a.m02 * b.m30 + a.m12 * b.m31 + a.m22 * b.m32 + a.m32 * b.m33,
+        m33=a.m03 * b.m30 + a.m13 * b.m31 + a.m23 * b.m32 + a.m33 * b.m33,
+    )
+
+
+def mat4_transpose(a) -> Mat4:
+    return Mat4(m00=a.m00, m01=a.m10, m02=a.m20, m03=a.m30, m10=a.m01, m11=a.m11, m12=a.m21, m13=a.m31, m20=a.m02, m21=a.m12, m22=a.m22, m23=a.m32, m30=a.m03, m31=a.m13, m32=a.m23, m33=a.m33)
+
+def mat4_mul_vec4(a, v) -> Vec4:
+    return Vec4(
+        x=a.m00 * v.x + a.m10 * v.y + a.m20 * v.z + a.m30 * v.w,
+        y=a.m01 * v.x + a.m11 * v.y + a.m21 * v.z + a.m31 * v.w,
+        z=a.m02 * v.x + a.m12 * v.y + a.m22 * v.z + a.m32 * v.w,
+        w=a.m03 * v.x + a.m13 * v.y + a.m23 * v.z + a.m33 * v.w,
+    )
+
+
+def mat4_transform_point(a, p) -> Vec3:
+    """Affine transform of a point (w=1), with perspective divide when w != 1."""
+    x = a.m00 * p.x + a.m10 * p.y + a.m20 * p.z + a.m30
+    y = a.m01 * p.x + a.m11 * p.y + a.m21 * p.z + a.m31
+    z = a.m02 * p.x + a.m12 * p.y + a.m22 * p.z + a.m32
+    w = a.m03 * p.x + a.m13 * p.y + a.m23 * p.z + a.m33
+    if w != 1.0 and w != 0.0:
+        iw = 1.0 / w
+        return Vec3(x=x * iw, y=y * iw, z=z * iw)
+    return Vec3(x=x, y=y, z=z)
+
+
+def mat4_transform_dir(a, d) -> Vec3:
+    return Vec3(
+        x=a.m00 * d.x + a.m10 * d.y + a.m20 * d.z,
+        y=a.m01 * d.x + a.m11 * d.y + a.m21 * d.z,
+        z=a.m02 * d.x + a.m12 * d.y + a.m22 * d.z,
+    )
+
+
+def mat4_translate(t) -> Mat4:
+    return Mat4(m00=1.0, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=1.0, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=1.0, m23=0.0, m30=t.x, m31=t.y, m32=t.z, m33=1.0)
+
+
+def mat4_scale(s) -> Mat4:
+    return Mat4(m00=s.x, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=s.y, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=s.z, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_rotate_x(a) -> Mat4:
+    c = fcos(a)
+    s = fsin(a)
+    return Mat4(m00=1.0, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=c, m12=s, m13=0.0, m20=0.0, m21=-s, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_rotate_y(a) -> Mat4:
+    c = fcos(a)
+    s = fsin(a)
+    return Mat4(m00=c, m01=0.0, m02=-s, m03=0.0, m10=0.0, m11=1.0, m12=0.0, m13=0.0, m20=s, m21=0.0, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_rotate_z(a) -> Mat4:
+    c = fcos(a)
+    s = fsin(a)
+    return Mat4(m00=c, m01=s, m02=0.0, m03=0.0, m10=-s, m11=c, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=1.0, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_from_mat3(r) -> Mat4:
+    return Mat4(m00=r.m00, m01=r.m01, m02=r.m02, m03=0.0, m10=r.m10, m11=r.m11, m12=r.m12, m13=0.0, m20=r.m20, m21=r.m21, m22=r.m22, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+
+
+def mat4_to_mat3(a) -> Mat3:
+    return Mat3(m00=a.m00, m01=a.m01, m02=a.m02, m10=a.m10, m11=a.m11, m12=a.m12, m20=a.m20, m21=a.m21, m22=a.m22)
+
+
+def mat4_det(a) -> float:
+    s0 = a.m00 * a.m11 - a.m10 * a.m01
+    s1 = a.m00 * a.m21 - a.m20 * a.m01
+    s2 = a.m00 * a.m31 - a.m30 * a.m01
+    s3 = a.m10 * a.m21 - a.m20 * a.m11
+    s4 = a.m10 * a.m31 - a.m30 * a.m11
+    s5 = a.m20 * a.m31 - a.m30 * a.m21
+    c5 = a.m22 * a.m33 - a.m32 * a.m23
+    c4 = a.m12 * a.m33 - a.m32 * a.m13
+    c3 = a.m12 * a.m23 - a.m22 * a.m13
+    c2 = a.m02 * a.m33 - a.m32 * a.m03
+    c1 = a.m02 * a.m23 - a.m22 * a.m03
+    c0 = a.m02 * a.m13 - a.m12 * a.m03
+    return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+
+
+def mat4_inverse(a) -> Mat4:
+    """General 4x4 inverse (2x2 sub-determinant method); identity if singular."""
+    s0 = a.m00 * a.m11 - a.m10 * a.m01
+    s1 = a.m00 * a.m21 - a.m20 * a.m01
+    s2 = a.m00 * a.m31 - a.m30 * a.m01
+    s3 = a.m10 * a.m21 - a.m20 * a.m11
+    s4 = a.m10 * a.m31 - a.m30 * a.m11
+    s5 = a.m20 * a.m31 - a.m30 * a.m21
+    c5 = a.m22 * a.m33 - a.m32 * a.m23
+    c4 = a.m12 * a.m33 - a.m32 * a.m13
+    c3 = a.m12 * a.m23 - a.m22 * a.m13
+    c2 = a.m02 * a.m33 - a.m32 * a.m03
+    c1 = a.m02 * a.m23 - a.m22 * a.m03
+    c0 = a.m02 * a.m13 - a.m12 * a.m03
+    d = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
+    if fabs_(d) < 1e-300:
+        return mat4_identity()
+    i = 1.0 / d
+    return Mat4(
+        m00=(a.m11 * c5 - a.m21 * c4 + a.m31 * c3) * i,
+        m01=(-a.m01 * c5 + a.m21 * c2 - a.m31 * c1) * i,
+        m02=(a.m01 * c4 - a.m11 * c2 + a.m31 * c0) * i,
+        m03=(-a.m01 * c3 + a.m11 * c1 - a.m21 * c0) * i,
+        m10=(-a.m10 * c5 + a.m20 * c4 - a.m30 * c3) * i,
+        m11=(a.m00 * c5 - a.m20 * c2 + a.m30 * c1) * i,
+        m12=(-a.m00 * c4 + a.m10 * c2 - a.m30 * c0) * i,
+        m13=(a.m00 * c3 - a.m10 * c1 + a.m20 * c0) * i,
+        m20=(a.m13 * s5 - a.m23 * s4 + a.m33 * s3) * i,
+        m21=(-a.m03 * s5 + a.m23 * s2 - a.m33 * s1) * i,
+        m22=(a.m03 * s4 - a.m13 * s2 + a.m33 * s0) * i,
+        m23=(-a.m03 * s3 + a.m13 * s1 - a.m23 * s0) * i,
+        m30=(-a.m12 * s5 + a.m22 * s4 - a.m32 * s3) * i,
+        m31=(a.m02 * s5 - a.m22 * s2 + a.m32 * s1) * i,
+        m32=(-a.m02 * s4 + a.m12 * s2 - a.m32 * s0) * i,
+        m33=(a.m02 * s3 - a.m12 * s1 + a.m22 * s0) * i,
+    )
+
+
+# ---- projection / camera (right-handed, camera looks down -Z) ----
+
+
+def mat4_perspective(fovy, aspect, near, far) -> Mat4:
+    """OpenGL clip space, z in [-1, 1]. fovy in radians."""
+    f = 1.0 / ftan(fovy * 0.5)
+    nf = 1.0 / (near - far)
+    return Mat4(m00=f / aspect, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=f, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=(far + near) * nf, m23=-1.0, m30=0.0, m31=0.0, m32=2.0 * far * near * nf, m33=0.0)
+
+
+def mat4_perspective_zo(fovy, aspect, near, far) -> Mat4:
+    """WebGPU/Vulkan/D3D clip depth, z in [0, 1]."""
+    f = 1.0 / ftan(fovy * 0.5)
+    nf = 1.0 / (near - far)
+    return Mat4(m00=f / aspect, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=f, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=far * nf, m23=-1.0, m30=0.0, m31=0.0, m32=far * near * nf, m33=0.0)
+
+
+def mat4_ortho(left, right, bottom, top, near, far) -> Mat4:
+    """OpenGL clip space, z in [-1, 1]."""
+    rl = 1.0 / (right - left)
+    tb = 1.0 / (top - bottom)
+    fn = 1.0 / (far - near)
+    return Mat4(m00=2.0 * rl, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=2.0 * tb, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=-2.0 * fn, m23=0.0, m30=-(right + left) * rl, m31=-(top + bottom) * tb, m32=-(far + near) * fn, m33=1.0)
+
+
+def mat4_ortho_zo(left, right, bottom, top, near, far) -> Mat4:
+    """WebGPU clip depth, z in [0, 1]."""
+    rl = 1.0 / (right - left)
+    tb = 1.0 / (top - bottom)
+    fn = 1.0 / (far - near)
+    return Mat4(m00=2.0 * rl, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=2.0 * tb, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=-fn, m23=0.0, m30=-(right + left) * rl, m31=-(top + bottom) * tb, m32=-near * fn, m33=1.0)
+
+
+def mat4_look_at(eye, center, up) -> Mat4:
+    f = vec3_normalize(vec3_sub(center, eye))
+    s = vec3_normalize(vec3_cross(f, up))
+    u = vec3_cross(s, f)
+    return Mat4(m00=s.x, m01=u.x, m02=-f.x, m03=0.0, m10=s.y, m11=u.y, m12=-f.y, m13=0.0, m20=s.z, m21=u.z, m22=-f.z, m23=0.0, m30=-vec3_dot(s, eye), m31=-vec3_dot(u, eye), m32=vec3_dot(f, eye), m33=1.0)
+
+
+# ---- quaternion (x, y, z, w) ----
+
+
+@struct
+class Quat:
+    x: float
+    y: float
+    z: float
+    w: float
+
+
+def quat_identity() -> Quat:
+    return Quat(x=0.0, y=0.0, z=0.0, w=1.0)
+
+
+@inline
+def quat_dot(a, b) -> float:
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+
+
+@inline
+def quat_conj(q) -> Quat:
+    return Quat(x=-q.x, y=-q.y, z=-q.z, w=q.w)
+
+
+def quat_norm(q) -> float:
+    return sqrt(quat_dot(q, q))
+
+
+def quat_normalize(q) -> Quat:
+    n = quat_norm(q)
+    if n < 1e-300:
+        return quat_identity()
+    i = 1.0 / n
+    return Quat(x=q.x * i, y=q.y * i, z=q.z * i, w=q.w * i)
+
+
+def quat_mul(a, b) -> Quat:
+    """Hamilton product a*b (apply b first, then a)."""
+    return Quat(
+        x=a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y=a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z=a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w=a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    )
+
+
+def quat_from_axis_angle(axis, angle) -> Quat:
+    n = vec3_normalize(axis)
+    h = angle * 0.5
+    s = fsin(h)
+    return Quat(x=n.x * s, y=n.y * s, z=n.z * s, w=fcos(h))
+
+
+def quat_rotate(q, v) -> Vec3:
+    """Rotate v by unit quaternion q: v + 2w(u x v) + 2 u x (u x v)."""
+    u = Vec3(x=q.x, y=q.y, z=q.z)
+    t = vec3_scale(vec3_cross(u, v), 2.0)
+    return vec3_add(vec3_add(v, vec3_scale(t, q.w)), vec3_cross(u, t))
+
+
+def quat_from_euler(roll, pitch, yaw) -> Quat:
+    """Aerospace ZYX: q = qz(yaw) * qy(pitch) * qx(roll)."""
+    cr = fcos(roll * 0.5)
+    sr = fsin(roll * 0.5)
+    cp = fcos(pitch * 0.5)
+    sp = fsin(pitch * 0.5)
+    cy = fcos(yaw * 0.5)
+    sy = fsin(yaw * 0.5)
+    return Quat(
+        x=sr * cp * cy - cr * sp * sy,
+        y=cr * sp * cy + sr * cp * sy,
+        z=cr * cp * sy - sr * sp * cy,
+        w=cr * cp * cy + sr * sp * sy,
+    )
+
+
+def quat_to_euler(q) -> Vec3:
+    """Returns Vec3(roll=x, pitch=y, yaw=z); pitch clamped at the +-90 deg gimbal pole."""
+    sinp = 2.0 * (q.w * q.y - q.z * q.x)
+    roll = fatan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+    pitch = fasin(sinp)
+    yaw = fatan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    return Vec3(x=roll, y=pitch, z=yaw)
+
+
+def quat_to_mat3(q) -> Mat3:
+    xx = q.x * q.x
+    yy = q.y * q.y
+    zz = q.z * q.z
+    xy = q.x * q.y
+    xz = q.x * q.z
+    yz = q.y * q.z
+    wx = q.w * q.x
+    wy = q.w * q.y
+    wz = q.w * q.z
+    return Mat3(
+        m00=1.0 - 2.0 * (yy + zz), m01=2.0 * (xy + wz), m02=2.0 * (xz - wy),
+        m10=2.0 * (xy - wz), m11=1.0 - 2.0 * (xx + zz), m12=2.0 * (yz + wx),
+        m20=2.0 * (xz + wy), m21=2.0 * (yz - wx), m22=1.0 - 2.0 * (xx + yy),
+    )
+
+
+def quat_to_mat4(q) -> Mat4:
+    return mat4_from_mat3(quat_to_mat3(q))
+
+
+def quat_from_mat3(m) -> Quat:
+    """Shepperd's method (numerically stable for all rotations)."""
+    tr = m.m00 + m.m11 + m.m22
+    if tr > 0.0:
+        s = sqrt(tr + 1.0) * 2.0
+        return Quat(x=(m.m12 - m.m21) / s, y=(m.m20 - m.m02) / s, z=(m.m01 - m.m10) / s, w=0.25 * s)
+    elif m.m00 > m.m11 and m.m00 > m.m22:
+        s = sqrt(1.0 + m.m00 - m.m11 - m.m22) * 2.0
+        return Quat(x=0.25 * s, y=(m.m01 + m.m10) / s, z=(m.m02 + m.m20) / s, w=(m.m12 - m.m21) / s)
+    elif m.m11 > m.m22:
+        s = sqrt(1.0 + m.m11 - m.m00 - m.m22) * 2.0
+        return Quat(x=(m.m01 + m.m10) / s, y=0.25 * s, z=(m.m12 + m.m21) / s, w=(m.m20 - m.m02) / s)
+    else:
+        s = sqrt(1.0 + m.m22 - m.m00 - m.m11) * 2.0
+        return Quat(x=(m.m02 + m.m20) / s, y=(m.m12 + m.m21) / s, z=0.25 * s, w=(m.m01 - m.m10) / s)
+
+
+def quat_nlerp(a, b, t) -> Quat:
+    d = quat_dot(a, b)
+    sg = 1.0
+    if d < 0.0:
+        sg = -1.0
+    return quat_normalize(Quat(x=a.x + (sg * b.x - a.x) * t, y=a.y + (sg * b.y - a.y) * t, z=a.z + (sg * b.z - a.z) * t, w=a.w + (sg * b.w - a.w) * t))
+
+
+def quat_slerp(a, b, t) -> Quat:
+    """Shortest-path spherical linear interpolation (falls back to nlerp when nearly parallel)."""
+    d = quat_dot(a, b)
+    sg = 1.0
+    if d < 0.0:
+        d = -d
+        sg = -1.0
+    if d > 0.9995:
+        return quat_nlerp(a, b, t)
+    th = facos(d)
+    sn = fsin(th)
+    wa = fsin((1.0 - t) * th) / sn
+    wb = sg * fsin(t * th) / sn
+    return Quat(x=a.x * wa + b.x * wb, y=a.y * wa + b.y * wb, z=a.z * wa + b.z * wb, w=a.w * wa + b.w * wb)
+
+
+def mat4_trs(t, q, s) -> Mat4:
+    """Model matrix = T * R * S."""
+    r = quat_to_mat3(q)
+    return Mat4(
+        m00=r.m00 * s.x, m01=r.m01 * s.x, m02=r.m02 * s.x, m03=0.0,
+        m10=r.m10 * s.y, m11=r.m11 * s.y, m12=r.m12 * s.y, m13=0.0,
+        m20=r.m20 * s.z, m21=r.m21 * s.z, m22=r.m22 * s.z, m23=0.0,
+        m30=t.x, m31=t.y, m32=t.z, m33=1.0,
+    )
+
+
+# ---- self test ----
+
+
+def _close(a, b, tol) -> bool:
+    return fabs_(a - b) <= tol
+
+
+def _mat4_close(a, b, tol) -> bool:
+    d = 0.0
+    d = d + fabs_(a.m00 - b.m00)
+    d = d + fabs_(a.m01 - b.m01)
+    d = d + fabs_(a.m02 - b.m02)
+    d = d + fabs_(a.m03 - b.m03)
+    d = d + fabs_(a.m10 - b.m10)
+    d = d + fabs_(a.m11 - b.m11)
+    d = d + fabs_(a.m12 - b.m12)
+    d = d + fabs_(a.m13 - b.m13)
+    d = d + fabs_(a.m20 - b.m20)
+    d = d + fabs_(a.m21 - b.m21)
+    d = d + fabs_(a.m22 - b.m22)
+    d = d + fabs_(a.m23 - b.m23)
+    d = d + fabs_(a.m30 - b.m30)
+    d = d + fabs_(a.m31 - b.m31)
+    d = d + fabs_(a.m32 - b.m32)
+    d = d + fabs_(a.m33 - b.m33)
+    return d <= tol * 16.0
+
+
+def _selftest_quat() -> int:
+    pi = 3.14159265358979323846
+    ex = Vec3(x=1.0, y=0.0, z=0.0)
+    ez = Vec3(x=0.0, y=0.0, z=1.0)
+    # 1: 90 deg about z maps x -> y
+    q = quat_from_axis_angle(ez, pi * 0.5)
+    v = quat_rotate(q, ex)
+    if not (_close(v.x, 0.0, 1e-9) and _close(v.y, 1.0, 1e-9) and _close(v.z, 0.0, 1e-9)):
+        return 1
+    # 2: quat -> mat3 agrees with quat_rotate
+    qa = quat_normalize(Quat(x=0.3, y=-0.5, z=0.2, w=0.8))
+    p = Vec3(x=0.7, y=-1.3, z=2.1)
+    r1 = quat_rotate(qa, p)
+    r2 = mat3_mul_vec3(quat_to_mat3(qa), p)
+    if not (_close(r1.x, r2.x, 1e-9) and _close(r1.y, r2.y, 1e-9) and _close(r1.z, r2.z, 1e-9)):
+        return 2
+    # 3: euler round-trip
+    qe = quat_from_euler(0.3, -0.4, 1.1)
+    e = quat_to_euler(qe)
+    if not (_close(e.x, 0.3, 1e-9) and _close(e.y, -0.4, 1e-9) and _close(e.z, 1.1, 1e-9)):
+        return 3
+    return 0
+
+
+def _selftest_quat2() -> int:
+    pi = 3.14159265358979323846
+    ez = Vec3(x=0.0, y=0.0, z=1.0)
+    q = quat_from_axis_angle(ez, pi * 0.5)
+    qa = quat_normalize(Quat(x=0.3, y=-0.5, z=0.2, w=0.8))
+    # 4: mat3 -> quat round-trip (sign-insensitive)
+    qb = quat_from_mat3(quat_to_mat3(qa))
+    dd = quat_dot(qa, qb)
+    if not _close(fabs_(dd), 1.0, 1e-9):
+        return 4
+    # 5: slerp midpoint of 0 and 90 deg about z is 45 deg
+    qm = quat_slerp(quat_identity(), q, 0.5)
+    q45 = quat_from_axis_angle(ez, pi * 0.25)
+    if not _close(quat_dot(qm, q45), 1.0, 1e-9):
+        return 5
+    return 0
+
+
+def _selftest_mat() -> int:
+    pi = 3.14159265358979323846
+    ex = Vec3(x=1.0, y=0.0, z=0.0)
+    qa = quat_normalize(Quat(x=0.3, y=-0.5, z=0.2, w=0.8))
+    # 6: mat4 * inverse == identity
+    m = mat4_trs(Vec3(x=1.0, y=2.0, z=3.0), qa, Vec3(x=2.0, y=0.5, z=1.5))
+    if not _mat4_close(mat4_mul(m, mat4_inverse(m)), mat4_identity(), 1e-9):
+        return 6
+    # 7: mat3 inverse
+    r3 = quat_to_mat3(qa)
+    s3 = mat3_mul(r3, mat3_inverse(r3))
+    if not (_close(s3.m00, 1.0, 1e-9) and _close(s3.m11, 1.0, 1e-9) and _close(s3.m22, 1.0, 1e-9) and _close(s3.m01, 0.0, 1e-9)):
+        return 7
+    # 13: det of rotation-scale
+    if not _close(mat4_det(m), 2.0 * 0.5 * 1.5, 1e-9):
+        return 13
+    # 14: rotate_z matches quat
+    rz = mat4_transform_point(mat4_rotate_z(pi * 0.5), ex)
+    if not (_close(rz.x, 0.0, 1e-9) and _close(rz.y, 1.0, 1e-9)):
+        return 14
+    return 0
+
+
+def _selftest_cam() -> int:
+    pi = 3.14159265358979323846
+    # 8: look_at maps eye to origin and target onto -Z
+    eye = Vec3(x=3.0, y=4.0, z=5.0)
+    la = mat4_look_at(eye, Vec3(x=0.0, y=0.0, z=0.0), Vec3(x=0.0, y=1.0, z=0.0))
+    pe = mat4_transform_point(la, eye)
+    pc = mat4_transform_point(la, Vec3(x=0.0, y=0.0, z=0.0))
+    if not (_close(pe.x, 0.0, 1e-9) and _close(pe.y, 0.0, 1e-9) and _close(pe.z, 0.0, 1e-9)):
+        return 8
+    if not (_close(pc.x, 0.0, 1e-9) and _close(pc.y, 0.0, 1e-9) and pc.z < 0.0):
+        return 9
+    # 10: perspective maps near/far planes to -1/+1, zo variant to 0/1
+    pm = mat4_perspective(fovy=pi * 0.5, aspect=1.5, near=0.1, far=100.0)
+    pn = mat4_transform_point(pm, Vec3(x=0.0, y=0.0, z=-0.1))
+    pf = mat4_transform_point(pm, Vec3(x=0.0, y=0.0, z=-100.0))
+    if not (_close(pn.z, -1.0, 1e-9) and _close(pf.z, 1.0, 1e-9)):
+        return 10
+    pz = mat4_perspective_zo(fovy=pi * 0.5, aspect=1.5, near=0.1, far=100.0)
+    zn = mat4_transform_point(pz, Vec3(x=0.0, y=0.0, z=-0.1))
+    zf = mat4_transform_point(pz, Vec3(x=0.0, y=0.0, z=-100.0))
+    if not (_close(zn.z, 0.0, 1e-9) and _close(zf.z, 1.0, 1e-9)):
+        return 11
+    # 12: ortho maps box corners to +-1
+    om = mat4_ortho(left=-2.0, right=2.0, bottom=-1.0, top=1.0, near=0.0, far=10.0)
+    oc = mat4_transform_point(om, Vec3(x=2.0, y=-1.0, z=-10.0))
+    if not (_close(oc.x, 1.0, 1e-9) and _close(oc.y, -1.0, 1e-9) and _close(oc.z, 1.0, 1e-9)):
+        return 12
+    return 0
+
+
+def math3d_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _selftest_quat()
+    if r != 0:
+        return r
+    r = _selftest_quat2()
+    if r != 0:
+        return r
+    r = _selftest_mat()
+    if r != 0:
+        return r
+    return _selftest_cam()
