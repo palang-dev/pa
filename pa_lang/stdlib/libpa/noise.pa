@@ -23,11 +23,15 @@ def fbm_default(seed) -> FbmSpec:
 
 
 def _hash3(ix, iy, iz, seed) -> int:
-    x = (ix * 374761393 + iy * 668265263 + iz * 2147483647 + seed * 1274126177) & MASK32
+    """32-bit lattice hash. Every product is (< 2^32) * (odd < 2^31), so no step overflows i64."""
+    x = ((ix & MASK32) * 374761393) & MASK32
+    x = (x + (iy & MASK32) * 668265263) & MASK32
+    x = (x + (iz & MASK32) * 1440662683) & MASK32
+    x = (x + (seed & MASK32) * 1274126177) & MASK32
     x = (x ^ (x >> 13)) & MASK32
     x = (x * 1274126177) & MASK32
     x = (x ^ (x >> 16)) & MASK32
-    x = (x * 2246822519) & MASK32
+    x = (x * 73244475) & MASK32
     return (x ^ (x >> 15)) & MASK32
 
 
@@ -85,15 +89,17 @@ def perlin3(p, seed) -> float:
 
 
 def _grad2(h, x, y) -> float:
+    """Dot with one of 8 unit-length gradients (4 axis + 4 diagonal directions)."""
     hh = h & 7
+    d = 0.7071067811865476
     if hh == 0:
-        return x + y
+        return (x + y) * d
     elif hh == 1:
-        return x - y
+        return (x - y) * d
     elif hh == 2:
-        return -x + y
+        return (y - x) * d
     elif hh == 3:
-        return -x - y
+        return -(x + y) * d
     elif hh == 4:
         return x
     elif hh == 5:
@@ -117,11 +123,13 @@ def perlin2(x, y, seed) -> float:
     n10 = _grad2(_hash3(ix=ix + 1, iy=iy, iz=0, seed=seed), dx - 1.0, dy)
     n01 = _grad2(_hash3(ix=ix, iy=iy + 1, iz=0, seed=seed), dx, dy - 1.0)
     n11 = _grad2(_hash3(ix=ix + 1, iy=iy + 1, iz=0, seed=seed), dx - 1.0, dy - 1.0)
-    return _lerp(_lerp(n00, n10, u), _lerp(n01, n11, u), v) * 0.7071067811865476
+    # unit gradients bound the raw value by sqrt(2)/2; rescale to ~[-1, 1]
+    return _lerp(_lerp(n00, n10, u), _lerp(n01, n11, u), v) * 1.4142135623730951
 
 
 def _simplex_corner(h, x, y, z) -> float:
-    t = 0.6 - x * x - y * y - z * z
+    # r^2 = 0.5 keeps each kernel inside the simplices sharing its corner (0.6 is discontinuous)
+    t = 0.5 - x * x - y * y - z * z
     if t < 0.0:
         return 0.0
     t = t * t
@@ -176,49 +184,59 @@ def simplex3(p, seed) -> float:
     n1 = _simplex_corner(h=_hash3(ix=i + int(c1.x), iy=j + int(c1.y), iz=k + int(c1.z), seed=seed), x=x0 - c1.x + g, y=y0 - c1.y + g, z=z0 - c1.z + g)
     n2 = _simplex_corner(h=_hash3(ix=i + int(c2.x), iy=j + int(c2.y), iz=k + int(c2.z), seed=seed), x=x0 - c2.x + 2.0 * g, y=y0 - c2.y + 2.0 * g, z=z0 - c2.z + 2.0 * g)
     n3 = _simplex_corner(h=_hash3(ix=i + 1, iy=j + 1, iz=k + 1, seed=seed), x=x0 - 1.0 + 3.0 * g, y=y0 - 1.0 + 3.0 * g, z=z0 - 1.0 + 3.0 * g)
-    return 32.0 * (n0 + n1 + n2 + n3)
+    # raw peak is ~0.0130 for r^2 = 0.5 (random search); 76 maps it to ~0.99
+    return 76.0 * (n0 + n1 + n2 + n3)
+
+
+def _octave_shift(seed, o, axis) -> float:
+    """Per-(seed, octave, axis) lattice shift with fractional part in [0.25, 0.75), never an integer."""
+    h = _hash3(ix=o, iy=axis, iz=0x5A17, seed=seed)
+    return float((h >> 16) & 255) + 0.25 + float(h & 0xFFFF) * (0.5 / 65536.0)
+
+
+def _fbm(x, y, z, spec, kind) -> float:
+    """Shared fBm loop. kind: 0 = perlin3, 1 = simplex3, 2 = perlin2 (z ignored).
+
+    Each octave is shifted by a hashed non-integer offset so lattice zeros of different octaves do not line up
+    (with lacunarity 2 they otherwise coincide at every integer point and fBm collapses to 0 there).
+    """
+    if spec.octaves <= 0:
+        return 0.0
+    total = 0.0
+    amp = 1.0
+    norm = 0.0
+    f = 1.0
+    for o in range(spec.octaves):
+        sd = spec.seed + o
+        qx = x * f + _octave_shift(seed=spec.seed, o=o, axis=0)
+        qy = y * f + _octave_shift(seed=spec.seed, o=o, axis=1)
+        n = 0.0
+        if kind == 2:
+            n = perlin2(qx, qy, sd)
+        else:
+            q = Vec3(x=qx, y=qy, z=z * f + _octave_shift(seed=spec.seed, o=o, axis=2))
+            if kind == 1:
+                n = simplex3(q, sd)
+            else:
+                n = perlin3(q, sd)
+        total = total + amp * n
+        norm = norm + amp
+        amp = amp * spec.gain
+        f = f * spec.lacunarity
+    return total / norm
 
 
 def fbm_perlin3(p, spec) -> float:
-    """Fractional Brownian motion: sum of octaves, normalized by total amplitude to stay in ~[-1, 1]."""
-    total = 0.0
-    amp = 1.0
-    norm = 0.0
-    f = 1.0
-    for o in range(spec.octaves):
-        q = Vec3(x=p.x * f, y=p.y * f, z=p.z * f)
-        total = total + amp * perlin3(q, spec.seed + o)
-        norm = norm + amp
-        amp = amp * spec.gain
-        f = f * spec.lacunarity
-    return total / norm
+    """Fractional Brownian motion: sum of octaves, normalized by total amplitude to stay in ~[-1, 1]; 0 if octaves <= 0."""
+    return _fbm(x=p.x, y=p.y, z=p.z, spec=spec, kind=0)
 
 
 def fbm_simplex3(p, spec) -> float:
-    total = 0.0
-    amp = 1.0
-    norm = 0.0
-    f = 1.0
-    for o in range(spec.octaves):
-        q = Vec3(x=p.x * f, y=p.y * f, z=p.z * f)
-        total = total + amp * simplex3(q, spec.seed + o)
-        norm = norm + amp
-        amp = amp * spec.gain
-        f = f * spec.lacunarity
-    return total / norm
+    return _fbm(x=p.x, y=p.y, z=p.z, spec=spec, kind=1)
 
 
 def fbm_perlin2(x, y, spec) -> float:
-    total = 0.0
-    amp = 1.0
-    norm = 0.0
-    f = 1.0
-    for o in range(spec.octaves):
-        total = total + amp * perlin2(x * f, y * f, spec.seed + o)
-        norm = norm + amp
-        amp = amp * spec.gain
-        f = f * spec.lacunarity
-    return total / norm
+    return _fbm(x=x, y=y, z=0.0, spec=spec, kind=2)
 
 
 def turbulence_wind(p, spec) -> Vec3:
@@ -294,6 +312,25 @@ def _selftest_simplex() -> int:
         return 12
     if fabs_(sm / 4000.0) > 0.1:
         return 13
+    return _selftest_simplex_continuity()
+
+
+def _selftest_simplex_continuity() -> int:
+    """Straddle simplex cell faces (skewed coordinate = integer) and order faces (x - y = integer) by +-1e-6."""
+    for i in range(600):
+        y = -7.0 + float(i) * 0.0291
+        z = 5.0 - float(i) * 0.0173
+        n = float(i % 11 - 5)
+        x = (3.0 * n - y - z) * 0.25
+        a = simplex3(Vec3(x=x - 1e-6, y=y, z=z), 5)
+        b = simplex3(Vec3(x=x + 1e-6, y=y, z=z), 5)
+        if fabs_(a - b) > 1e-4:
+            return 14
+        x2 = y + n
+        c = simplex3(Vec3(x=x2 - 1e-6, y=y, z=z), 5)
+        d = simplex3(Vec3(x=x2 + 1e-6, y=y, z=z), 5)
+        if fabs_(c - d) > 1e-4:
+            return 15
     return 0
 
 
@@ -317,6 +354,18 @@ def _selftest_fbm() -> int:
     f = fbm_perlin3(Vec3(x=1.5, y=2.5, z=3.5), spec)
     if f > 1.05 or f < -1.05:
         return 22
+    # integer lattice: per-octave shifts must keep fBm from collapsing to 0 there
+    s2 = 0.0
+    s3 = 0.0
+    for j in range(8):
+        for i in range(8):
+            s2 = s2 + fabs_(fbm_perlin2(float(i), float(j), spec))
+            s3 = s3 + fabs_(fbm_perlin3(Vec3(x=float(i), y=float(j), z=2.0), spec))
+    if s2 / 64.0 < 0.02 or s3 / 64.0 < 0.02:
+        return 23
+    zero = FbmSpec(octaves=0, lacunarity=2.0, gain=0.5, seed=42)
+    if fbm_perlin2(0.3, 0.7, zero) != 0.0 or fbm_simplex3(Vec3(x=0.3, y=0.2, z=0.1), zero) != 0.0:
+        return 24
     return 0
 
 
