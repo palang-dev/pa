@@ -1,0 +1,299 @@
+"""pa.ode: zero-libc ODE integrators (RK4, Dormand-Prince RK45, symplectic Euler / velocity Verlet).
+
+Pa has no function values, so the dynamics f(t, y) is NOT passed in. Instead each integrator is
+split into allocation-free *stage helpers* on flat `Vec[float]` buffers; the caller evaluates its own
+derivative (inline, in the same native loop as the control law) between helper calls:
+
+    rk4:     k1=f(y); ode_axpy(y,k1,h/2,tmp); k2=f(tmp); ode_axpy(y,k2,h/2,tmp); k3=f(tmp);
+             ode_axpy(y,k3,h,tmp); k4=f(tmp); rk4_combine(y,k1,k2,k3,k4,h,out)  # out must not alias y
+    rk45:    ks is a flat Vec[float] of 7*n. k_j lives at ks[j*n : (j+1)*n]. See `dp_*` below.
+    sympl.:  a = accel(q, v); symplectic_euler_step(q, v, a, n, h)
+"""
+
+DP_SAFETY = 0.9
+DP_MIN_FACTOR = 0.2
+DP_MAX_FACTOR = 5.0
+
+
+def ode_axpy(y, k, a, out) -> void:
+    """out[i] = y[i] + a * k[i] (out may alias y)."""
+    n = len(out)
+    for i in range(n):
+        out[i] = y[i] + a * k[i]
+
+
+def rk4_combine(y, k1, k2, k3, k4, h, out) -> void:
+    """out = y + h/6 * (k1 + 2 k2 + 2 k3 + k4)."""
+    n = len(out)
+    c = h / 6.0
+    for i in range(n):
+        out[i] = y[i] + c * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
+
+
+def symplectic_euler_step(q, v, a, h) -> void:
+    """Semi-implicit Euler: v += a*h, then q += v*h (uses the NEW velocity). Symplectic, O(h)."""
+    n = len(q)
+    for i in range(n):
+        v[i] = v[i] + a[i] * h
+        q[i] = q[i] + v[i] * h
+
+
+def verlet_kick(v, a, h) -> void:
+    """Half/full velocity update v += a*h; use h/2 on both sides of `verlet_drift` (velocity Verlet)."""
+    n = len(v)
+    for i in range(n):
+        v[i] = v[i] + a[i] * h
+
+
+def verlet_drift(q, v, h) -> void:
+    """Position update q += v*h."""
+    n = len(q)
+    for i in range(n):
+        q[i] = q[i] + v[i] * h
+
+
+def _dp_coef(stage, j) -> float:
+    """Dormand-Prince a[stage][j]; stage in 1..6 (state used to evaluate k_{stage+1}), j in 0..stage-1."""
+    c = stage * 10 + j
+    if c == 10:
+        return 0.2
+    elif c == 20:
+        return 3.0 / 40.0
+    elif c == 21:
+        return 9.0 / 40.0
+    elif c == 30:
+        return 44.0 / 45.0
+    elif c == 31:
+        return -56.0 / 15.0
+    elif c == 32:
+        return 32.0 / 9.0
+    elif c == 40:
+        return 19372.0 / 6561.0
+    elif c == 41:
+        return -25360.0 / 2187.0
+    elif c == 42:
+        return 64448.0 / 6561.0
+    elif c == 43:
+        return -212.0 / 729.0
+    elif c == 50:
+        return 9017.0 / 3168.0
+    elif c == 51:
+        return -355.0 / 33.0
+    elif c == 52:
+        return 46732.0 / 5247.0
+    elif c == 53:
+        return 49.0 / 176.0
+    elif c == 54:
+        return -5103.0 / 18656.0
+    elif c == 60:
+        return 35.0 / 384.0
+    elif c == 62:
+        return 500.0 / 1113.0
+    elif c == 63:
+        return 125.0 / 192.0
+    elif c == 64:
+        return -2187.0 / 6784.0
+    elif c == 65:
+        return 11.0 / 84.0
+    else:
+        return 0.0
+
+
+def dp_stage_state(y, ks, n, stage, h, out) -> void:
+    """State for k_{stage+1}: out = y + h * sum_j a[stage][j] * k_j  (stage 1..5; stage 6 gives the 5th-order solution)."""
+    for i in range(n):
+        acc = 0.0
+        for j in range(stage):
+            acc = acc + _dp_coef(stage, j) * ks[j * n + i]
+        out[i] = y[i] + h * acc
+
+
+def dp_solution(y, ks, n, h, out) -> void:
+    """5th-order solution y_{n+1} from k1..k6. Then evaluate k7 = f(out) into ks[6*n:7*n] (FSAL)."""
+    dp_stage_state(y=y, ks=ks, n=n, stage=6, h=h, out=mut(out))
+
+
+def dp_error(ks, n, h, err) -> void:
+    """Embedded 4th/5th-order error estimate; requires k1..k7 (k7 = f(y_{n+1}))."""
+    for i in range(n):
+        e = (
+            71.0 / 57600.0 * ks[i]
+            - 71.0 / 16695.0 * ks[2 * n + i]
+            + 71.0 / 1920.0 * ks[3 * n + i]
+            - 17253.0 / 339200.0 * ks[4 * n + i]
+            + 22.0 / 525.0 * ks[5 * n + i]
+            - 1.0 / 40.0 * ks[6 * n + i]
+        )
+        err[i] = h * e
+
+
+def dp_fsal(ks, n) -> void:
+    """After an accepted step: k7 becomes the next step's k1."""
+    for i in range(n):
+        ks[i] = ks[6 * n + i]
+
+
+def dp_error_norm(err, y, y_new, atol, rtol) -> float:
+    """RMS of err_i / (atol + rtol * max(|y_i|, |y_new_i|)); step accepted iff <= 1."""
+    n = len(err)
+    s = 0.0
+    for i in range(n):
+        a = y[i]
+        if a < 0.0:
+            a = -a
+        b = y_new[i]
+        if b < 0.0:
+            b = -b
+        if b > a:
+            a = b
+        sc = atol + rtol * a
+        r = err[i] / sc
+        s = s + r * r
+    return sqrt(s / float(n))
+
+
+def _root5(e) -> float:
+    g = sqrt(sqrt(e))
+    for _ in range(8):
+        g4 = g * g * g * g
+        g = (4.0 * g + e / g4) / 5.0
+    return g
+
+
+def dp_step_factor(err_norm) -> float:
+    """Next-step scale factor = clamp(0.9 * err_norm^(-1/5), 0.2, 5)."""
+    if err_norm < 1e-12:
+        return DP_MAX_FACTOR
+    f = DP_SAFETY / _root5(err_norm)
+    if f < DP_MIN_FACTOR:
+        return DP_MIN_FACTOR
+    if f > DP_MAX_FACTOR:
+        return DP_MAX_FACTOR
+    return f
+
+
+# ---- self test: harmonic oscillator y'' = -y, y(0)=1, y'(0)=0 -> y = cos(t) ----
+
+
+def _f_ho(y, out) -> void:
+    out[0] = y[1]
+    out[1] = -y[0]
+
+
+def _selftest_rk4() -> int:
+    y = [1.0, 0.0]
+    yn = [0.0, 0.0]
+    tmp = [0.0, 0.0]
+    k1 = [0.0, 0.0]
+    k2 = [0.0, 0.0]
+    k3 = [0.0, 0.0]
+    k4 = [0.0, 0.0]
+    h = 0.05
+    for _ in range(200):
+        _f_ho(y, mut(k1))
+        ode_axpy(y=y, k=k1, a=h * 0.5, out=mut(tmp))
+        _f_ho(tmp, mut(k2))
+        ode_axpy(y=y, k=k2, a=h * 0.5, out=mut(tmp))
+        _f_ho(tmp, mut(k3))
+        ode_axpy(y=y, k=k3, a=h, out=mut(tmp))
+        _f_ho(tmp, mut(k4))
+        rk4_combine(y=y, k1=k1, k2=k2, k3=k3, k4=k4, h=h, out=mut(yn))
+        y[0] = yn[0]
+        y[1] = yn[1]
+    # t = 10: cos(10) = -0.8390715290764524, -sin(10) = 0.5440211108893698
+    if abs(y[0] + 0.8390715290764524) > 1e-5:
+        return 1
+    if abs(y[1] - 0.5440211108893698) > 1e-5:
+        return 2
+    return 0
+
+
+def _selftest_rk45() -> int:
+    n = 2
+    y = [1.0, 0.0]
+    yn = [0.0, 0.0]
+    st = [0.0, 0.0]
+    err = [0.0, 0.0]
+    kk = [0.0] * 14
+    k = [0.0, 0.0]
+    _f_ho(y, mut(k))
+    for i in range(n):
+        kk[i] = k[i]
+    t = 0.0
+    h = 0.1
+    steps = 0
+    while t < 10.0 and steps < 10000:
+        steps += 1
+        if t + h > 10.0:
+            h = 10.0 - t
+        for s in range(1, 6):
+            dp_stage_state(y=y, ks=kk, n=n, stage=s, h=h, out=mut(st))
+            _f_ho(st, mut(k))
+            for i in range(n):
+                kk[s * n + i] = k[i]
+        dp_solution(y=y, ks=kk, n=n, h=h, out=mut(yn))
+        _f_ho(yn, mut(k))
+        for i in range(n):
+            kk[6 * n + i] = k[i]
+        dp_error(ks=kk, n=n, h=h, err=mut(err))
+        en = dp_error_norm(err=err, y=y, y_new=yn, atol=1e-10, rtol=1e-10)
+        if en <= 1.0:
+            t = t + h
+            for i in range(n):
+                y[i] = yn[i]
+            dp_fsal(mut(kk), n)
+        h = h * dp_step_factor(en)
+    if steps >= 10000:
+        return 3
+    if abs(y[0] + 0.8390715290764524) > 1e-7:
+        return 4
+    if abs(y[1] - 0.5440211108893698) > 1e-7:
+        return 5
+    return 0
+
+
+def _energy(q, v) -> float:
+    return 0.5 * (q[0] * q[0] + v[0] * v[0])
+
+
+def _selftest_symplectic() -> int:
+    q = [1.0]
+    v = [0.0]
+    a = [0.0]
+    h = 0.01
+    e0 = _energy(q, v)
+    emax = 0.0
+    for _ in range(100000):
+        a[0] = -q[0]
+        symplectic_euler_step(q=mut(q), v=mut(v), a=a, h=h)
+        d = abs(_energy(q, v) - e0)
+        if d > emax:
+            emax = d
+    if emax > 0.01:
+        return 6
+    q = [1.0]
+    v = [0.0]
+    emax = 0.0
+    for _ in range(100000):
+        a[0] = -q[0]
+        verlet_kick(mut(v), a, h * 0.5)
+        verlet_drift(mut(q), v, h)
+        a[0] = -q[0]
+        verlet_kick(mut(v), a, h * 0.5)
+        d = abs(_energy(q, v) - e0)
+        if d > emax:
+            emax = d
+    if emax > 1e-4:
+        return 7
+    return 0
+
+
+def ode_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _selftest_rk4()
+    if r != 0:
+        return r
+    r = _selftest_rk45()
+    if r != 0:
+        return r
+    return _selftest_symplectic()
