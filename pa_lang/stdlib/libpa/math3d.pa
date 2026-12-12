@@ -4,7 +4,7 @@ Memory order of Mat4 fields: m00,m01,m02,m03 (column 0), m10.. (column 1), ... m
 mCR = column C, row R. Quat is (x, y, z, w). Euler angles are aerospace ZYX (roll=x, pitch=y, yaw=z).
 """
 from libpa.geom3d import Vec3, vec3_add, vec3_sub, vec3_dot, vec3_cross, vec3_length, vec3_normalize
-from libpa.trig import fsin, fcos, ftan, fatan2, fasin, facos, fabs_
+from libpa.trig import fsin, fcos, fsincos, ftan, fatan2, fasin, facos, fabs_
 
 @inline
 def vec3_scale(a, s) -> Vec3:
@@ -96,23 +96,119 @@ def mat3_det(a) -> float:
     )
 
 
+# ---- singularity test helpers ----
+# A matrix is treated as singular when it has a non-finite entry, all entries are zero or
+# subnormal, or (after exact power-of-two pre-scaling so the largest |entry| lies in [0.5, 2))
+#     det^2 <= MATH3D_SING_EPS2 * min(prod ||column||^2, prod ||row||^2)
+# i.e. |det| <= 1e-14 * Hadamard bound. The test is scale-invariant (1e-120 * I inverts fine)
+# and flags rank-deficient matrices whose det is only rounding noise.
+MATH3D_SING_EPS2 = 1e-28
+
+
+def _fmax_abs(m, x) -> float:
+    ax = fabs_(x)
+    if ax > m:
+        return ax
+    return m
+
+
+def _pow2_recip(m) -> float:
+    """Power of two p with m * p in [0.5, 2) for a positive normal finite m (exact scaling)."""
+    big = 4294967296.0 * 4294967296.0
+    small = 1.0 / big
+    p = 1.0
+    x = m
+    while x >= big:
+        x = x * small
+        p = p * small
+    while x < small:
+        x = x * big
+        p = p * big
+    while x >= 2.0:
+        x = x * 0.5
+        p = p * 0.5
+    while x < 0.5:
+        x = x * 2.0
+        p = p * 2.0
+    return p
+
+
+def _scale_ok(mx, z) -> bool:
+    """mx = max |entry|, z = sum(entry * 0.0) (NaN iff some entry is non-finite)."""
+    if z != z:
+        return False
+    return mx >= 2.2250738585072014e-308
+
+
+def _mat3_set_identity(out) -> void:
+    out.m00 = 1.0
+    out.m01 = 0.0
+    out.m02 = 0.0
+    out.m10 = 0.0
+    out.m11 = 1.0
+    out.m12 = 0.0
+    out.m20 = 0.0
+    out.m21 = 0.0
+    out.m22 = 1.0
+
+
+def mat3_inverse_checked(a, out) -> int:
+    """Writes inverse(a) into out and returns 1; if a is singular (relative Hadamard test,
+    see MATH3D_SING_EPS2) writes the identity and returns 0."""
+    mx = 0.0
+    mx = _fmax_abs(mx, a.m00)
+    mx = _fmax_abs(mx, a.m01)
+    mx = _fmax_abs(mx, a.m02)
+    mx = _fmax_abs(mx, a.m10)
+    mx = _fmax_abs(mx, a.m11)
+    mx = _fmax_abs(mx, a.m12)
+    mx = _fmax_abs(mx, a.m20)
+    mx = _fmax_abs(mx, a.m21)
+    mx = _fmax_abs(mx, a.m22)
+    z = (a.m00 + a.m01 + a.m02 + a.m10 + a.m11 + a.m12 + a.m20 + a.m21 + a.m22) * 0.0
+    if not _scale_ok(mx, z):
+        _mat3_set_identity(mut(out))
+        return 0
+    p = _pow2_recip(mx)
+    b00 = a.m00 * p
+    b01 = a.m01 * p
+    b02 = a.m02 * p
+    b10 = a.m10 * p
+    b11 = a.m11 * p
+    b12 = a.m12 * p
+    b20 = a.m20 * p
+    b21 = a.m21 * p
+    b22 = a.m22 * p
+    k00 = b11 * b22 - b21 * b12
+    k01 = b21 * b02 - b01 * b22
+    k02 = b01 * b12 - b11 * b02
+    d = b00 * k00 + b10 * k01 + b20 * k02
+    hc = (b00 * b00 + b01 * b01 + b02 * b02) * (b10 * b10 + b11 * b11 + b12 * b12) * (b20 * b20 + b21 * b21 + b22 * b22)
+    hr = (b00 * b00 + b10 * b10 + b20 * b20) * (b01 * b01 + b11 * b11 + b21 * b21) * (b02 * b02 + b12 * b12 + b22 * b22)
+    if hr < hc:
+        hc = hr
+    if not (d * d > MATH3D_SING_EPS2 * hc):
+        _mat3_set_identity(mut(out))
+        return 0
+    i = (1.0 / d) * p
+    out.m00 = k00 * i
+    out.m01 = k01 * i
+    out.m02 = k02 * i
+    out.m10 = (b20 * b12 - b10 * b22) * i
+    out.m11 = (b00 * b22 - b20 * b02) * i
+    out.m12 = (b10 * b02 - b00 * b12) * i
+    out.m20 = (b10 * b21 - b20 * b11) * i
+    out.m21 = (b20 * b01 - b00 * b21) * i
+    out.m22 = (b00 * b11 - b10 * b01) * i
+    return 1
+
+
 def mat3_inverse(a) -> Mat3:
-    """Inverse via adjugate; returns identity if singular (|det| < 1e-300)."""
-    d = mat3_det(a)
-    if fabs_(d) < 1e-300:
-        return mat3_identity()
-    i = 1.0 / d
-    return Mat3(
-        m00=(a.m11 * a.m22 - a.m21 * a.m12) * i,
-        m01=(a.m21 * a.m02 - a.m01 * a.m22) * i,
-        m02=(a.m01 * a.m12 - a.m11 * a.m02) * i,
-        m10=(a.m20 * a.m12 - a.m10 * a.m22) * i,
-        m11=(a.m00 * a.m22 - a.m20 * a.m02) * i,
-        m12=(a.m10 * a.m02 - a.m00 * a.m12) * i,
-        m20=(a.m10 * a.m21 - a.m20 * a.m11) * i,
-        m21=(a.m20 * a.m01 - a.m00 * a.m21) * i,
-        m22=(a.m00 * a.m11 - a.m10 * a.m01) * i,
-    )
+    """Inverse via adjugate. Silently returns the identity if a is singular under the relative
+    test of mat3_inverse_checked (use that variant to detect failure)."""
+    out = mat3_identity()
+    mat3_inverse_checked(a, mut(out))
+    return out
 
 
 def mat3_diag(x, y, z) -> Mat3:
@@ -206,20 +302,23 @@ def mat4_scale(s) -> Mat4:
 
 
 def mat4_rotate_x(a) -> Mat4:
-    c = fcos(a)
-    s = fsin(a)
+    sc = fsincos(a)
+    c = sc.c
+    s = sc.s
     return Mat4(m00=1.0, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=c, m12=s, m13=0.0, m20=0.0, m21=-s, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
 
 
 def mat4_rotate_y(a) -> Mat4:
-    c = fcos(a)
-    s = fsin(a)
+    sc = fsincos(a)
+    c = sc.c
+    s = sc.s
     return Mat4(m00=c, m01=0.0, m02=-s, m03=0.0, m10=0.0, m11=1.0, m12=0.0, m13=0.0, m20=s, m21=0.0, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
 
 
 def mat4_rotate_z(a) -> Mat4:
-    c = fcos(a)
-    s = fsin(a)
+    sc = fsincos(a)
+    c = sc.c
+    s = sc.s
     return Mat4(m00=c, m01=s, m02=0.0, m03=0.0, m10=-s, m11=c, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=1.0, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
 
 
@@ -247,42 +346,108 @@ def mat4_det(a) -> float:
     return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
 
 
-def mat4_inverse(a) -> Mat4:
-    """General 4x4 inverse (2x2 sub-determinant method); identity if singular."""
-    s0 = a.m00 * a.m11 - a.m10 * a.m01
-    s1 = a.m00 * a.m21 - a.m20 * a.m01
-    s2 = a.m00 * a.m31 - a.m30 * a.m01
-    s3 = a.m10 * a.m21 - a.m20 * a.m11
-    s4 = a.m10 * a.m31 - a.m30 * a.m11
-    s5 = a.m20 * a.m31 - a.m30 * a.m21
-    c5 = a.m22 * a.m33 - a.m32 * a.m23
-    c4 = a.m12 * a.m33 - a.m32 * a.m13
-    c3 = a.m12 * a.m23 - a.m22 * a.m13
-    c2 = a.m02 * a.m33 - a.m32 * a.m03
-    c1 = a.m02 * a.m23 - a.m22 * a.m03
-    c0 = a.m02 * a.m13 - a.m12 * a.m03
+def _mat4_set_identity(out) -> void:
+    out.m00 = 1.0
+    out.m01 = 0.0
+    out.m02 = 0.0
+    out.m03 = 0.0
+    out.m10 = 0.0
+    out.m11 = 1.0
+    out.m12 = 0.0
+    out.m13 = 0.0
+    out.m20 = 0.0
+    out.m21 = 0.0
+    out.m22 = 1.0
+    out.m23 = 0.0
+    out.m30 = 0.0
+    out.m31 = 0.0
+    out.m32 = 0.0
+    out.m33 = 1.0
+
+
+def _mat4_maxabs(a) -> float:
+    mx = 0.0
+    mx = _fmax_abs(mx, a.m00)
+    mx = _fmax_abs(mx, a.m01)
+    mx = _fmax_abs(mx, a.m02)
+    mx = _fmax_abs(mx, a.m03)
+    mx = _fmax_abs(mx, a.m10)
+    mx = _fmax_abs(mx, a.m11)
+    mx = _fmax_abs(mx, a.m12)
+    mx = _fmax_abs(mx, a.m13)
+    mx = _fmax_abs(mx, a.m20)
+    mx = _fmax_abs(mx, a.m21)
+    mx = _fmax_abs(mx, a.m22)
+    mx = _fmax_abs(mx, a.m23)
+    mx = _fmax_abs(mx, a.m30)
+    mx = _fmax_abs(mx, a.m31)
+    mx = _fmax_abs(mx, a.m32)
+    return _fmax_abs(mx, a.m33)
+
+
+def _mat4_hadamard2(b) -> float:
+    """min(prod ||column||^2, prod ||row||^2) -- an upper bound of det(b)^2."""
+    hc = (b.m00 * b.m00 + b.m01 * b.m01 + b.m02 * b.m02 + b.m03 * b.m03) * (b.m10 * b.m10 + b.m11 * b.m11 + b.m12 * b.m12 + b.m13 * b.m13)
+    hc = hc * (b.m20 * b.m20 + b.m21 * b.m21 + b.m22 * b.m22 + b.m23 * b.m23) * (b.m30 * b.m30 + b.m31 * b.m31 + b.m32 * b.m32 + b.m33 * b.m33)
+    hr = (b.m00 * b.m00 + b.m10 * b.m10 + b.m20 * b.m20 + b.m30 * b.m30) * (b.m01 * b.m01 + b.m11 * b.m11 + b.m21 * b.m21 + b.m31 * b.m31)
+    hr = hr * (b.m02 * b.m02 + b.m12 * b.m12 + b.m22 * b.m22 + b.m32 * b.m32) * (b.m03 * b.m03 + b.m13 * b.m13 + b.m23 * b.m23 + b.m33 * b.m33)
+    if hr < hc:
+        return hr
+    return hc
+
+
+def mat4_inverse_checked(a, out) -> int:
+    """Writes inverse(a) into out and returns 1; if a is singular (relative Hadamard test,
+    see MATH3D_SING_EPS2) writes the identity and returns 0."""
+    mx = _mat4_maxabs(a)
+    z = (a.m00 + a.m01 + a.m02 + a.m03 + a.m10 + a.m11 + a.m12 + a.m13 + a.m20 + a.m21 + a.m22 + a.m23 + a.m30 + a.m31 + a.m32 + a.m33) * 0.0
+    if not _scale_ok(mx, z):
+        _mat4_set_identity(mut(out))
+        return 0
+    p = _pow2_recip(mx)
+    b = Mat4(m00=a.m00 * p, m01=a.m01 * p, m02=a.m02 * p, m03=a.m03 * p, m10=a.m10 * p, m11=a.m11 * p, m12=a.m12 * p, m13=a.m13 * p, m20=a.m20 * p, m21=a.m21 * p, m22=a.m22 * p, m23=a.m23 * p, m30=a.m30 * p, m31=a.m31 * p, m32=a.m32 * p, m33=a.m33 * p)
+    s0 = b.m00 * b.m11 - b.m10 * b.m01
+    s1 = b.m00 * b.m21 - b.m20 * b.m01
+    s2 = b.m00 * b.m31 - b.m30 * b.m01
+    s3 = b.m10 * b.m21 - b.m20 * b.m11
+    s4 = b.m10 * b.m31 - b.m30 * b.m11
+    s5 = b.m20 * b.m31 - b.m30 * b.m21
+    c5 = b.m22 * b.m33 - b.m32 * b.m23
+    c4 = b.m12 * b.m33 - b.m32 * b.m13
+    c3 = b.m12 * b.m23 - b.m22 * b.m13
+    c2 = b.m02 * b.m33 - b.m32 * b.m03
+    c1 = b.m02 * b.m23 - b.m22 * b.m03
+    c0 = b.m02 * b.m13 - b.m12 * b.m03
     d = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
-    if fabs_(d) < 1e-300:
-        return mat4_identity()
-    i = 1.0 / d
-    return Mat4(
-        m00=(a.m11 * c5 - a.m21 * c4 + a.m31 * c3) * i,
-        m01=(-a.m01 * c5 + a.m21 * c2 - a.m31 * c1) * i,
-        m02=(a.m01 * c4 - a.m11 * c2 + a.m31 * c0) * i,
-        m03=(-a.m01 * c3 + a.m11 * c1 - a.m21 * c0) * i,
-        m10=(-a.m10 * c5 + a.m20 * c4 - a.m30 * c3) * i,
-        m11=(a.m00 * c5 - a.m20 * c2 + a.m30 * c1) * i,
-        m12=(-a.m00 * c4 + a.m10 * c2 - a.m30 * c0) * i,
-        m13=(a.m00 * c3 - a.m10 * c1 + a.m20 * c0) * i,
-        m20=(a.m13 * s5 - a.m23 * s4 + a.m33 * s3) * i,
-        m21=(-a.m03 * s5 + a.m23 * s2 - a.m33 * s1) * i,
-        m22=(a.m03 * s4 - a.m13 * s2 + a.m33 * s0) * i,
-        m23=(-a.m03 * s3 + a.m13 * s1 - a.m23 * s0) * i,
-        m30=(-a.m12 * s5 + a.m22 * s4 - a.m32 * s3) * i,
-        m31=(a.m02 * s5 - a.m22 * s2 + a.m32 * s1) * i,
-        m32=(-a.m02 * s4 + a.m12 * s2 - a.m32 * s0) * i,
-        m33=(a.m02 * s3 - a.m12 * s1 + a.m22 * s0) * i,
-    )
+    if not (d * d > MATH3D_SING_EPS2 * _mat4_hadamard2(b)):
+        _mat4_set_identity(mut(out))
+        return 0
+    i = (1.0 / d) * p
+    out.m00 = (b.m11 * c5 - b.m21 * c4 + b.m31 * c3) * i
+    out.m01 = (-b.m01 * c5 + b.m21 * c2 - b.m31 * c1) * i
+    out.m02 = (b.m01 * c4 - b.m11 * c2 + b.m31 * c0) * i
+    out.m03 = (-b.m01 * c3 + b.m11 * c1 - b.m21 * c0) * i
+    out.m10 = (-b.m10 * c5 + b.m20 * c4 - b.m30 * c3) * i
+    out.m11 = (b.m00 * c5 - b.m20 * c2 + b.m30 * c1) * i
+    out.m12 = (-b.m00 * c4 + b.m10 * c2 - b.m30 * c0) * i
+    out.m13 = (b.m00 * c3 - b.m10 * c1 + b.m20 * c0) * i
+    out.m20 = (b.m13 * s5 - b.m23 * s4 + b.m33 * s3) * i
+    out.m21 = (-b.m03 * s5 + b.m23 * s2 - b.m33 * s1) * i
+    out.m22 = (b.m03 * s4 - b.m13 * s2 + b.m33 * s0) * i
+    out.m23 = (-b.m03 * s3 + b.m13 * s1 - b.m23 * s0) * i
+    out.m30 = (-b.m12 * s5 + b.m22 * s4 - b.m32 * s3) * i
+    out.m31 = (b.m02 * s5 - b.m22 * s2 + b.m32 * s1) * i
+    out.m32 = (-b.m02 * s4 + b.m12 * s2 - b.m32 * s0) * i
+    out.m33 = (b.m02 * s3 - b.m12 * s1 + b.m22 * s0) * i
+    return 1
+
+
+def mat4_inverse(a) -> Mat4:
+    """General 4x4 inverse (2x2 sub-determinant method). Silently returns the identity if a
+    is singular under the relative test of mat4_inverse_checked (use that to detect failure)."""
+    out = mat4_identity()
+    mat4_inverse_checked(a, mut(out))
+    return out
 
 
 # ---- projection / camera (right-handed, camera looks down -Z) ----
@@ -318,9 +483,32 @@ def mat4_ortho_zo(left, right, bottom, top, near, far) -> Mat4:
     return Mat4(m00=2.0 * rl, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=2.0 * tb, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=-fn, m23=0.0, m30=-(right + left) * rl, m31=-(top + bottom) * tb, m32=-near * fn, m33=1.0)
 
 
+def _look_at_alt_up(f) -> Vec3:
+    """World axis least aligned with the unit vector f."""
+    ax = fabs_(f.x)
+    ay = fabs_(f.y)
+    az = fabs_(f.z)
+    if ax <= ay and ax <= az:
+        return Vec3(x=1.0, y=0.0, z=0.0)
+    if ay <= az:
+        return Vec3(x=0.0, y=1.0, z=0.0)
+    return Vec3(x=0.0, y=0.0, z=1.0)
+
+
 def mat4_look_at(eye, center, up) -> Mat4:
-    f = vec3_normalize(vec3_sub(center, eye))
-    s = vec3_normalize(vec3_cross(f, up))
+    """Right-handed view matrix. If up is (nearly) parallel to center - eye, or zero, the world
+    axis least aligned with the view direction is used as up instead. If eye == center (no view
+    direction) returns mat4_translate(-eye): identity orientation with the eye at the origin."""
+    dv = vec3_sub(center, eye)
+    dl = vec3_length(dv)
+    if not (dl > 0.0):
+        return mat4_translate(vec3_neg(eye))
+    f = vec3_scale(dv, 1.0 / dl)
+    sx = vec3_cross(f, up)
+    ul = vec3_length(up)
+    if not (vec3_length(sx) > 1e-9 * ul):
+        sx = vec3_cross(f, _look_at_alt_up(f))
+    s = vec3_normalize(sx)
     u = vec3_cross(s, f)
     return Mat4(m00=s.x, m01=u.x, m02=-f.x, m03=0.0, m10=s.y, m11=u.y, m12=-f.y, m13=0.0, m20=s.z, m21=u.z, m22=-f.z, m23=0.0, m30=-vec3_dot(s, eye), m31=-vec3_dot(u, eye), m32=vec3_dot(f, eye), m33=1.0)
 
@@ -373,10 +561,14 @@ def quat_mul(a, b) -> Quat:
 
 
 def quat_from_axis_angle(axis, angle) -> Quat:
-    n = vec3_normalize(axis)
-    h = angle * 0.5
-    s = fsin(h)
-    return Quat(x=n.x * s, y=n.y * s, z=n.z * s, w=fcos(h))
+    """Unit quaternion for a rotation of angle (rad) about axis; identity for a zero axis."""
+    l = vec3_length(axis)
+    if not (l > 0.0):
+        return quat_identity()
+    il = 1.0 / l
+    sc = fsincos(angle * 0.5)
+    s = sc.s * il
+    return Quat(x=axis.x * s, y=axis.y * s, z=axis.z * s, w=sc.c)
 
 
 def quat_rotate(q, v) -> Vec3:
@@ -388,12 +580,15 @@ def quat_rotate(q, v) -> Vec3:
 
 def quat_from_euler(roll, pitch, yaw) -> Quat:
     """Aerospace ZYX: q = qz(yaw) * qy(pitch) * qx(roll)."""
-    cr = fcos(roll * 0.5)
-    sr = fsin(roll * 0.5)
-    cp = fcos(pitch * 0.5)
-    sp = fsin(pitch * 0.5)
-    cy = fcos(yaw * 0.5)
-    sy = fsin(yaw * 0.5)
+    scr = fsincos(roll * 0.5)
+    scp = fsincos(pitch * 0.5)
+    scy = fsincos(yaw * 0.5)
+    cr = scr.c
+    sr = scr.s
+    cp = scp.c
+    sp = scp.s
+    cy = scy.c
+    sy = scy.s
     return Quat(
         x=sr * cp * cy - cr * sp * sy,
         y=cr * sp * cy + sr * cp * sy,
@@ -458,16 +653,32 @@ def quat_nlerp(a, b, t) -> Quat:
 
 
 def quat_slerp(a, b, t) -> Quat:
-    """Shortest-path spherical linear interpolation (falls back to nlerp when nearly parallel)."""
+    """Shortest-path spherical linear interpolation of unit quaternions.
+
+    The half-angle is taken as 2*atan2(|a - b'|, |a + b'|) (b' = b or -b, whichever is on a's
+    hemisphere), which stays accurate down to tiny angles, so no nlerp shortcut is needed except
+    when a and b' are bitwise-identical in angle (theta == 0). t == 0 returns a exactly and
+    t == 1 returns b' exactly (b' = -b when dot(a, b) < 0; same rotation as b)."""
     d = quat_dot(a, b)
     sg = 1.0
     if d < 0.0:
-        d = -d
         sg = -1.0
-    if d > 0.9995:
-        return quat_nlerp(a, b, t)
-    th = facos(d)
+    if t == 0.0:
+        return Quat(x=a.x, y=a.y, z=a.z, w=a.w)
+    if t == 1.0:
+        return Quat(x=sg * b.x, y=sg * b.y, z=sg * b.z, w=sg * b.w)
+    dx = a.x - sg * b.x
+    dy = a.y - sg * b.y
+    dz = a.z - sg * b.z
+    dw = a.w - sg * b.w
+    px = a.x + sg * b.x
+    py = a.y + sg * b.y
+    pz = a.z + sg * b.z
+    pw = a.w + sg * b.w
+    th = 2.0 * fatan2(sqrt(dx * dx + dy * dy + dz * dz + dw * dw), sqrt(px * px + py * py + pz * pz + pw * pw))
     sn = fsin(th)
+    if not (sn > 0.0):
+        return quat_nlerp(a, b, t)
     wa = fsin((1.0 - t) * th) / sn
     wb = sg * fsin(t * th) / sn
     return Quat(x=a.x * wa + b.x * wb, y=a.y * wa + b.y * wb, z=a.z * wa + b.z * wb, w=a.w * wa + b.w * wb)
@@ -607,6 +818,138 @@ def _selftest_cam() -> int:
     return 0
 
 
+def _quat_angle(q) -> float:
+    """Rotation angle of a unit quaternion, in [0, 2*pi]."""
+    return 2.0 * fatan2(sqrt(q.x * q.x + q.y * q.y + q.z * q.z), q.w)
+
+
+def _selftest_slerp() -> int:
+    ez = Vec3(x=0.0, y=0.0, z=1.0)
+    a = quat_normalize(Quat(x=0.3, y=-0.5, z=0.2, w=0.8))
+    b = quat_normalize(Quat(x=-0.1, y=0.4, z=0.7, w=0.2))
+    # 20: t=0 / t=1 return the endpoints exactly
+    q0 = quat_slerp(a, b, 0.0)
+    q1 = quat_slerp(a, b, 1.0)
+    if not (q0.x == a.x and q0.y == a.y and q0.z == a.z and q0.w == a.w):
+        return 20
+    if not (q1.x == b.x and q1.y == b.y and q1.z == b.z and q1.w == b.w):
+        return 21
+    # 22: reversed input (dot < 0) takes the shortest arc: slerp(I, -q90, 0.5) == q45 up to sign
+    q90 = quat_from_axis_angle(ez, 1.5707963267948966)
+    nq = Quat(x=-q90.x, y=-q90.y, z=-q90.z, w=-q90.w)
+    qm = quat_slerp(quat_identity(), nq, 0.5)
+    q45 = quat_from_axis_angle(ez, 0.7853981633974483)
+    if not _close(fabs_(quat_dot(qm, q45)), 1.0, 1e-15):
+        return 22
+    qe = quat_slerp(quat_identity(), nq, 1.0)
+    if not (qe.x == q90.x and qe.y == q90.y and qe.z == q90.z and qe.w == q90.w):
+        return 23
+    # 24: nearly parallel (dot = 1 - 1e-9): unit length and exact fraction of the angle
+    phi = 4.0 * fasin(sqrt(0.5e-9))
+    qn = quat_from_axis_angle(ez, phi)
+    qs = quat_slerp(quat_identity(), qn, 0.3)
+    if not _close(quat_norm(qs), 1.0, 4e-16):
+        return 24
+    if not _close(_quat_angle(qs), 0.3 * phi, 1e-12 * phi):
+        return 25
+    # 26: old nlerp regime (dot ~ 0.99969, 0.05 rad): angle now exact to ~1e-15
+    qw = quat_from_axis_angle(ez, 0.05)
+    qh = quat_slerp(quat_identity(), qw, 0.3)
+    if not _close(_quat_angle(qh), 0.015, 1e-15):
+        return 26
+    # 27: zero axis -> identity quaternion
+    qz = quat_from_axis_angle(Vec3(x=0.0, y=0.0, z=0.0), 1.0)
+    if not (qz.x == 0.0 and qz.y == 0.0 and qz.z == 0.0 and qz.w == 1.0):
+        return 27
+    return 0
+
+
+def _mat3_eq(a, b) -> bool:
+    return a.m00 == b.m00 and a.m01 == b.m01 and a.m02 == b.m02 and a.m10 == b.m10 and a.m11 == b.m11 and a.m12 == b.m12 and a.m20 == b.m20 and a.m21 == b.m21 and a.m22 == b.m22
+
+
+def _selftest_inv() -> int:
+    # 30: singular 4x4 (two equal columns): checked -> 0 + identity; plain -> identity
+    sm = Mat4(m00=1.0, m01=2.0, m02=3.0, m03=4.0, m10=1.0, m11=2.0, m12=3.0, m13=4.0, m20=0.5, m21=-1.0, m22=2.0, m23=0.0, m30=3.0, m31=1.0, m32=0.0, m33=1.0)
+    out = mat4_scale(Vec3(x=7.0, y=7.0, z=7.0))
+    if mat4_inverse_checked(sm, mut(out)) != 0:
+        return 30
+    if not _mat4_close(out, mat4_identity(), 0.0):
+        return 31
+    if not _mat4_close(mat4_inverse(sm), mat4_identity(), 0.0):
+        return 32
+    # 33: rank-2 3x3 whose det is pure rounding noise is rejected
+    s3 = Mat3(m00=0.1, m01=0.2, m02=0.3, m10=0.4, m11=0.5, m12=0.6, m20=0.7, m21=0.8, m22=0.9)
+    o3 = mat3_diag(2.0, 2.0, 2.0)
+    if mat3_inverse_checked(s3, mut(o3)) != 0:
+        return 33
+    if not _mat3_eq(o3, mat3_identity()):
+        return 34
+    # 35: tiny-scale 1e-120 * I inverts to 1e120 * I (old absolute threshold rejected it)
+    tiny = mat4_scale(Vec3(x=1e-120, y=1e-120, z=1e-120))
+    tiny.m33 = 1e-120
+    ti = mat4_identity()
+    if mat4_inverse_checked(tiny, mut(ti)) != 1:
+        return 35
+    if not (_close(ti.m00 * 1e-120, 1.0, 1e-15) and _close(ti.m33 * 1e-120, 1.0, 1e-15) and ti.m01 == 0.0):
+        return 36
+    t3 = mat3_diag(1e-120, 1e-120, 1e-120)
+    i3 = mat3_identity()
+    if mat3_inverse_checked(t3, mut(i3)) != 1 or not _close(i3.m11 * 1e-120, 1.0, 1e-15):
+        return 37
+    # 38: checked agrees with plain on a regular matrix
+    qa = quat_normalize(Quat(x=0.3, y=-0.5, z=0.2, w=0.8))
+    m = mat4_trs(Vec3(x=1.0, y=2.0, z=3.0), qa, Vec3(x=2.0, y=0.5, z=1.5))
+    mi = mat4_inverse(m)
+    mc = mat4_identity()
+    if mat4_inverse_checked(m, mut(mc)) != 1 or not _mat4_close(mc, mi, 0.0):
+        return 38
+    return 0
+
+
+def _bad(x) -> bool:
+    return x - x != 0.0
+
+
+def _mat4_bad(a) -> bool:
+    z = a.m00 + a.m01 + a.m02 + a.m03 + a.m10 + a.m11 + a.m12 + a.m13 + a.m20 + a.m21 + a.m22 + a.m23 + a.m30 + a.m31 + a.m32 + a.m33
+    return _bad(z)
+
+
+def _selftest_rot() -> int:
+    # 40: fsincos-based rotation matrices match the separate fsin/fcos form (<= 1e-15)
+    k = 0
+    while k < 9:
+        ang = -40.0 + 9.73 * float(k)
+        c = fcos(ang)
+        s = fsin(ang)
+        rx = Mat4(m00=1.0, m01=0.0, m02=0.0, m03=0.0, m10=0.0, m11=c, m12=s, m13=0.0, m20=0.0, m21=-s, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+        ry = Mat4(m00=c, m01=0.0, m02=-s, m03=0.0, m10=0.0, m11=1.0, m12=0.0, m13=0.0, m20=s, m21=0.0, m22=c, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+        rz = Mat4(m00=c, m01=s, m02=0.0, m03=0.0, m10=-s, m11=c, m12=0.0, m13=0.0, m20=0.0, m21=0.0, m22=1.0, m23=0.0, m30=0.0, m31=0.0, m32=0.0, m33=1.0)
+        if not (_mat4_close(rx, mat4_rotate_x(ang), 1e-15 / 16.0) and _mat4_close(ry, mat4_rotate_y(ang), 1e-15 / 16.0) and _mat4_close(rz, mat4_rotate_z(ang), 1e-15 / 16.0)):
+            return 40
+        k += 1
+    # 41: look_at with up parallel to the view direction: finite, orthonormal, eye -> origin
+    eye = Vec3(x=1.0, y=2.0, z=3.0)
+    la = mat4_look_at(eye, Vec3(x=1.0, y=7.0, z=3.0), Vec3(x=0.0, y=1.0, z=0.0))
+    if _mat4_bad(la):
+        return 41
+    pe = mat4_transform_point(la, eye)
+    if not (_close(pe.x, 0.0, 1e-12) and _close(pe.y, 0.0, 1e-12) and _close(pe.z, 0.0, 1e-12)):
+        return 42
+    if not _close(mat4_det(la), 1.0, 1e-12):
+        return 43
+    # 44: zero up vector and eye == center are NaN-free
+    lz = mat4_look_at(eye, Vec3(x=0.0, y=0.0, z=0.0), Vec3(x=0.0, y=0.0, z=0.0))
+    le = mat4_look_at(eye, eye, Vec3(x=0.0, y=1.0, z=0.0))
+    if _mat4_bad(lz) or _mat4_bad(le) or not _close(mat4_det(lz), 1.0, 1e-12):
+        return 44
+    pz = mat4_transform_point(le, eye)
+    if not (pz.x == 0.0 and pz.y == 0.0 and pz.z == 0.0):
+        return 45
+    return 0
+
+
 def math3d_selftest() -> int:
     """0 on success; nonzero code identifies the failing check."""
     r = _selftest_quat()
@@ -616,6 +959,15 @@ def math3d_selftest() -> int:
     if r != 0:
         return r
     r = _selftest_mat()
+    if r != 0:
+        return r
+    r = _selftest_slerp()
+    if r != 0:
+        return r
+    r = _selftest_inv()
+    if r != 0:
+        return r
+    r = _selftest_rot()
     if r != 0:
         return r
     return _selftest_cam()
