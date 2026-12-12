@@ -1,11 +1,16 @@
 """SPH step scaling: single-thread vs parallel(n) for density+force passes (libpa.particle).
 
 Build/run: pac_mini build --backend fast --stdlib pa_lang/stdlib -o sph_bench benchmarks/sph_scaling/bench.pa && ./sph_bench
-Prints, per particle count: N, serial ms/step, parallel ms/step, speedup, and 0 if both results are bit-identical.
+Prints a CSV header and one row per particle count:
+N,hash_ms,serial_ms,parallel_ms,pass_speedup,step_speedup,bad
+serial/parallel are medians over interleaved rounds after one warmup round; parallel includes acc_unpack;
+step_speedup = (hash + serial) / (hash + parallel); bad is 0 when both results are bit-identical.
 """
 from libpa.geom3d import Vec3
 from libpa.particle import GridSpec, SphParams, grid_cell_count, spatial_hash_build, sph_density_pressure, sph_density_pressure_par, sph_forces, sph_forces_par, acc_unpack
 from libpa.time import now_ns, elapsed_ms
+
+ROUNDS = 5
 
 
 def _fill_jittered_lattice(m, pos, vel) -> void:
@@ -31,6 +36,34 @@ def _count_diff(a, b) -> int:
     return bad
 
 
+def _median(v) -> float:
+    n = len(v)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if v[j] < v[i]:
+                t = v[i]
+                v[i] = v[j]
+                v[j] = t
+    return v[n // 2]
+
+
+def _serial_pass(pos, vel, d, p, a, grid, cells, prm, reps) -> float:
+    t0 = now_ns()
+    for _ in range(reps):
+        sph_density_pressure(pos=pos, density=mut(d), pressure=mut(p), grid=grid, cells=cells, prm=prm)
+        sph_forces(pos=pos, vel=vel, density=d, acc=mut(a), grid=grid, cells=cells, prm=prm)
+    return elapsed_ms(t0, now_ns()) / float(reps)
+
+
+def _parallel_pass(pos, vel, d, p, av, a, grid, cells, prm, reps) -> float:
+    t0 = now_ns()
+    for _ in range(reps):
+        sph_density_pressure_par(pos=pos, density=mut(d), pressure=mut(p), grid=grid, cells=cells, prm=prm)
+        sph_forces_par(pos=pos, vel=vel, density=d, acc_v=mut(av), grid=grid, cells=cells, prm=prm)
+        acc_unpack(av, mut(a))
+    return elapsed_ms(t0, now_ns()) / float(reps)
+
+
 def bench(m, reps) -> int:
     n = m * m * m
     sp = 0.1
@@ -42,40 +75,37 @@ def bench(m, reps) -> int:
     grid = GridSpec(origin=Vec3(x=-0.2, y=-0.2, z=-0.2), cell=prm.h, nx=g, ny=g, nz=g)
     cells = [0] * (grid_cell_count(grid) + 1 + n)
     cell_of = [0] * n
-    spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    t_h = now_ns()
+    for _ in range(reps):
+        spatial_hash_build(pos=pos, n=n, grid=grid, cells=mut(cells), cell_of=mut(cell_of))
+    hash_ms = elapsed_ms(t_h, now_ns()) / float(reps)
     d1 = [0.0] * n
     p1 = [0.0] * n
     a1 = [0.0] * (3 * n)
+    d2 = [0.0] * n
+    p2 = [0.0] * n
     a2 = [0.0] * (3 * n)
     av: Vec[Vec3] = []
     for i in range(n):
         av.append(Vec3(x=0.0, y=0.0, z=0.0))
-    t0 = now_ns()
-    for _ in range(reps):
-        sph_density_pressure(pos=pos, density=mut(d1), pressure=mut(p1), grid=grid, cells=cells, prm=prm)
-        sph_forces(pos=pos, vel=vel, density=d1, acc=mut(a1), grid=grid, cells=cells, prm=prm)
-    t1 = now_ns()
-    d2 = [0.0] * n
-    p2 = [0.0] * n
-    for _ in range(reps):
-        sph_density_pressure_par(pos=pos, density=mut(d2), pressure=mut(p2), grid=grid, cells=cells, prm=prm)
-        sph_forces_par(pos=pos, vel=vel, density=d2, acc_v=mut(av), grid=grid, cells=cells, prm=prm)
-        acc_unpack(av, mut(a2))
-    t2 = now_ns()
+    _serial_pass(pos=pos, vel=vel, d=mut(d1), p=mut(p1), a=mut(a1), grid=grid, cells=cells, prm=prm, reps=1)
+    _parallel_pass(pos=pos, vel=vel, d=mut(d2), p=mut(p2), av=mut(av), a=mut(a2), grid=grid, cells=cells, prm=prm, reps=1)
+    ser = [0.0] * ROUNDS
+    par = [0.0] * ROUNDS
+    for r in range(ROUNDS):
+        ser[r] = _serial_pass(pos=pos, vel=vel, d=mut(d1), p=mut(p1), a=mut(a1), grid=grid, cells=cells, prm=prm, reps=reps)
+        par[r] = _parallel_pass(pos=pos, vel=vel, d=mut(d2), p=mut(p2), av=mut(av), a=mut(a2), grid=grid, cells=cells, prm=prm, reps=reps)
     bad = _count_diff(d1, d2) + _count_diff(a1, a2)
-    ser = elapsed_ms(t0, t1) / float(reps)
-    par = elapsed_ms(t1, t2) / float(reps)
-    print(n)
-    print(ser)
-    print(par)
-    print(ser / par)
-    print(bad)
+    sm = _median(mut(ser))
+    pm = _median(mut(par))
+    print(f"{n},{hash_ms},{sm},{pm},{sm / pm},{(hash_ms + sm) / (hash_ms + pm)},{bad}")
     return bad
 
 
 def main() -> int:
-    bad = bench(10, 20)
-    bad = bad + bench(16, 10)
-    bad = bad + bench(25, 4)
-    bad = bad + bench(32, 3)
+    print("N,hash_ms,serial_ms,parallel_ms,pass_speedup,step_speedup,bad")
+    bad = bench(10, 10)
+    bad = bad + bench(16, 4)
+    bad = bad + bench(25, 2)
+    bad = bad + bench(32, 2)
     return bad

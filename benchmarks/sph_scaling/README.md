@@ -6,17 +6,22 @@ Measures one SPH step (density/pressure + force passes) single-thread vs `parall
 pac_mini build --backend fast --stdlib pa_lang/stdlib -o sph_bench benchmarks/sph_scaling/bench.pa && ./sph_bench
 ```
 
-The binary prints five lines per size: particle count, serial ms/step, parallel ms/step, speedup, and the
-number of mismatching values between the two results (must be `0`: the parallel path is bit-identical).
+The binary prints a CSV header and one row per size:
+`N,hash_ms,serial_ms,parallel_ms,pass_speedup,step_speedup,bad`. Each timing is the median of 5 interleaved
+serial/parallel rounds after one warmup round. `parallel_ms` includes `acc_unpack`; `step_speedup` also adds the
+serial `spatial_hash_build` cost to both sides. `bad` must be `0`: the parallel path is bit-identical.
 
-Reference run (4-core x86-64 workstation under light background load, three runs, speedups stable within ~10%):
+Reference run: Intel Core i7-5500U (**2 physical cores / 4 hardware threads**, x86-64 Linux, `--backend fast`),
+light background load, one run:
 
-| Particles | Serial ms/step | Parallel ms/step | Speedup |
-| ---: | ---: | ---: | ---: |
-| 1,000 | 11.9 | 6.1-7.3 | 1.6-1.9x |
-| 4,096 | 54 | 25-27 | 2.0-2.1x |
-| 15,625 | 223-229 | 100-110 | 2.1-2.3x |
-| 32,768 | 479-481 | 220-224 | 2.1-2.2x |
+| Particles | Hash ms | Serial ms/step | Parallel ms/step | Pass speedup | Step speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.09 | 11.0 | 5.9 | 1.85x | 1.84x |
+| 4,096 | 0.28 | 52.1 | 24.7 | 2.11x | 2.10x |
+| 15,625 | 0.88 | 211.5 | 98.5 | 2.15x | 2.14x |
+| 32,768 | 1.86 | 473.7 | 209.8 | 2.26x | 2.25x |
 
-Speedup is sub-linear because the neighbor scans are memory-bound and the density/force passes remain separate
-dispatches; the O(N) grid build and `acc_unpack` stay serial.
+Reading the numbers: on 2 physical cores a ~2.1-2.3x speedup is already at or above linear scaling (the extra
+hardware threads help hide memory latency in the neighbor scans), so this table does **not** show a parallelism
+problem. Scaling beyond 2 cores has not been measured here; repeat on a machine with 4+ physical cores before
+quoting a many-core number. Remaining serial work is the O(N) grid build and `acc_unpack`.
