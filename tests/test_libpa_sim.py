@@ -1,4 +1,6 @@
-"""Selftests for the zero-libc simulation stdlib (trig, math3d, ode) on the fast backend.
+"""Selftests for the zero-libc simulation stdlib on the fast backend.
+
+Covers trig, math3d, ode, rigidbody, noise, mesh and particle.
 
 Set PAC_MINI to a pac_mini binary (or put one on PATH); otherwise the tests are skipped.
 """
@@ -15,6 +17,7 @@ STDLIB = Path(__file__).resolve().parent.parent / "pa_lang" / "stdlib"
 PAC = os.environ.get("PAC_MINI") or shutil.which("pac_mini")
 
 MODULES = [
+    ("libpa.trig", "trig_selftest"),
     ("libpa.math3d", "math3d_selftest"),
     ("libpa.ode", "ode_selftest"),
     ("libpa.rigidbody", "rigidbody_selftest"),

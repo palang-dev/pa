@@ -1,8 +1,30 @@
-"""Zero-libc trigonometry for the fast backend: fsin/fcos/ftan/fatan/fatan2/fasin/facos, ffloor, fabs_."""
+"""Zero-libc/libm elementary functions for the fast backend.
 
-TRIG_PI = 3.14159265358979323846
-TRIG_TAU = 6.28318530717958647692
-TRIG_HALF_PI = 1.57079632679489661923
+fsin/fcos/ftan/fsincos (Cody-Waite 3-part pi/2 reduction + fdlibm-style kernels),
+fatan/fatan2/fasin/facos, fexp/flog/fpow/fhypot, ffloor, fabs_.
+Accuracy: <= ~1-3 ulp vs. libm for |x| <= 1e6 (trig) and over the full range (exp/log).
+"""
+
+# NOTE: pac_mini decimal-literal parsing is not correctly rounded and module-level
+# constant expressions are not folded, so precision-critical constants below are written
+# inline as exact M / 2^k expressions; TRIG_* literals were chosen to parse exactly.
+TRIG_PI = 3.141592653589793
+TRIG_TAU = 6.2831853071795865
+TRIG_HALF_PI = 1.5707963267948966
+
+
+
+@struct
+class SinCos:
+    s: float
+    c: float
+
+
+@struct
+class _TrigRed:
+    q: int
+    hi: float
+    lo: float
 
 
 def fabs_(x) -> float:
@@ -11,74 +33,239 @@ def fabs_(x) -> float:
     return x
 
 
+def _trig_inf() -> float:
+    big = 1e300
+    return big * big
+
+
+def _trig_nan() -> float:
+    inf = _trig_inf()
+    return inf - inf
+
+
+def _is_nonfinite(x) -> bool:
+    """True for NaN and +-Inf."""
+    d = x - x
+    return d != d
+
+
+def _signbit(x) -> bool:
+    return copysign(1.0, x) < 0.0
+
+
 def ffloor(x) -> float:
+    if x != x:
+        return x
+    if fabs_(x) >= 4503599627370496.0:
+        return x
+    if x == 0.0:
+        return x
     n = float(int(x))
     if n > x:
         return n - 1.0
     return n
 
 
-def _wrap_pi(x) -> float:
-    """Reduce x to [-pi, pi]."""
-    r = x - float(int(x * 0.15915494309189535)) * TRIG_TAU
-    if r > TRIG_PI:
-        r = r - TRIG_TAU
-    if r < -TRIG_PI:
-        r = r + TRIG_TAU
-    return r
+def _reduce_step(x) -> _TrigRed:
+    """One Cody-Waite 3-part reduction: x = fn*pi/2 + (hi + lo); q = fn mod 4."""
+    t = x * 63661977236758133e-17
+    fn = 0.0
+    fq = 0
+    if fabs_(t) < 1000000000000000.0:
+        ki = int(t - 0.5)
+        if t >= 0.0:
+            ki = int(t + 0.5)
+        fn = float(ki)
+        fq = ki & 3
+    else:
+        fn = ffloor(t + 0.5)
+        fq = int(fn - 4.0 * ffloor(fn * 0.25))
+    r = x - fn * 1.5707963267341256
+    t = r
+    w = fn * 6.0771005063039665e-11
+    r = t - w
+    w = fn * (5376105825661043.0 * 37615819226313199e-53) - ((t - r) - w)
+    t = r
+    w = fn * (160220439.0 * 12621774483536189e-45)
+    r = t - w
+    w = fn * (7744522442262977.0 * 1.0947644252537633e-47) - ((t - r) - w)
+    y0 = r - w
+    y1 = (r - y0) - w
+    return _TrigRed(q=fq, hi=y0, lo=y1)
+
+
+def _reduce(x) -> _TrigRed:
+    """Reduce finite x to r in [-pi/4, pi/4]; huge |x| iterates (bounded, low accuracy)."""
+    red = _reduce_step(x)
+    if fabs_(red.hi) <= 0.7932:
+        return red
+    q = red.q
+    i = 0
+    while fabs_(red.hi) > 0.7932 and i < 64:
+        red = _reduce_step(red.hi)
+        q = (q + red.q) & 3
+        i += 1
+    return _TrigRed(q=q, hi=red.hi, lo=red.lo)
+
+
+def _ksin(x, y) -> float:
+    z = x * x
+    v = z * x
+    r = 8.3333333333224886e-3 + z * (-1.9841269829857948e-4 + z * ((6506786730409597.0 * 4.235164736271502e-22) + z * (-25050760253406862e-24 + z * (1537454791456095.0 * 1.0339757656912846e-25))))
+    return x - ((z * (0.5 * y - v * r) - y) - v * -0.16666666666666632)
+
+
+def _kcos(x, y) -> float:
+    z = x * x
+    r = z * (0.0416666666666666 + z * (-0.001388888888887411 + z * (24801587289476728e-21 + z * (-(5205429506036397.0 * 5.293955920339377e-23) + z * ((1261860039765105.0 * 1.6543612251060553e-24) + z * -(1757820317994549.0 * 6.4623485355705284e-27))))))
+    hz = 0.5 * z
+    w = 1.0 - hz
+    return w + (((1.0 - w) - hz) + (z * r - x * y))
+
+
+def fsincos(x) -> SinCos:
+    """sin(x) and cos(x) from a single argument reduction; NaN for non-finite x."""
+    if fabs_(x) < 0.7853981633974483:
+        return SinCos(s=_ksin(x, 0.0), c=_kcos(x, 0.0))
+    if _is_nonfinite(x):
+        n = x - x
+        return SinCos(s=n, c=n)
+    red = _reduce(x)
+    s = _ksin(red.hi, red.lo)
+    c = _kcos(red.hi, red.lo)
+    if red.q == 0:
+        return SinCos(s=s, c=c)
+    elif red.q == 1:
+        return SinCos(s=c, c=-s)
+    elif red.q == 2:
+        return SinCos(s=-s, c=-c)
+    else:
+        return SinCos(s=-c, c=s)
 
 
 def fsin(x) -> float:
-    """sin(x), abs error < 1e-12 on [-pi, pi]."""
-    r = _wrap_pi(x)
-    if r > TRIG_HALF_PI:
-        r = TRIG_PI - r
-    if r < -TRIG_HALF_PI:
-        r = -TRIG_PI - r
-    r2 = r * r
-    s = 1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362880.0 + r2 * (-1.0 / 39916800.0 + r2 * (1.0 / 6227020800.0 + r2 * (-1.0 / 1307674368000.0)))))))
-    return r * s
+    """sin(x); <= 1 ulp for |x| <= 1e6, NaN for non-finite x."""
+    if fabs_(x) < 0.7853981633974483:
+        return _ksin(x, 0.0)
+    if _is_nonfinite(x):
+        return x - x
+    red = _reduce(x)
+    if red.q == 0:
+        return _ksin(red.hi, red.lo)
+    elif red.q == 1:
+        return _kcos(red.hi, red.lo)
+    elif red.q == 2:
+        return -_ksin(red.hi, red.lo)
+    else:
+        return -_kcos(red.hi, red.lo)
 
 
 def fcos(x) -> float:
-    return fsin(x + TRIG_HALF_PI)
+    """cos(x); <= 1 ulp for |x| <= 1e6, NaN for non-finite x."""
+    if fabs_(x) < 0.7853981633974483:
+        return _kcos(x, 0.0)
+    if _is_nonfinite(x):
+        return x - x
+    red = _reduce(x)
+    if red.q == 0:
+        return _kcos(red.hi, red.lo)
+    elif red.q == 1:
+        return -_ksin(red.hi, red.lo)
+    elif red.q == 2:
+        return -_kcos(red.hi, red.lo)
+    else:
+        return _ksin(red.hi, red.lo)
 
 
 def ftan(x) -> float:
-    return fsin(x) / fcos(x)
+    """tan(x) from the same reduction (<= ~3 ulp); NaN for non-finite x."""
+    if fabs_(x) < 0.7853981633974483:
+        return _ksin(x, 0.0) / _kcos(x, 0.0)
+    if _is_nonfinite(x):
+        return x - x
+    red = _reduce(x)
+    s = _ksin(red.hi, red.lo)
+    c = _kcos(red.hi, red.lo)
+    if (red.q & 1) == 0:
+        return s / c
+    return -c / s
+
+
+def _atan_poly(a) -> float:
+    """a*(s1+s2) helper term for fatan (fdlibm coefficients)."""
+    z = a * a
+    w = z * z
+    s1 = z * (0.3333333333333293 + w * ((5146970997949439.0 * 2.7755575615628912e-17) + w * (9.0908871334365059e-2 + w * (6.6610731373875306e-2 + w * (4.9768779946159321e-2 + w * 0.016285820115365781)))))
+    s2 = w * (-0.199999999998764819 + w * (-0.11111110405462356 + w * (-0.0769187620504483 + w * (-5.8335701337905732e-2 + w * -3.6531572744216913e-2))))
+    return a * (s1 + s2)
+
+
+def _atan_pos(a) -> float:
+    """atan(a) for finite a >= 0."""
+    if a >= 73786976294838203e3:
+        return 1.5707963267948966 + (4967757600021511.0 * 12325951644078309e-48)
+    elif a < 37252902984619139e-25:
+        return a
+    elif a < 43749999999999998e-17:
+        return a - _atan_poly(a)
+    elif a < 0.6875:
+        t = (2.0 * a - 1.0) / (2.0 + a)
+        return 0.46364760900080607 - ((_atan_poly(t) - 2.2698777452961686e-17) - t)
+    elif a < 1.1875:
+        t = (a - 1.0) / (a + 1.0)
+        return 0.7853981633974483 - ((_atan_poly(t) - (4967757600021511.0 * 6.162975822039155e-33)) - t)
+    elif a < 2.4375:
+        t = (a - 1.5) / (1.0 + 1.5 * a)
+        return 0.98279372324732906 - ((_atan_poly(t) - (4511882386918333.0 * 3.0814879110195772e-33)) - t)
+    else:
+        t = -1.0 / a
+        return 1.5707963267948966 - ((_atan_poly(t) - (4967757600021511.0 * 12325951644078309e-48)) - t)
 
 
 def fatan(x) -> float:
-    """atan(x) in (-pi/2, pi/2) via double half-angle reduction + Taylor."""
-    neg = x < 0.0
-    a = fabs_(x)
-    inv = a > 1.0
-    if inv:
-        a = 1.0 / a
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    a = a / (1.0 + sqrt(1.0 + a * a))
-    a2 = a * a
-    t = a * (1.0 + a2 * (-1.0 / 3.0 + a2 * (1.0 / 5.0 + a2 * (-1.0 / 7.0 + a2 * (1.0 / 9.0 + a2 * (-1.0 / 11.0 + a2 * (1.0 / 13.0)))))))
-    t = t * 4.0
-    if inv:
-        t = TRIG_HALF_PI - t
-    if neg:
-        return -t
+    """atan(x) in [-pi/2, pi/2], <= 1 ulp; NaN passes through."""
+    if x != x:
+        return x
+    if x < 0.0:
+        return -_atan_pos(-x)
+    return _atan_pos(x)
+
+
+def _atan2_mag(ay, ax, neg_x) -> float:
+    """|atan2| for finite-or-inf non-zero magnitudes ay, ax."""
+    if ay == ax and _is_nonfinite(ay):
+        if neg_x:
+            return 3.0 * (1.5707963267948966 * 0.5) + 1.5 * (4967757600021511.0 * 12325951644078309e-48)
+        return 1.5707963267948966 * 0.5 + 0.5 * (4967757600021511.0 * 12325951644078309e-48)
+    if ay > ax:
+        t = _atan_pos(ax / ay)
+        if neg_x:
+            return 1.5707963267948966 + (t + (4967757600021511.0 * 12325951644078309e-48))
+        return 1.5707963267948966 - (t - (4967757600021511.0 * 12325951644078309e-48))
+    t = _atan_pos(ay / ax)
+    if neg_x:
+        return 3.141592653589793 - (t - (4967757600021511.0 * 24651903288156618e-48))
     return t
 
 
 def fatan2(y, x) -> float:
-    if x > 0.0:
-        return fatan(y / x)
-    if x < 0.0:
-        if y >= 0.0:
-            return fatan(y / x) + TRIG_PI
-        return fatan(y / x) - TRIG_PI
-    if y > 0.0:
-        return TRIG_HALF_PI
-    if y < 0.0:
-        return -TRIG_HALF_PI
-    return 0.0
+    """atan2(y, x) with IEEE signed-zero / infinity semantics."""
+    if x != x or y != y:
+        return x + y
+    neg_x = _signbit(x)
+    ax = fabs_(x)
+    ay = fabs_(y)
+    r = 0.0
+    if ay == 0.0:
+        if neg_x:
+            r = 3.141592653589793 + (4967757600021511.0 * 24651903288156618e-48)
+    elif ax == 0.0:
+        r = 1.5707963267948966 + (4967757600021511.0 * 12325951644078309e-48)
+    else:
+        r = _atan2_mag(ay, ax, neg_x)
+    if _signbit(y):
+        return -r
+    return r
 
 
 def fasin(x) -> float:
@@ -87,8 +274,267 @@ def fasin(x) -> float:
         v = 1.0
     if v < -1.0:
         v = -1.0
-    return fatan2(v, sqrt(1.0 - v * v))
+    return fatan2(v, sqrt((1.0 - v) * (1.0 + v)))
 
 
 def facos(x) -> float:
-    return TRIG_HALF_PI - fasin(x)
+    v = x
+    if v > 1.0:
+        v = 1.0
+    if v < -1.0:
+        v = -1.0
+    return 2.0 * fatan2(sqrt(1.0 - v), sqrt(1.0 + v))
+
+
+def _pow2i(k) -> float:
+    """Exact 2^k for -1022 <= k <= 1023 via binary exponentiation (<= 11 steps)."""
+    b = 2.0
+    n = k
+    if k < 0:
+        b = 0.5
+        n = -k
+    p = 1.0
+    while n > 0:
+        if (n & 1) == 1:
+            p = p * b
+        b = b * b
+        n = n >> 1
+    return p
+
+
+def _scale2(y, k) -> float:
+    """y * 2^k for |k| <= 1100 without spurious overflow/underflow of 2^k."""
+    if k > 1023:
+        return (y * 2.0) * _pow2i(k - 1)
+    if k < -1021:
+        return (y * _pow2i(k + 1000)) * _pow2i(-1000)
+    return y * _pow2i(k)
+
+
+def fexp(x) -> float:
+    """e^x (<= 1 ulp): +Inf on overflow, 0 on underflow, NaN passes through."""
+    if x != x:
+        return x
+    if x > 709.782712893384:
+        return _trig_inf()
+    if x < -745.13321910194116:
+        return 0.0
+    fk = ffloor(x * 1.4426950408889634 + 0.5)
+    hi = x - fk * 0.6931471803691238
+    lo = fk * 1.90821492927058758e-10
+    r = hi - lo
+    z = r * r
+    c = r - z * (0.16666666666666602 + z * (-27777777777015592e-19 + z * (66137563214379337e-21 + z * (-(7807914560613361.0 * 21175823681357508e-38) + z * (390835970239053.0 * 1.0587911840678754e-22)))))
+    y = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi)
+    return _scale2(y, int(fk))
+
+
+def _log_kernel(m, e) -> float:
+    """log(m * 2^e) for m in [sqrt(2)/2, sqrt(2)] (fdlibm Lg coefficients)."""
+    f = m - 1.0
+    s = f / (2.0 + f)
+    z = s * s
+    w = z * z
+    t1 = w * (3.9999999999409420e-1 + w * ((8006390766270639.0 * 2.7755575615628912e-17) + w * 1.5313837699209372e-1))
+    t2 = z * (66666666666667346e-17 + w * (0.2857142874366239 + w * (1.8183572161618049e-1 + w * 1.4798198605116586e-1)))
+    hfsq = 0.5 * f * f
+    dk = float(e)
+    return dk * 0.6931471803691238 - ((hfsq - (s * (hfsq + (t1 + t2)) + dk * 1.90821492927058758e-10)) - f)
+
+
+def flog(x) -> float:
+    """Natural log (<= 1 ulp): x<0 -> NaN, 0 -> -Inf, +Inf -> +Inf, NaN passes through."""
+    if x != x:
+        return x
+    if x < 0.0:
+        return _trig_nan()
+    if x == 0.0:
+        return -_trig_inf()
+    if _is_nonfinite(x):
+        return x
+    m = x
+    e = 0
+    if m < _pow2i(-1022):
+        m = m * _pow2i(54)
+        e = -54
+    sh = 512
+    while sh > 0:
+        f = _pow2i(sh)
+        fi = _pow2i(-sh)
+        if m >= f:
+            m = m * fi
+            e += sh
+        if m < fi:
+            m = m * f
+            e -= sh
+        sh = sh >> 1
+    if m < 1.0:
+        m = m * 2.0
+        e -= 1
+    if m > 1.4142135623730951:
+        m = m * 0.5
+        e += 1
+    return _log_kernel(m, e)
+
+
+def fpow(x, y) -> float:
+    """x**y = exp(y*log(x)) for x > 0 (~1e-13 relative); NaN for x <= 0 unless y == 0."""
+    if y == 0.0:
+        return 1.0
+    if x <= 0.0:
+        return _trig_nan()
+    return fexp(y * flog(x))
+
+
+def fhypot(x, y) -> float:
+    """sqrt(x*x + y*y) without intermediate overflow/underflow."""
+    ax = fabs_(x)
+    ay = fabs_(y)
+    if _is_nonfinite(ax) or _is_nonfinite(ay):
+        if ax == ay + ay or ay == ax + ax:
+            return _trig_inf()
+        return ax + ay
+    hi = ax
+    lo = ay
+    if ay > ax:
+        hi = ay
+        lo = ax
+    if hi == 0.0:
+        return 0.0
+    t = lo / hi
+    return hi * sqrt(1.0 + t * t)
+
+
+def _near(a, b, tol) -> bool:
+    """|a - b| <= tol * max(1, |b|)."""
+    s = fabs_(b)
+    if s < 1.0:
+        s = 1.0
+    return fabs_(a - b) <= tol * s
+
+
+def _st_sincos() -> int:
+    if not (_near(fsin(1.0e6), -0.34999350217129294, 2e-15) and _near(fcos(1.0e6), 0.9367521275331447, 2e-15)):
+        return 1
+    if not (_near(fsin(1.0e5), 0.03574879797201651, 2e-15) and _near(fcos(1.0e5), -0.9993608074382124, 2e-15)):
+        return 2
+    if not (_near(fsin(-12345.678), 0.7040813137533816, 2e-15) and _near(fcos(-12345.678), 0.7101193587160628, 2e-15)):
+        return 3
+    z = 0.0
+    nz = -z
+    if not (fsin(z) == 0.0 and not _signbit(fsin(z)) and fsin(nz) == 0.0 and _signbit(fsin(nz)) and fcos(nz) == 1.0):
+        return 4
+    if not (fabs_(fsin(TRIG_PI)) < 2e-16 and _near(fcos(TRIG_PI), -1.0, 2e-16) and fabs_(fsin(-TRIG_PI)) < 2e-16):
+        return 5
+    if not (_near(fsin(1.5707963257948965), 1.0, 2e-16) and fabs_(fcos(1.5707963257948965) - 1.000000143972711e-9) < 1e-15):
+        return 6
+    sc = fsincos(0.5)
+    if not (_near(sc.s, 0.479425538604203, 5e-16) and _near(sc.c, 0.8775825618903728, 5e-16)):
+        return 7
+    if not (_near(ftan(-12345.678), 0.9914971407432149, 4e-15) and _near(ftan(1.5707963257948965), 999999856.0273098, 2e-6)):
+        return 8
+    if not (fsin(1e-300) == 1e-300 and fcos(1e-300) == 1.0):
+        return 9
+    return 0
+
+
+def _st_nonfinite() -> int:
+    inf = _trig_inf()
+    nan = inf - inf
+    a = fsin(inf)
+    b = fcos(-inf)
+    c = ftan(nan)
+    if not (a != a and b != b and c != c):
+        return 20
+    sc = fsincos(nan)
+    if not (sc.s != sc.s and sc.c != sc.c):
+        return 21
+    big = fsin(1.0e300)
+    big2 = fcos(-1.7e308)
+    if not (fabs_(big) <= 1.0 and fabs_(big2) <= 1.0):
+        return 22
+    f = ffloor(nan)
+    if not (f != f and ffloor(1.0e300) == 1.0e300 and ffloor(-2.5) == -3.0 and ffloor(-3.0) == -3.0 and ffloor(2.7) == 2.0):
+        return 23
+    if not (ffloor(-1.0e20) == -1.0e20 and ffloor(-4503599627370495.5) == -4503599627370496.0):
+        return 24
+    return 0
+
+
+def _st_inverse() -> int:
+    v = 1.0 - 1.0 / 1048576.0
+    if not (_near(fasin(v), 1.5694152587531343, 1e-15) and _near(facos(v), 0.0013810680417624171, 1e-15)):
+        return 30
+    if not (_near(fasin(-v), -1.5694152587531343, 1e-15) and _near(facos(-v), 3.140211585548031, 1e-15)):
+        return 31
+    if not (fasin(1.0) == 1.5707963267948966 and facos(1.0) == 0.0 and _near(facos(-1.0), TRIG_PI, 2e-16) and fasin(2.0) == 1.5707963267948966):
+        return 32
+    if not (_near(fasin(0.5), 0.5235987755982989, 5e-16) and _near(facos(0.5), 1.0471975511965979, 5e-16) and fabs_(fasin(1e-8) - 1e-8) < 1e-22):
+        return 33
+    if not (_near(fatan(0.3), 0.2914567944778671, 5e-16) and _near(fatan(-2.0), -1.1071487177940904, 5e-16) and _near(fatan(1e10), 1.5707963266948965, 5e-16)):
+        return 34
+    if not (_near(fatan(0.9), 0.7328151017865066, 5e-16) and _near(fatan(1.5), 0.982793723247329, 5e-16)):
+        return 35
+    return 0
+
+
+def _st_atan2() -> int:
+    if not (_near(fatan2(1.0, 2.0), 0.4636476090008061, 5e-16) and _near(fatan2(1.0, -2.0), 2.677945044588987, 5e-16)):
+        return 40
+    if not (_near(fatan2(-1.0, -2.0), -2.677945044588987, 5e-16) and _near(fatan2(-1.0, 2.0), -0.4636476090008061, 5e-16)):
+        return 41
+    z = 0.0
+    nz = -z
+    if not (fatan2(z, -1.0) == TRIG_PI and fatan2(nz, -1.0) == -TRIG_PI):
+        return 42
+    a = fatan2(z, z)
+    b = fatan2(nz, z)
+    if not (a == 0.0 and not _signbit(a) and b == 0.0 and _signbit(b) and fatan2(nz, nz) == -TRIG_PI):
+        return 43
+    if not (fatan2(3.0, 1e-300) == TRIG_HALF_PI and fatan2(-3.0, z) == -TRIG_HALF_PI and fatan2(1e-300, 1e300) == 0.0):
+        return 44
+    inf = _trig_inf()
+    n = fatan2(inf - inf, 1.0)
+    if not (n != n and _near(fatan2(inf, inf), 0.7853981633974483, 5e-16) and _near(fatan2(-inf, -inf), -2.356194490192345, 5e-16)):
+        return 45
+    return 0
+
+
+def _st_explog() -> int:
+    if not (_near(fexp(1.0), 2.718281828459045, 5e-16) and _near(fexp(-1.0), 0.36787944117144233, 5e-16) and fexp(0.0) == 1.0):
+        return 50
+    if not (_near(fexp(700.0) / 1.0142320547350045e304, 1.0, 1e-13) and _near(fexp(-700.0) / 9.85967654375977e-305, 1.0, 1e-13)):
+        return 51
+    inf = _trig_inf()
+    sub = fexp(-745.0)
+    if not (fexp(710.0) == inf and fexp(inf) == inf and fexp(-inf) == 0.0 and fexp(-800.0) == 0.0 and sub > 0.0 and sub < _pow2i(-1070)):
+        return 52
+    n1 = fexp(inf - inf)
+    n2 = flog(-1.0)
+    if not (n1 != n1 and n2 != n2 and flog(0.0) == -inf and flog(inf) == inf and flog(1.0) == 0.0):
+        return 53
+    if not (_near(flog(2.0), 0.6931471805599453, 5e-16) and _near(flog(0.1), -2.3025850929940455, 5e-16) and _near(flog(1e300), 690.7755278982137, 1e-13)):
+        return 54
+    sub_in = _pow2i(-1022) * 0.25
+    if not (_near(flog(sub_in), -709.782712893384, 1e-14) and fabs_(flog(1.0000001) - 9.999999505838704e-8) < 1e-15 and _near(flog(123456.789), 11.723646487185881, 5e-16)):
+        return 55
+    if not (_near(fpow(2.5, 3.7), 29.67413253642086, 1e-13) and _near(fhypot(3e200, 4e200) / 5e200, 1.0, 1e-13) and fhypot(3.0, 4.0) == 5.0):
+        return 56
+    return 0
+
+
+def trig_selftest() -> int:
+    """0 on success; nonzero code identifies the failing check."""
+    r = _st_sincos()
+    if r != 0:
+        return r
+    r = _st_nonfinite()
+    if r != 0:
+        return r
+    r = _st_inverse()
+    if r != 0:
+        return r
+    r = _st_atan2()
+    if r != 0:
+        return r
+    return _st_explog()
