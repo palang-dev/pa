@@ -39,9 +39,11 @@ from .types import (
     VOID,
     Span,
     Type,
+    Vec,
 )
 
 SPAN_U8 = Span(U8)
+VEC_I64 = Vec(I64)
 
 
 @dataclass(frozen=True)
@@ -270,6 +272,39 @@ _SPECS: tuple[PrimSpec, ...] = (
     PrimSpec("__pa_net_read", "pa_net_read", (("val", I64), ("val", I64)), BYTES_OWNED, needs_net=True),
     PrimSpec("__pa_net_write", "pa_net_write", (("val", I64), ("view", BYTES_VIEW)), I64, needs_net=True),
     PrimSpec("__pa_net_close", "pa_net_close", (("val", I64),), VOID, needs_net=True),
+    PrimSpec(
+        "__pa_net_listen_reuseport",
+        "pa_net_listen_reuseport",
+        (("view", STR_VIEW), ("val", I64), ("val", I64)),
+        I64,
+        needs_net=True,
+    ),
+    PrimSpec("__pa_net_set_nonblock", "pa_net_set_nonblock", (("val", I64), ("val", I64)), I64, needs_net=True),
+    PrimSpec("__pa_net_epoll_create", "pa_net_epoll_create", (), I64, needs_net=True),
+    PrimSpec(
+        "__pa_net_epoll_ctl",
+        "pa_net_epoll_ctl",
+        (("val", I64), ("val", I64), ("val", I64), ("val", I64), ("val", I64)),
+        I64,
+        needs_net=True,
+    ),
+    PrimSpec(
+        "__pa_net_epoll_wait",
+        "pa_net_epoll_wait",
+        (("val", I64), ("mut_vec", VEC_I64), ("mut_vec", VEC_I64), ("val", I64), ("val", I64)),
+        I64,
+        mut_args=(1, 2),
+        needs_net=True,
+    ),
+    PrimSpec(
+        "__pa_net_read_nb",
+        "pa_net_read_nb",
+        (("val", I64), ("mut_vec", BYTES_OWNED), ("val", I64)),
+        I64,
+        mut_args=(1,),
+        needs_net=True,
+    ),
+    PrimSpec("__pa_net_write_nb", "pa_net_write_nb", (("val", I64), ("view", BYTES_VIEW)), I64, needs_net=True),
     PrimSpec(
         "__pa_http_request",
         "pa_http_request",

@@ -1,6 +1,6 @@
 """Selftests for the zero-libc simulation stdlib.
 
-Covers trig, math3d, ode, rigidbody, noise, mesh and particle:
+Covers trig, math3d, ode, rigidbody, noise, mesh, particle and geom3d:
 
 * ``--backend fast`` x86-64 selftests and aarch64 cross-compiles (need ``PAC_MINI`` or ``pac_mini`` on PATH,
   otherwise skipped);
@@ -31,6 +31,7 @@ MODULES = [
     ("libpa.noise", "noise_selftest"),
     ("libpa.mesh", "mesh_selftest"),
     ("libpa.particle", "particle_selftest"),
+    ("libpa.geom3d", "geom3d_selftest"),
 ]
 
 

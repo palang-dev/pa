@@ -1,0 +1,16 @@
+"""Pa UI (`libpa.ui`) — Convenience umbrella module for the PAB1 UI foundation library.
+
+Importing `libpa.ui` pulls in all 5 zero-overhead UI modules in topological order:
+- `libpa.ui_tokens`: Obsidian Graphite design tokens, spacing/radius/typography scales, variant enums
+- `libpa.ui_pab`: Canonical `PAB1` DrawBufBuilder & wire emitters
+- `libpa.ui_layout`: Pure-i64 `Rect`, `HitRegion`, box modifiers, flex split, CJK/ASCII text metrics
+- `libpa.ui_primitives`: `@inline` Tailwind-style atomic modifiers & drawing primitives
+- `libpa.ui_components`: Composite widgets (`ui_card`, `ui_bubble`, `ui_chip`, `ui_button`,
+  `ui_sidebar_item`, `ui_input`, `ui_table`, `ui_banner`, `ui_modal_frame`, `ui_tab`)
+"""
+
+from libpa.ui_tokens import UI_BG_CANVAS
+from libpa.ui_pab import DrawBufBuilder, db_new
+from libpa.ui_layout import HitRegion, Rect
+from libpa.ui_primitives import ui_box
+from libpa.ui_components import ui_button

@@ -85,3 +85,99 @@ def main() -> int:
     assert res.returncode == 0, f"stderr={res.stderr}\nstdout={res.stdout}"
     # chk = 0*1 + 65*2 + 255*3 + 0*4 + 42*5 = 130 + 765 + 210 = 1105
     assert res.stdout == "-1\n-1\n-1\n0\n0\n5\n5\n1105\n0\n"
+
+
+def test_net_epoll_nonblock_and_reuseport(tmp_path: Path) -> None:
+    """Verify SO_REUSEPORT, fcntl(O_NONBLOCK), epoll_create/ctl/wait, and non-blocking read/write."""
+    import sys
+
+    if sys.platform != "linux":
+        return
+    src = tmp_path / "net_epoll.pa"
+    src.write_text(
+        """\
+from libpa.bytes import as_bytes, bytes_new, from_utf8
+from libpa.cli import cli_arg
+from libpa.net import (
+    EPOLLIN,
+    EPOLL_CTL_ADD,
+    EPOLL_CTL_DEL,
+    NET_EAGAIN,
+    net_accept,
+    net_close,
+    net_connect_v4,
+    net_epoll_create,
+    net_epoll_ctl,
+    net_epoll_wait,
+    net_listen_reuseport,
+    net_read_nb,
+    net_set_nonblock,
+    net_write_nb,
+)
+from libpa.string import str_parse_i64
+
+def main() -> int:
+    port = str_parse_i64(cli_arg(1))
+    l1 = net_listen_reuseport("127.0.0.1", port, 64)
+    l2 = net_listen_reuseport("127.0.0.1", port, 64)
+    print(1 if (l1 >= 0 and l2 >= 0) else 0)
+    print(net_set_nonblock(l1, 1))
+    print(net_set_nonblock(l2, 1))
+    # Non-blocking accept with no pending clients returns -1 immediately
+    print(net_accept(l1))
+
+    ep = net_epoll_create()
+    print(1 if ep >= 0 else 0)
+    print(net_epoll_ctl(ep, EPOLL_CTL_ADD, l1, EPOLLIN, 101))
+    print(net_epoll_ctl(ep, EPOLL_CTL_ADD, l2, EPOLLIN, 102))
+
+    fds = [0] * 8
+    evs = [0] * 8
+    # Timeout with 0 ready events
+    print(net_epoll_wait(ep, mut(fds), mut(evs), 8, 5))
+
+    cfd = net_connect_v4("127.0.0.1", port)
+    n = net_epoll_wait(ep, mut(fds), mut(evs), 8, 500)
+    print(n)
+    lhit = l1 if fds[0] == 101 else l2
+    sfd = net_accept(lhit)
+    print(1 if sfd >= 0 else 0)
+    print(net_set_nonblock(sfd, 1))
+    print(net_epoll_ctl(ep, EPOLL_CTL_ADD, sfd, EPOLLIN, 777))
+
+    # Before client sends anything, non-blocking read must return NET_EAGAIN (-2)
+    rx = bytes_new(64)
+    print(net_read_nb(sfd, mut(rx), 64))
+
+    w = net_write_nb(cfd, as_bytes("ping-epoll"))
+    print(w)
+    n2 = net_epoll_wait(ep, mut(fds), mut(evs), 8, 500)
+    print(n2)
+    print(fds[0])
+    print(1 if (evs[0] & EPOLLIN) != 0 else 0)
+
+    r1 = net_read_nb(sfd, mut(rx), 64)
+    print(r1)
+    print(from_utf8(rx))
+    # Second read immediately returns NET_EAGAIN (-2)
+    print(net_read_nb(sfd, mut(rx), 64))
+
+    # Peer close -> EOF returns 0
+    net_close(cfd)
+    _ = net_epoll_wait(ep, mut(fds), mut(evs), 8, 500)
+    print(net_read_nb(sfd, mut(rx), 64))
+
+    print(net_epoll_ctl(ep, EPOLL_CTL_DEL, sfd, 0, 0))
+    net_close(sfd)
+    net_close(l1)
+    net_close(l2)
+    net_close(ep)
+    return 0
+""",
+        encoding="utf-8",
+    )
+    exe = compile_pa(str(src), out=str(tmp_path / "net_epoll"), mode="dev")
+    port = _free_tcp_port()
+    res = subprocess.run([str(exe), str(port)], capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, f"stderr={res.stderr}\nstdout={res.stdout}"
+    assert res.stdout == "1\n0\n0\n-1\n1\n0\n0\n0\n1\n1\n0\n0\n-2\n10\n1\n777\n1\n10\nping-epoll\n-2\n0\n0\n"

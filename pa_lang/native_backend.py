@@ -717,29 +717,50 @@ def native_test(
     return res.returncode
 
 
+def _dir_has_paw(root: str) -> bool:
+    for r, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "node_modules", "dist", "build")]
+        for fn in files:
+            if fn.endswith(".paw"):
+                return True
+    return False
+
+
 def native_sig(
     target: str,
     *,
     as_json: bool = False,
+    as_pai: bool = False,
+    include_private: bool = False,
+    output: str | None = None,
     include_dirs: list[str] | None = None,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
     """Emit compact symbol signatures via self-hosted `pac_mini sig`."""
     if include_dirs and len(include_dirs) > 1:
         return None
-    if os.path.isdir(target) or target.endswith(".paw"):
+    if target.endswith(".paw"):
         return None
+    if os.path.isdir(target):
+        if as_json or _dir_has_paw(target):
+            return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
     cmd = [str(bin_path), "sig", "--stdlib", str(STDLIB_DIR)]
     if as_json:
         cmd.append("--json")
+    if as_pai:
+        cmd.append("--pai")
+    if include_private:
+        cmd.append("--include-private")
+    if output:
+        cmd += ["-o", output]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
     cmd.append(target)
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode == 0 and as_json and res.stdout.strip():
+    if res.returncode == 0 and as_json and res.stdout.strip() and not output:
         try:
             syms = json.loads(res.stdout)
             mod_name = os.path.splitext(os.path.basename(target))[0] if os.path.exists(target) else target

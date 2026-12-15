@@ -1,0 +1,374 @@
+"""Reusable zero-libc non-blocking epoll PAB1 raw TCP server primitives.
+
+Provides connection slot lifecycle, non-blocking epoll RX/TX draining and
+flushing, bounded TX queueing, in-place front buffer compaction, and raw /
+length-prefixed PAB1 packet framing (`ViewportContract`, `InputEvent`,
+`TextAction`). Non-PAB1 traffic (such as HTTP) is rejected immediately.
+"""
+
+from libpa.bytes import as_bytes, bytes_append, bytes_new
+from libpa.net import (
+    EPOLLIN,
+    EPOLLOUT,
+    EPOLLRDHUP,
+    EPOLL_CTL_ADD,
+    EPOLL_CTL_DEL,
+    EPOLL_CTL_MOD,
+    NET_EAGAIN,
+    net_close,
+    net_epoll_create,
+    net_epoll_ctl,
+    net_listen_reuseport,
+    net_read_nb,
+    net_set_nonblock,
+    net_write_nb,
+)
+from libpa.string import sb_view, str_empty
+from libpa.ui_pab import (
+    INPUT_PKT_SIZE,
+    MSG_INPUT,
+    MSG_TEXT_ACTION,
+    MSG_VIEWPORT,
+    TEXT_ACTION_HDR_SIZE,
+    VIEWPORT_PKT_SIZE,
+    InputEvent,
+    TextAction,
+    ViewportContract,
+    pab_buf_u32_at,
+    pab_decode_input_event,
+    pab_decode_text_action,
+    pab_decode_viewport,
+    pab_has_magic,
+    pab_raw_encode_frame_into,
+)
+
+PAB_MAX_RX_BYTES = 2097152
+PAB_MAX_TX_QUEUE = 4194304
+
+PAB_PKT_NONE = 0
+PAB_PKT_VIEWPORT = 1
+PAB_PKT_INPUT = 2
+PAB_PKT_TEXT_ACTION = 3
+PAB_PKT_INVALID = -1
+
+_PAB_MAX_PKT_LEN = 1048576
+_PAB_MAX_TEXT_PAYLOAD = 1048576
+
+
+@struct
+class PabConnSlot:
+    fd: int
+    active: int
+    want_out: int
+    close_after_tx: int
+    tx_off: int
+    last_active_ms: int
+    rx: Bytes
+    tx: Bytes
+
+
+@struct
+class PabPacket:
+    kind: int
+    vp: ViewportContract
+    ev: InputEvent
+    act: TextAction
+
+
+def _empty_vp() -> ViewportContract:
+    return ViewportContract(
+        logical_w=0,
+        logical_h=0,
+        dpi_permille=0,
+        input_mode=0,
+        font_mode=0,
+        flags=0,
+        seq_id=0,
+    )
+
+
+def _empty_ev() -> InputEvent:
+    return InputEvent(
+        kind=0,
+        button=0,
+        input_mode=0,
+        x=0,
+        y=0,
+        dx=0,
+        dy=0,
+        key_code=0,
+        seq_id=0,
+    )
+
+
+def _empty_act() -> TextAction:
+    return TextAction(
+        valid=0,
+        action_kind=0,
+        flags=0,
+        seq_id=0,
+        target_idx=0,
+        payload=str_empty(),
+    )
+
+
+def _pkt_status(kind) -> PabPacket:
+    return PabPacket(kind=kind, vp=_empty_vp(), ev=_empty_ev(), act=_empty_act())
+
+
+def pab_conn_empty() -> PabConnSlot:
+    """Return an inactive empty connection slot."""
+    return PabConnSlot(
+        fd=-1,
+        active=0,
+        want_out=0,
+        close_after_tx=0,
+        tx_off=0,
+        last_active_ms=0,
+        rx=bytes_new(0),
+        tx=bytes_new(0),
+    )
+
+
+def pab_conn_open(fd, now_ms) -> PabConnSlot:
+    """Return an active connection slot wrapping a non-blocking socket fd."""
+    return PabConnSlot(
+        fd=fd,
+        active=1,
+        want_out=0,
+        close_after_tx=0,
+        tx_off=0,
+        last_active_ms=now_ms,
+        rx=bytes_new(256),
+        tx=bytes_new(0),
+    )
+
+
+def pab_conn_arm_out(epfd, slot_id, conn, want_out) -> void:
+    """Enable or disable EPOLLOUT interest on `conn.fd` when state changes."""
+    if conn.fd < 0 or conn.want_out == want_out:
+        return
+    evs = (EPOLLIN | EPOLLOUT | EPOLLRDHUP) if want_out != 0 else (EPOLLIN | EPOLLRDHUP)
+    _ = net_epoll_ctl(epfd=epfd, op=EPOLL_CTL_MOD, fd=conn.fd, events=evs, data=slot_id)
+    conn.want_out = want_out
+
+
+def pab_conn_close(epfd, conn) -> void:
+    """Deregister `conn.fd` from epoll, close the socket, and reset slot buffers."""
+    if conn.fd >= 0:
+        _ = net_epoll_ctl(epfd=epfd, op=EPOLL_CTL_DEL, fd=conn.fd, events=0, data=0)
+        net_close(conn.fd)
+    conn.fd = -1
+    conn.active = 0
+    conn.want_out = 0
+    conn.close_after_tx = 0
+    conn.tx_off = 0
+    conn.rx.clear()
+    conn.tx.clear()
+
+
+def pab_conn_queue_bytes(epfd, slot_id, conn, data_bv) -> int:
+    """Queue `data_bv` for non-blocking transmission, enforcing `PAB_MAX_TX_QUEUE`."""
+    n = len(data_bv)
+    if n == 0:
+        return 0
+    if conn.fd < 0:
+        return -1
+    if conn.tx_off >= len(conn.tx):
+        conn.tx.clear()
+        conn.tx_off = 0
+        if n > PAB_MAX_TX_QUEUE:
+            return -1
+        w = net_write_nb(conn.fd, data_bv)
+        if w == n:
+            return 0
+        if w > 0:
+            bytes_append(mut(conn.tx), data_bv[w:n])
+            pab_conn_arm_out(epfd=epfd, slot_id=slot_id, conn=mut(conn), want_out=1)
+            return 0
+        if w == NET_EAGAIN:
+            bytes_append(mut(conn.tx), data_bv)
+            pab_conn_arm_out(epfd=epfd, slot_id=slot_id, conn=mut(conn), want_out=1)
+            return 0
+        return -1
+    if len(conn.tx) - conn.tx_off + n > PAB_MAX_TX_QUEUE:
+        return -1
+    bytes_append(mut(conn.tx), data_bv)
+    pab_conn_arm_out(epfd=epfd, slot_id=slot_id, conn=mut(conn), want_out=1)
+    return 0
+
+
+def pab_conn_queue_frame(epfd, slot_id, conn, frame_bv, out_sb) -> int:
+    """Encode `[u32_le len][frame_bv]` into `out_sb` and queue it onto `conn`."""
+    pab_raw_encode_frame_into(frame_bv, mut(out_sb))
+    w_sv = sb_view(out_sb)
+    return pab_conn_queue_bytes(epfd=epfd, slot_id=slot_id, conn=mut(conn), data_bv=as_bytes(w_sv))
+
+
+def pab_conn_flush_tx(epfd, slot_id, conn) -> int:
+    """Flush queued TX bytes non-blockingly; returns < 0 on fatal error or close_after_tx."""
+    if conn.fd < 0:
+        return -1
+    n = len(conn.tx)
+    while conn.tx_off < n:
+        w = net_write_nb(conn.fd, conn.tx[conn.tx_off:n])
+        if w > 0:
+            conn.tx_off = conn.tx_off + w
+        elif w == NET_EAGAIN:
+            pab_conn_arm_out(epfd=epfd, slot_id=slot_id, conn=mut(conn), want_out=1)
+            return 0
+        else:
+            return -1
+    if n > 0:
+        conn.tx.clear()
+        conn.tx_off = 0
+    pab_conn_arm_out(epfd=epfd, slot_id=slot_id, conn=mut(conn), want_out=0)
+    if conn.close_after_tx != 0:
+        return -1
+    return 0
+
+
+def pab_conn_drain_rx(conn, now_ms) -> int:
+    """Drain non-blocking socket reads into `conn.rx` up to `PAB_MAX_RX_BYTES`.
+
+    Returns 1 on EOF, error, or RX buffer overflow; 0 otherwise.
+    """
+    if conn.fd < 0:
+        return 1
+    reads = 0
+    while reads < 16:
+        if len(conn.rx) >= PAB_MAX_RX_BYTES:
+            return 1
+        r = net_read_nb(conn.fd, mut(conn.rx), 4096)
+        if r > 0:
+            conn.last_active_ms = now_ms
+            reads = reads + 1
+            if len(conn.rx) > PAB_MAX_RX_BYTES:
+                return 1
+        elif r == NET_EAGAIN:
+            return 0
+        else:
+            return 1
+    return 0
+
+
+def pab_bytes_consume_front(buf, n) -> void:
+    """Remove the leading `n` bytes from `buf`, compacting remaining bytes forward."""
+    total = len(buf)
+    if n <= 0:
+        return
+    if n >= total:
+        buf.clear()
+        return
+    rem = bytes_new(total - n + 64)
+    bytes_append(mut(rem), buf[n:total])
+    buf.clear()
+    bytes_append(mut(buf), rem[0:len(rem)])
+
+
+def _decode_pab_slice(pkt) -> PabPacket:
+    n = len(pkt)
+    if n < 6 or not pab_has_magic(pkt):
+        return _pkt_status(PAB_PKT_INVALID)
+    mt = int(pkt[5])
+    if mt == MSG_VIEWPORT:
+        if n < VIEWPORT_PKT_SIZE:
+            return _pkt_status(PAB_PKT_INVALID)
+        vp = pab_decode_viewport(pkt)
+        return PabPacket(kind=PAB_PKT_VIEWPORT, vp=vp, ev=_empty_ev(), act=_empty_act())
+    if mt == MSG_INPUT:
+        if n < INPUT_PKT_SIZE:
+            return _pkt_status(PAB_PKT_INVALID)
+        ev = pab_decode_input_event(pkt)
+        return PabPacket(kind=PAB_PKT_INPUT, vp=_empty_vp(), ev=ev, act=_empty_act())
+    if mt == MSG_TEXT_ACTION:
+        if n < TEXT_ACTION_HDR_SIZE:
+            return _pkt_status(PAB_PKT_INVALID)
+        act = pab_decode_text_action(pkt)
+        if act.valid == 0:
+            return _pkt_status(PAB_PKT_INVALID)
+        return PabPacket(kind=PAB_PKT_TEXT_ACTION, vp=_empty_vp(), ev=_empty_ev(), act=act)
+    return _pkt_status(PAB_PKT_INVALID)
+
+
+def _try_pop_direct(rx) -> PabPacket:
+    blen = len(rx)
+    if blen < 6:
+        return _pkt_status(PAB_PKT_NONE)
+    mt = int(rx[5])
+    need = 0
+    if mt == MSG_VIEWPORT:
+        need = VIEWPORT_PKT_SIZE
+    elif mt == MSG_INPUT:
+        need = INPUT_PKT_SIZE
+    elif mt == MSG_TEXT_ACTION:
+        if blen < TEXT_ACTION_HDR_SIZE:
+            return _pkt_status(PAB_PKT_NONE)
+        plen = pab_buf_u32_at(rx[0:blen], 16)
+        if plen < 0 or plen > _PAB_MAX_TEXT_PAYLOAD:
+            return _pkt_status(PAB_PKT_INVALID)
+        need = TEXT_ACTION_HDR_SIZE + plen
+    else:
+        return _pkt_status(PAB_PKT_INVALID)
+    if blen < need:
+        return _pkt_status(PAB_PKT_NONE)
+    pkt = _decode_pab_slice(rx[0:need])
+    if pkt.kind == PAB_PKT_INVALID:
+        return pkt
+    pab_bytes_consume_front(mut(rx), need)
+    return pkt
+
+
+def _try_pop_prefixed(rx) -> PabPacket:
+    blen = len(rx)
+    plen = pab_buf_u32_at(rx[0:blen], 0)
+    if plen < 6 or plen > _PAB_MAX_PKT_LEN:
+        return _pkt_status(PAB_PKT_INVALID)
+    if blen >= 8 and not pab_has_magic(rx[4:blen]):
+        return _pkt_status(PAB_PKT_INVALID)
+    if blen < 4 + plen:
+        return _pkt_status(PAB_PKT_NONE)
+    pkt = _decode_pab_slice(rx[4 : 4 + plen])
+    if pkt.kind == PAB_PKT_INVALID:
+        return pkt
+    pab_bytes_consume_front(mut(rx), 4 + plen)
+    return pkt
+
+
+def pab_try_pop_packet(rx) -> PabPacket:
+    """Pop one raw or `[u32_le len]`-prefixed PAB1 packet from `rx`.
+
+    Returns `PAB_PKT_NONE` when more bytes are needed, `PAB_PKT_INVALID` on
+    non-PAB1 / malformed traffic, or a decoded `PabPacket` consuming its bytes.
+    """
+    blen = len(rx)
+    if blen < 4:
+        return _pkt_status(PAB_PKT_NONE)
+    if pab_has_magic(rx[0:blen]):
+        return _try_pop_direct(mut(rx))
+    return _try_pop_prefixed(mut(rx))
+
+
+def pab_listen_epoll(host, port, backlog) -> Vec[int]:
+    """Create a non-blocking SO_REUSEPORT listener and epoll fd (`data=-1` for lfd).
+
+    Returns `[lfd, epfd]` on success, or `[-1, -1]` on failure.
+    """
+    out = [-1, -1]
+    lfd = net_listen_reuseport(host, port, backlog)
+    if lfd < 0:
+        return out
+    if net_set_nonblock(lfd, 1) < 0:
+        net_close(lfd)
+        return out
+    epfd = net_epoll_create()
+    if epfd < 0:
+        net_close(lfd)
+        return out
+    if net_epoll_ctl(epfd=epfd, op=EPOLL_CTL_ADD, fd=lfd, events=EPOLLIN, data=-1) < 0:
+        net_close(epfd)
+        net_close(lfd)
+        return out
+    out[0] = lfd
+    out[1] = epfd
+    return out

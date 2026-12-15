@@ -1,0 +1,183 @@
+"""Layer 2A: Zero-overhead `@inline` atomic UI styling & drawing primitives.
+
+Compiles directly into compact `PAB1` DrawBuffer commands with zero heap
+allocation and zero runtime style parsing. All colors, spacings, and radii come
+from `libpa.ui.tokens`.
+"""
+
+from libpa.ui_layout import hit_add, hit_add_clipped, text_truncate_into
+from libpa.ui_pab import (
+    ALIGN_LEFT,
+    WEIGHT_BOLD,
+    WEIGHT_NORMAL,
+    db_fill_rect,
+    db_line_h,
+    db_stroke_rect,
+    db_text,
+    db_text_styled,
+    pab_pack_text_style_ex,
+)
+from libpa.ui_tokens import (
+    UI_BG_BACKDROP,
+    UI_BG_SURFACE,
+    UI_BORDER_NONE,
+    UI_BORDER_SUBTLE,
+    UI_RADIUS_NONE,
+    UI_RADIUS_XS,
+    UI_SPACE_1,
+    UI_SPACE_6,
+    UI_TEXT_HEADING,
+    UI_TEXT_MUTED,
+    UI_TEXT_PRIMARY,
+    UI_TEXT_SECONDARY,
+    UI_TIER_MD,
+    UI_TIER_SM,
+    UI_TIER_XS,
+    ui_surface_bg,
+    ui_surface_border,
+    ui_tier_lh,
+    ui_tier_px,
+)
+
+
+@inline
+def ui_fill(b, r, bg, radius) -> void:
+    """Emit a rounded filled rectangle from a `Rect`."""
+    db_fill_rect(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=bg, radius=radius)
+
+
+@inline
+def ui_stroke(b, r, border) -> void:
+    """Emit a single 1px hairline border when `border != UI_BORDER_NONE`."""
+    if border != UI_BORDER_NONE:
+        db_stroke_rect(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=border, stroke_w=1)
+
+
+@inline
+def ui_box(b, r, bg, border, radius) -> void:
+    """Atomic styled box: rounded fill + optional single 1px hairline border."""
+    db_fill_rect(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=bg, radius=radius)
+    if border != UI_BORDER_NONE:
+        db_stroke_rect(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=border, stroke_w=1)
+
+
+@inline
+def ui_surface(b, r, surface_kind, radius) -> void:
+    """Emit a semantic surface (`UI_SURFACE_FLAT/ELEVATED/OUTLINED/WELL`)."""
+    ui_box(
+        b=mut(b),
+        r=r,
+        bg=ui_surface_bg(surface_kind),
+        border=ui_surface_border(surface_kind),
+        radius=radius,
+    )
+
+
+@inline
+def ui_divider_h(b, x, y, w) -> void:
+    """Emit a subtle 1px horizontal hairline divider."""
+    db_line_h(b=mut(b), x=x, y=y, w=w, thick=1, color_argb=UI_BORDER_SUBTLE)
+
+
+@inline
+def ui_divider_v(b, x, y, h) -> void:
+    """Emit a subtle 1px vertical hairline divider."""
+    db_fill_rect(b=mut(b), x=x, y=y, w=1, h=h, color_argb=UI_BORDER_SUBTLE, radius=UI_RADIUS_NONE)
+
+
+@inline
+def ui_accent_bar(b, x, y, h, color) -> void:
+    """Emit a slim 2px vertical semantic accent bar (e.g. callouts, thinking blocks)."""
+    if h > 0:
+        db_fill_rect(b=mut(b), x=x, y=y, w=2, h=h, color_argb=color, radius=1)
+
+
+@inline
+def ui_dot(b, x, y, size, color) -> void:
+    """Emit a circular status indicator dot."""
+    db_fill_rect(b=mut(b), x=x, y=y, w=size, h=size, color_argb=color, radius=size // 2)
+
+
+@inline
+def ui_backdrop(b, lw, lh) -> void:
+    """Emit full-viewport translucent scrim for modals and drawers."""
+    db_fill_rect(b=mut(b), x=0, y=0, w=lw, h=lh, color_argb=UI_BG_BACKDROP, radius=UI_RADIUS_NONE)
+
+
+@inline
+def ui_text(b, r, text, color, tier, weight, align) -> void:
+    """Emit single-line styled text vertically aligned inside `Rect`."""
+    db_text(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=color, text=text, tier=tier, weight=weight, align=align)
+
+
+@inline
+def ui_text_muted(b, r, text, tier, align) -> void:
+    """Emit muted metadata / caption copy."""
+    db_text(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=UI_TEXT_MUTED, text=text, tier=tier, weight=WEIGHT_NORMAL, align=align)
+
+
+@inline
+def ui_text_secondary(b, r, text, tier, align) -> void:
+    """Emit secondary body copy."""
+    db_text(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=UI_TEXT_SECONDARY, text=text, tier=tier, weight=WEIGHT_NORMAL, align=align)
+
+
+@inline
+def ui_text_heading(b, r, text, tier) -> void:
+    """Emit crisp bold heading text."""
+    db_text(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=UI_TEXT_HEADING, text=text, tier=tier, weight=WEIGHT_BOLD, align=ALIGN_LEFT)
+
+
+@inline
+def ui_text_mono(b, r, text, color, tier, align) -> void:
+    """Emit monospaced code/telemetry text."""
+    style = pab_pack_text_style_ex(tier=tier, weight=WEIGHT_NORMAL, align=align, mono=1)
+    db_text_styled(b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, color_argb=color, text=text, style=style)
+
+
+def ui_text_trunc(b, r, text, color, tier, weight, align, scratch_sb) -> void:
+    """Truncate `text` into reusable `scratch_sb` (zero heap alloc) and emit."""
+    if r.w <= 8 or len(text) == 0:
+        return
+    disp = text_truncate_into(s=text, font_px=ui_tier_px(tier), max_w_px=r.w, out_sb=mut(scratch_sb))
+    lh = ui_tier_lh(tier)
+    ty = r.y + (r.h - lh) // 2 if r.h > lh else r.y
+    db_text(b=mut(b), x=r.x, y=ty, w=r.w, h=lh, color_argb=color, text=disp, tier=tier, weight=weight, align=align)
+
+
+@inline
+def ui_hit(hits, r, action, param) -> void:
+    """Register a clickable/tappable hit region for `Rect`."""
+    if action != 0 and r.w > 0 and r.h > 0:
+        hit_add(hits=mut(hits), id=len(hits) + 1, action=action, param=param, x=r.x, y=r.y, w=r.w, h=r.h)
+
+
+@inline
+def ui_hit_clipped(hits, clip_r, r, action, param) -> void:
+    """Register a scroll-clipped hit region for `Rect`."""
+    if action != 0:
+        hit_add_clipped(hits=mut(hits), clip_r=clip_r, action=action, param=param, r=r)
+
+
+def ui_scrollbar(b, box, scroll, content_h, view_h) -> void:
+    """Emit a slim 4px scrollbar track + thumb (suppressed by thin-client smooth scrollbar)."""
+    if content_h <= view_h or view_h < UI_SPACE_6:
+        return
+    max_sc = content_h - view_h
+    sb_x = box.x + box.w - 6
+    track_y = box.y + UI_SPACE_1
+    track_h = view_h - UI_SPACE_1 * 2
+    if track_h <= 8:
+        return
+    db_fill_rect(b=mut(b), x=sb_x, y=track_y, w=UI_SPACE_1, h=track_h, color_argb=UI_BG_SURFACE, radius=2)
+    thumb_h = (view_h * track_h) // content_h
+    if thumb_h < UI_SPACE_6:
+        thumb_h = UI_SPACE_6
+    travel = track_h - thumb_h
+    clamped = scroll
+    if clamped < 0:
+        clamped = 0
+    if clamped > max_sc:
+        clamped = max_sc
+    thumb_y = track_y + ((clamped * travel) // max_sc if max_sc > 0 else 0)
+    db_fill_rect(b=mut(b), x=sb_x, y=thumb_y, w=UI_SPACE_1, h=thumb_h, color_argb=UI_TEXT_MUTED, radius=2)

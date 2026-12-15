@@ -1,4 +1,17 @@
-"""RAII TCP socket client with connect/read/write timeouts and sandbox policy enforcement."""
+"""RAII TCP socket client and non-blocking epoll/SO_REUSEPORT primitives."""
+
+EPOLL_CTL_ADD = 1
+EPOLL_CTL_DEL = 2
+EPOLL_CTL_MOD = 3
+
+EPOLLIN = 1
+EPOLLOUT = 4
+EPOLLERR = 8
+EPOLLHUP = 16
+EPOLLRDHUP = 8192
+EPOLLET = 2147483648
+
+NET_EAGAIN = -2
 
 
 def tcp_connect(host, port, timeout_ms) -> TcpStream:
@@ -47,3 +60,31 @@ def net_write(fd, data) -> int:
 
 def net_close(fd) -> void:
     __pa_net_close(fd)
+
+
+def net_listen_reuseport(host, port, backlog) -> int:
+    return __pa_net_listen_reuseport(host, port, backlog)
+
+
+def net_set_nonblock(fd, enabled) -> int:
+    return __pa_net_set_nonblock(fd, enabled)
+
+
+def net_epoll_create() -> int:
+    return __pa_net_epoll_create()
+
+
+def net_epoll_ctl(epfd, op, fd, events, data) -> int:
+    return __pa_net_epoll_ctl(epfd, op, fd, events, data)
+
+
+def net_epoll_wait(epfd, out_fds, out_events, max_events, timeout_ms) -> int:
+    return __pa_net_epoll_wait(epfd, mut(out_fds), mut(out_events), max_events, timeout_ms)
+
+
+def net_read_nb(fd, dst, max_bytes) -> int:
+    return __pa_net_read_nb(fd, mut(dst), max_bytes)
+
+
+def net_write_nb(fd, data) -> int:
+    return __pa_net_write_nb(fd, data)

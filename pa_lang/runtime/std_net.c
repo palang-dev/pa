@@ -2,6 +2,9 @@
  * (thin runtime dlopen wrapper over mature libcurl + built-in POSIX/WinSock HTTP/1.1 fallback).
  */
 #include "std_common.h"
+#ifdef __linux__
+#include <sys/epoll.h>
+#endif
 
 #ifdef _WIN32
 typedef SOCKET pa_sock_t;
@@ -892,4 +895,130 @@ int64_t pa_net_write(int64_t fd, const uint8_t *p, int64_t n) {
 
 void pa_net_close(int64_t fd) {
     if (fd >= 0) pa_sock_close_fd((pa_sock_t)fd);
+}
+
+int64_t pa_net_listen_reuseport(const char *hp, int64_t hn, int64_t port, int64_t backlog) {
+    pa_net_wsa_init();
+    if (port <= 0 || port > 65535) return -1;
+    uint32_t ip_be = 0;
+    if (pa_parse_ipv4_be(hp, hn, &ip_be) != 0) return -1;
+    pa_sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == PA_INVALID_SOCK) return -1;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof(one));
+#ifdef SO_REUSEPORT
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, (const char *)&one, sizeof(one));
+#endif
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = ip_be;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        pa_sock_close_fd(fd);
+        return -1;
+    }
+    int bl = backlog > 0 ? (int)backlog : 64;
+    if (listen(fd, bl) != 0) {
+        pa_sock_close_fd(fd);
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+int64_t pa_net_set_nonblock(int64_t fd, int64_t enabled) {
+    if (fd < 0) return -1;
+#ifdef _WIN32
+    u_long mode = enabled ? 1UL : 0UL;
+    return ioctlsocket((pa_sock_t)fd, FIONBIO, &mode) == 0 ? 0 : -1;
+#else
+    int fl = fcntl((int)fd, F_GETFL, 0);
+    if (fl < 0) return -1;
+    fl = enabled ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
+    return fcntl((int)fd, F_SETFL, fl) == 0 ? 0 : -1;
+#endif
+}
+
+int64_t pa_net_epoll_create(void) {
+#ifdef __linux__
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    return ep >= 0 ? (int64_t)ep : -1;
+#else
+    return -1;
+#endif
+}
+
+int64_t pa_net_epoll_ctl(int64_t epfd, int64_t op, int64_t fd, int64_t events, int64_t data) {
+#ifdef __linux__
+    if (epfd < 0 || fd < 0) return -1;
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = (uint32_t)events;
+    ev.data.u64 = (uint64_t)data;
+    return epoll_ctl((int)epfd, (int)op, (int)fd, &ev) == 0 ? 0 : -1;
+#else
+    (void)epfd; (void)op; (void)fd; (void)events; (void)data;
+    return -1;
+#endif
+}
+
+int64_t pa_net_epoll_wait(int64_t epfd, PaVec *out_fds, PaVec *out_events, int64_t max_events, int64_t timeout_ms) {
+#ifdef __linux__
+    if (epfd < 0 || !out_fds || !out_events) return -1;
+    if (max_events <= 0) return 0;
+    int64_t n = max_events;
+    if (n > out_fds->n) n = out_fds->n;
+    if (n > out_events->n) n = out_events->n;
+    if (n > 256) n = 256;
+    if (n <= 0) return 0;
+    struct epoll_event evs[256];
+    int r;
+    do {
+        r = epoll_wait((int)epfd, evs, (int)n, (int)timeout_ms);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return -1;
+    int64_t *fd_p = (int64_t *)out_fds->p;
+    int64_t *ev_p = (int64_t *)out_events->p;
+    for (int i = 0; i < r; i++) {
+        fd_p[i] = (int64_t)evs[i].data.u64;
+        ev_p[i] = (int64_t)(uint64_t)evs[i].events;
+    }
+    return (int64_t)r;
+#else
+    (void)epfd; (void)out_fds; (void)out_events; (void)max_events; (void)timeout_ms;
+    return -1;
+#endif
+}
+
+int64_t pa_net_read_nb(int64_t fd, PaVec *dst, int64_t max_bytes) {
+    if (fd < 0 || !dst) return -1;
+    if (max_bytes <= 0) return 0;
+    if (max_bytes > 3968) max_bytes = 3968;
+    uint8_t tmp[3968];
+#ifdef _WIN32
+    int r = recv((pa_sock_t)fd, (char *)tmp, (int)max_bytes, 0);
+    if (r < 0) return WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
+#else
+    ssize_t r;
+    do { r = read((int)fd, tmp, (size_t)max_bytes); } while (r < 0 && errno == EINTR);
+    if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+#endif
+    if (r == 0) return 0;
+    pa_bytes_append_view(dst, tmp, (int64_t)r);
+    return (int64_t)r;
+}
+
+int64_t pa_net_write_nb(int64_t fd, const uint8_t *p, int64_t n) {
+    if (fd < 0) return -1;
+    if (n <= 0) return 0;
+#ifdef _WIN32
+    int r = send((pa_sock_t)fd, (const char *)p, (int)n, 0);
+    if (r < 0) return WSAGetLastError() == WSAEWOULDBLOCK ? -2 : -1;
+    return (int64_t)r;
+#else
+    ssize_t r;
+    do { r = send((int)fd, p, (size_t)n, MSG_NOSIGNAL); } while (r < 0 && errno == EINTR);
+    if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    return (int64_t)r;
+#endif
 }

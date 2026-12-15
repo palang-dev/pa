@@ -405,6 +405,42 @@ def matvec_q3_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
         out[r] = dot_q3_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=0, n=in_dim)
 
 
+def matmul_q4_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `Q4_0 × Q8_0` batched MatMul (`batch = len(q8_buf) // ((in_dim // 32) * 34)`).
+
+    Computes `out[b * out_dim + r] = W_q4[r, :] · X_q8[b, :]` for `0 <= b < batch`, `0 <= r < out_dim`.
+    """
+    nb = in_dim // 32
+    if nb <= 0 or out_dim <= 0:
+        return
+    row_bytes = nb * 18
+    q8_stride = nb * 34
+    batch = len(q8_buf) // q8_stride
+    total = batch * out_dim
+    for idx in parallel(total):
+        b = idx // out_dim
+        r = idx - b * out_dim
+        out[idx] = dot_q4_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=b * q8_stride, n=in_dim)
+
+
+def matmul_q3_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void:
+    """Multi-core zero-alloc `Q3_0 × Q8_0` batched MatMul (`batch = len(q8_buf) // ((in_dim // 32) * 34)`).
+
+    Computes `out[b * out_dim + r] = W_q3[r, :] · X_q8[b, :]` for `0 <= b < batch`, `0 <= r < out_dim`.
+    """
+    nb = in_dim // 32
+    if nb <= 0 or out_dim <= 0:
+        return
+    row_bytes = nb * 14
+    q8_stride = nb * 34
+    batch = len(q8_buf) // q8_stride
+    total = batch * out_dim
+    for idx in parallel(total):
+        b = idx // out_dim
+        r = idx - b * out_dim
+        out[idx] = dot_q3_0_q8_0(w_buf=w_buf, w_off=w_off + r * row_bytes, q8_buf=q8_buf, q8_off=b * q8_stride, n=in_dim)
+
+
 def rmsnorm_f64(out, x, w_buf, w_off, n, eps) -> void:
     """Zero-alloc RMSNorm with zero-copy `f32` weight slice: `out[i] = w[i] * x[i] / sqrt(mean(x^2) + eps)`."""
     ss = 0.0

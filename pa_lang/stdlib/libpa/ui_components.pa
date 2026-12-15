@@ -1,0 +1,446 @@
+"""Layer 2B: High-level composite UI components for `libpa.ui`.
+
+Every component compiles to compact, zero-allocation `PAB1` DrawBuffer commands
+using Design Tokens from `libpa.ui.tokens` and atomic primitives from
+`libpa.ui.primitives`. All functions keep <= 8 parameters for x86-64 & ARM64
+cross-architecture compatibility.
+
+Components:
+- Cards & Callouts: `ui_card`, `ui_card_titled`, `ui_callout`
+- Chat Bubbles: `ui_bubble_width`, `ui_bubble`
+- Pills & Badges: `ui_chip_width`, `ui_badge`, `ui_chip`, `ui_chip_clipped`
+- Buttons & Tabs: `ui_button`, `ui_button_clipped`, `ui_icon_button`, `ui_tab`
+- Navigation Sidebar: `ui_sidebar_header`, `ui_sidebar_item`
+- Inputs & Banners: `ui_input`, `ui_input_capsule`, `ui_banner`
+- Modals & Tables: `ui_modal_frame`, `ui_table_header`, `ui_table_row`, `ui_table`
+"""
+
+from libpa.string import str_slice_range, str_split_ranges
+from libpa.ui_layout import (
+    Rect,
+    flex_split_h,
+    hit_add,
+    rect_inset,
+    rect_inset_xy,
+    rect_make,
+    rect_shrink_top,
+    text_measure_px,
+    text_truncate_into,
+)
+from libpa.ui_pab import (
+    ALIGN_CENTER,
+    ALIGN_LEFT,
+    WEIGHT_BOLD,
+    WEIGHT_NORMAL,
+    db_fill_rect,
+    db_input_rect,
+    db_text,
+)
+from libpa.ui_primitives import (
+    ui_accent_bar,
+    ui_backdrop,
+    ui_box,
+    ui_divider_h,
+    ui_dot,
+    ui_fill,
+    ui_hit,
+    ui_hit_clipped,
+    ui_surface,
+    ui_text_heading,
+    ui_text_trunc,
+)
+from libpa.ui_tokens import (
+    UI_ACCENT,
+    UI_BG_ELEVATED,
+    UI_BG_HOVER,
+    UI_BG_SIDEBAR,
+    UI_BG_SURFACE,
+    UI_BG_WELL,
+    UI_BORDER_DEFAULT,
+    UI_BORDER_NONE,
+    UI_BORDER_SUBTLE,
+    UI_BTN_GHOST,
+    UI_BTN_SECONDARY,
+    UI_BTN_SUBTLE,
+    UI_BTN_SURFACE,
+    UI_BUBBLE_ASSISTANT,
+    UI_BUBBLE_SYSTEM,
+    UI_BUBBLE_USER,
+    UI_FONT_SM,
+    UI_FONT_XS,
+    UI_H_HEADER,
+    UI_H_MD,
+    UI_H_SM,
+    UI_LH_SM,
+    UI_LH_XS,
+    UI_RADIUS_LG,
+    UI_RADIUS_MD,
+    UI_RADIUS_NONE,
+    UI_RADIUS_PILL,
+    UI_RADIUS_SM,
+    UI_RADIUS_XL,
+    UI_SPACE_1,
+    UI_SPACE_1_5,
+    UI_SPACE_2,
+    UI_SPACE_2_5,
+    UI_SPACE_3,
+    UI_SPACE_3_5,
+    UI_SPACE_4,
+    UI_SPACE_5,
+    UI_SPACE_6,
+    UI_TEXT_MUTED,
+    UI_TEXT_PRIMARY,
+    UI_TEXT_SECONDARY,
+    UI_TIER_MD,
+    UI_TIER_SM,
+    UI_TIER_XS,
+    UI_TONE_ACCENT,
+    UI_TONE_NEUTRAL,
+    ui_btn_bg,
+    ui_btn_border,
+    ui_btn_fg,
+    ui_tone_bg,
+    ui_tone_border,
+    ui_tone_fg,
+)
+
+
+@struct
+class UiSidebarMeta:
+    dot_color: int
+    active: int
+    unread: int
+    right_pad: int
+    action: int
+    param: int
+
+
+# ---------------------------------------------------------------------------
+# 1. Cards & Callouts
+# ---------------------------------------------------------------------------
+@inline
+def ui_card(b, r, surface_kind, radius) -> Rect:
+    """Draw a modern card surface and return its padded inner content `Rect`."""
+    ui_surface(b=mut(b), r=r, surface_kind=surface_kind, radius=radius)
+    return rect_inset_xy(r, UI_SPACE_3, UI_SPACE_2_5)
+
+
+def ui_card_titled(b, r, surface_kind, title, scratch_sb) -> Rect:
+    """Draw a card with a clean single-line header + hairline rule; return body `Rect`."""
+    ui_surface(b=mut(b), r=r, surface_kind=surface_kind, radius=UI_RADIUS_LG)
+    hdr_h = UI_H_MD + UI_SPACE_1
+    if len(title) > 0 and r.h > hdr_h:
+        tr = Rect(x=r.x + UI_SPACE_3, y=r.y + UI_SPACE_2, w=r.w - UI_SPACE_6, h=UI_LH_SM)
+        ui_text_trunc(
+            b=mut(b), r=tr, text=title, color=UI_TEXT_PRIMARY,
+            tier=UI_TIER_SM, weight=WEIGHT_BOLD, align=ALIGN_LEFT, scratch_sb=mut(scratch_sb),
+        )
+        ui_divider_h(b=mut(b), x=r.x + 1, y=r.y + hdr_h, w=r.w - 2)
+        return rect_inset(r=r, left=UI_SPACE_3, top=hdr_h + UI_SPACE_2_5, right=UI_SPACE_3, bottom=UI_SPACE_2_5)
+    return rect_inset_xy(r, UI_SPACE_3, UI_SPACE_2_5)
+
+
+@inline
+def ui_callout(b, r, tone) -> Rect:
+    """Quiet surface callout with slim 2px left semantic accent bar (no harsh outline)."""
+    ui_fill(b=mut(b), r=r, bg=UI_BG_SURFACE, radius=UI_RADIUS_LG)
+    ui_accent_bar(b=mut(b), x=r.x, y=r.y + UI_SPACE_1_5, h=r.h - UI_SPACE_3, color=ui_tone_fg(tone))
+    return rect_inset(r=r, left=UI_SPACE_3, top=UI_SPACE_1_5, right=UI_SPACE_2_5, bottom=UI_SPACE_1_5)
+
+
+# ---------------------------------------------------------------------------
+# 2. Chat Bubbles
+# ---------------------------------------------------------------------------
+def ui_bubble_width(text, card_w, pct) -> int:
+    """Compute natural single/multi-line chat bubble width clamped to `pct`% of `card_w`."""
+    max_w = (card_w * pct) // 100
+    min_w = 160 if card_w >= 160 else card_w
+    if max_w < min_w:
+        max_w = min_w
+    if max_w > card_w:
+        max_w = card_w
+    lines = str_split_ranges(text, "\n")
+    best = 88
+    for i in range(len(lines)):
+        lw = text_measure_px(str_slice_range(text, lines[i]), UI_FONT_SM) + UI_SPACE_4 * 2 + UI_SPACE_1
+        if lw > best:
+            best = lw
+        if best >= max_w:
+            best = max_w
+            break
+    if best > card_w:
+        best = card_w
+    return best
+
+
+@inline
+def ui_bubble(b, r, role) -> Rect:
+    """Render a chat turn container (`UI_BUBBLE_USER/ASSISTANT/SYSTEM`); return inner `Rect`."""
+    if role == UI_BUBBLE_USER:
+        ui_box(b=mut(b), r=r, bg=UI_BG_HOVER, border=UI_BORDER_DEFAULT, radius=UI_RADIUS_XL)
+        return rect_inset_xy(r, UI_SPACE_4, UI_SPACE_3)
+    elif role == UI_BUBBLE_SYSTEM:
+        return ui_callout(b=mut(b), r=r, tone=UI_TONE_ACCENT)
+    return rect_inset(r=r, left=0, top=0, right=0, bottom=0)
+
+
+# ---------------------------------------------------------------------------
+# 3. Capsule Chips & Status Badges
+# ---------------------------------------------------------------------------
+@inline
+def ui_chip_width(label, pad_x) -> int:
+    """Measure capsule chip width for XS label + symmetric horizontal padding."""
+    return text_measure_px(label, UI_FONT_XS) + pad_x * 2
+
+
+@inline
+def ui_badge(b, r, label, tone) -> void:
+    """Non-interactive semantic pill badge (soft tint + crisp tone text, borderless)."""
+    bg = ui_tone_bg(tone)
+    fg = UI_TEXT_PRIMARY if tone == UI_TONE_NEUTRAL else ui_tone_fg(tone)
+    ui_fill(b=mut(b), r=r, bg=bg, radius=UI_RADIUS_PILL)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(b=mut(b), x=r.x, y=ty, w=r.w, h=UI_LH_XS, color_argb=fg, text=label, tier=UI_TIER_XS, weight=WEIGHT_NORMAL, align=ALIGN_CENTER)
+
+
+@inline
+def ui_chip(b, hits, r, label, tone, action, param) -> void:
+    """Interactive semantic capsule chip (soft tint + bold tone label + hit registration)."""
+    bg = ui_tone_bg(tone)
+    fg = UI_TEXT_PRIMARY if tone == UI_TONE_NEUTRAL else ui_tone_fg(tone)
+    rad = UI_RADIUS_PILL if r.h <= UI_H_SM else UI_RADIUS_MD
+    ui_fill(b=mut(b), r=r, bg=bg, radius=rad)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(b=mut(b), x=r.x, y=ty, w=r.w, h=UI_LH_XS, color_argb=fg, text=label, tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=ALIGN_CENTER)
+    ui_hit(hits=mut(hits), r=r, action=action, param=param)
+
+
+def ui_chip_clipped(b, hits, clip_r, r, label, tone, action, param) -> void:
+    """Interactive semantic capsule chip inside a scrollable clip region."""
+    bg = ui_tone_bg(tone)
+    fg = UI_TEXT_PRIMARY if tone == UI_TONE_NEUTRAL else ui_tone_fg(tone)
+    br = ui_tone_border(tone)
+    rad = UI_RADIUS_PILL if r.h <= UI_H_SM else UI_RADIUS_MD
+    ui_box(b=mut(b), r=r, bg=bg, border=br, radius=rad)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(b=mut(b), x=r.x, y=ty, w=r.w, h=UI_LH_XS, color_argb=fg, text=label, tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=ALIGN_CENTER)
+    ui_hit_clipped(hits=mut(hits), clip_r=clip_r, r=r, action=action, param=param)
+
+
+# ---------------------------------------------------------------------------
+# 4. Buttons & Tabs
+# ---------------------------------------------------------------------------
+@inline
+def ui_button(b, hits, r, label, variant, action, param) -> void:
+    """Standard button (`UI_BTN_PRIMARY/SECONDARY/GHOST/SUBTLE/SUCCESS/WARNING/DANGER/SURFACE`)."""
+    rad = UI_RADIUS_SM if r.h <= UI_H_SM else UI_RADIUS_MD
+    ui_box(b=mut(b), r=r, bg=ui_btn_bg(variant), border=ui_btn_border(variant), radius=rad)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(
+        b=mut(b), x=r.x + 2, y=ty, w=r.w - 4, h=UI_LH_XS,
+        color_argb=ui_btn_fg(variant), text=label, tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=ALIGN_CENTER,
+    )
+    ui_hit(hits=mut(hits), r=r, action=action, param=param)
+
+
+def ui_button_clipped(b, hits, clip_r, r, label, variant, action, param) -> void:
+    """Scroll-clipped button for lists and scrollable modal panels."""
+    rad = UI_RADIUS_SM if r.h <= UI_H_SM else UI_RADIUS_MD
+    ui_box(b=mut(b), r=r, bg=ui_btn_bg(variant), border=ui_btn_border(variant), radius=rad)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(
+        b=mut(b), x=r.x + 2, y=ty, w=r.w - 4, h=UI_LH_XS,
+        color_argb=ui_btn_fg(variant), text=label, tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=ALIGN_CENTER,
+    )
+    ui_hit_clipped(hits=mut(hits), clip_r=clip_r, r=r, action=action, param=param)
+
+
+@inline
+def ui_icon_button(b, hits, r, glyph, variant, action, param) -> void:
+    """Square/compact icon or single-glyph action button."""
+    rad = UI_RADIUS_SM if r.h <= UI_H_SM else UI_RADIUS_MD
+    ui_box(b=mut(b), r=r, bg=ui_btn_bg(variant), border=ui_btn_border(variant), radius=rad)
+    ty = r.y + (r.h - UI_LH_XS) // 2
+    db_text(
+        b=mut(b), x=r.x, y=ty, w=r.w, h=UI_LH_XS,
+        color_argb=ui_btn_fg(variant), text=glyph, tier=UI_TIER_SM, weight=WEIGHT_BOLD, align=ALIGN_CENTER,
+    )
+    ui_hit(hits=mut(hits), r=r, action=action, param=param)
+
+
+@inline
+def ui_tab(b, hits, r, label, active, action, param) -> void:
+    """Segmented tab button: subtle accent highlight when active, quiet surface when inactive."""
+    variant = UI_BTN_SUBTLE if active != 0 else UI_BTN_SURFACE
+    ui_button(b=mut(b), hits=mut(hits), r=r, label=label, variant=variant, action=action, param=param)
+
+
+# ---------------------------------------------------------------------------
+# 5. Sidebar Navigation
+# ---------------------------------------------------------------------------
+def ui_sidebar_header(b, r, title, title_left_pad, scratch_sb) -> void:
+    """Render recessed sidebar header bar with bottom hairline divider and truncated title."""
+    ui_fill(b=mut(b), r=r, bg=UI_BG_SIDEBAR, radius=UI_RADIUS_NONE)
+    ui_divider_h(b=mut(b), x=r.x, y=r.y + r.h - 1, w=r.w)
+    tw = r.w - title_left_pad - UI_SPACE_2
+    if tw > UI_SPACE_5 and len(title) > 0:
+        tr = Rect(x=r.x + title_left_pad, y=r.y + (r.h - UI_LH_SM) // 2, w=tw, h=UI_LH_SM)
+        ui_text_trunc(
+            b=mut(b), r=tr, text=title, color=UI_TEXT_PRIMARY,
+            tier=UI_TIER_MD, weight=WEIGHT_BOLD, align=ALIGN_LEFT, scratch_sb=mut(scratch_sb),
+        )
+
+
+def ui_sidebar_item(b, hits, clip_r, r, title, meta, scratch_sb) -> void:
+    """Render a navigation sidebar item with active pill, status dot, unread pip, and hit clip."""
+    if meta.active != 0:
+        ui_fill(b=mut(b), r=r, bg=UI_BG_ELEVATED, radius=UI_RADIUS_MD)
+    dot_y = r.y + (r.h - UI_SPACE_1_5) // 2
+    if meta.dot_color != 0:
+        ui_dot(b=mut(b), x=r.x + UI_SPACE_2_5, y=dot_y, size=UI_SPACE_1_5, color=meta.dot_color)
+    tx = r.x + (UI_SPACE_5 + 3 if meta.dot_color != 0 else UI_SPACE_3)
+    if meta.unread != 0:
+        ui_dot(b=mut(b), x=tx, y=r.y + (r.h - 5) // 2, size=5, color=UI_ACCENT)
+        tx = tx + UI_SPACE_2 + 1
+    if clip_r.h > 0:
+        ui_hit_clipped(hits=mut(hits), clip_r=clip_r, r=r, action=meta.action, param=meta.param)
+    else:
+        ui_hit(hits=mut(hits), r=r, action=meta.action, param=meta.param)
+    max_tw = (r.x + r.w - meta.right_pad) - tx - UI_SPACE_1
+    if max_tw > UI_SPACE_3 and len(title) > 0:
+        fg = UI_TEXT_PRIMARY if meta.active != 0 else UI_TEXT_MUTED
+        wt = WEIGHT_BOLD if meta.active != 0 else WEIGHT_NORMAL
+        tr = Rect(x=tx, y=r.y + (r.h - 18) // 2, w=max_tw, h=18)
+        disp = text_truncate_into(s=title, font_px=UI_FONT_SM, max_w_px=max_tw, out_sb=mut(scratch_sb))
+        db_text(b=mut(b), x=tr.x, y=tr.y, w=tr.w, h=tr.h, color_argb=fg, text=disp, tier=UI_TIER_SM, weight=wt, align=ALIGN_LEFT)
+
+
+# ---------------------------------------------------------------------------
+# 6. Inputs & Semantic Banners
+# ---------------------------------------------------------------------------
+@inline
+def ui_input(b, r, placeholder, mode, multiline, focus, submit_action) -> void:
+    """Render recessed text input box + emit `CMD_INPUT_RECT` for native IME/keyboard overlay."""
+    ui_box(b=mut(b), r=r, bg=UI_BG_WELL, border=UI_BORDER_DEFAULT, radius=UI_RADIUS_MD)
+    db_input_rect(
+        b=mut(b), x=r.x, y=r.y, w=r.w, h=r.h, bg_argb=UI_BG_WELL,
+        placeholder=placeholder, mode=mode, multiline=multiline, focus=focus, submit_action=submit_action,
+    )
+
+
+@inline
+def ui_input_capsule(b, r, radius) -> Rect:
+    """Render elevated composer capsule surface (used by chat composer docks); return inner `Rect`."""
+    ui_box(b=mut(b), r=r, bg=UI_BG_SURFACE, border=UI_BORDER_DEFAULT, radius=radius)
+    return rect_inset_xy(r, UI_SPACE_2_5, UI_SPACE_1_5)
+
+
+def ui_banner(b, r, text, tone, scratch_sb) -> Rect:
+    """Render a semantic inline alert/status banner; return inner `Rect`."""
+    ui_box(b=mut(b), r=r, bg=ui_tone_bg(tone), border=ui_tone_border(tone), radius=UI_RADIUS_MD)
+    inner = rect_inset_xy(r, UI_SPACE_2_5, UI_SPACE_1_5)
+    if len(text) > 0 and inner.w > UI_SPACE_5:
+        ui_text_trunc(
+            b=mut(b), r=inner, text=text, color=UI_TEXT_PRIMARY,
+            tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=ALIGN_LEFT, scratch_sb=mut(scratch_sb),
+        )
+    return inner
+
+
+# ---------------------------------------------------------------------------
+# 7. Modal Dialog Frame
+# ---------------------------------------------------------------------------
+def ui_modal_frame(b, hits, lw, lh, r, title, close_action) -> Rect:
+    """Render scrim + elevated modal sheet + clean header bar + Close button; return body `Rect`."""
+    ui_backdrop(b=mut(b), lw=lw, lh=lh)
+    hit_add(hits=mut(hits), id=len(hits) + 1, action=0, param=0, x=0, y=0, w=lw, h=lh)
+    ui_box(b=mut(b), r=r, bg=UI_BG_SURFACE, border=UI_BORDER_DEFAULT, radius=UI_RADIUS_XL)
+    ui_divider_h(b=mut(b), x=r.x + 1, y=r.y + UI_H_HEADER - 1, w=r.w - 2)
+    title_r = Rect(x=r.x + UI_SPACE_4 + 2, y=r.y + UI_SPACE_3_5 + 1, w=r.w - 108, h=UI_LH_SM)
+    ui_text_heading(b=mut(b), r=title_r, text=title, tier=UI_TIER_MD)
+    close_w = 62
+    close_h = UI_H_SM + 2
+    close_r = Rect(x=r.x + r.w - close_w - UI_SPACE_3_5, y=r.y + (UI_H_HEADER - close_h) // 2, w=close_w, h=close_h)
+    ui_button(b=mut(b), hits=mut(hits), r=close_r, label="Close", variant=UI_BTN_GHOST, action=close_action, param=0)
+    return rect_inset(r=r, left=UI_SPACE_4, top=UI_H_HEADER + UI_SPACE_2_5, right=UI_SPACE_4, bottom=UI_SPACE_3_5)
+
+
+# ---------------------------------------------------------------------------
+# 8. Data Table (`ui_table_header`, `ui_table_row`, `ui_table`)
+# ---------------------------------------------------------------------------
+def ui_table_header(b, r, labels, weights, aligns, scratch_sb) -> int:
+    """Render a modern table header row with recessed surface fill and hairline bottom divider."""
+    ui_fill(b=mut(b), r=r, bg=UI_BG_SURFACE, radius=UI_RADIUS_MD)
+    ui_divider_h(b=mut(b), x=r.x, y=r.y + r.h - 1, w=r.w)
+    cols = flex_split_h(x=r.x + UI_SPACE_2_5, w=r.w - UI_SPACE_5, gap=UI_SPACE_2, weights=weights)
+    ncols = len(cols)
+    nlbl = len(labels)
+    na = len(aligns)
+    cnt = ncols if ncols < nlbl else nlbl
+    for ci in range(cnt):
+        al = aligns[ci] if ci < na else ALIGN_LEFT
+        cr = Rect(x=cols[ci].x, y=r.y, w=cols[ci].w, h=r.h)
+        ui_text_trunc(
+            b=mut(b), r=cr, text=labels[ci], color=UI_TEXT_MUTED,
+            tier=UI_TIER_XS, weight=WEIGHT_BOLD, align=al, scratch_sb=mut(scratch_sb),
+        )
+    return r.y + r.h
+
+
+def ui_table_row(b, r, cells, weights, aligns, row_idx, scratch_sb) -> int:
+    """Render a single data table row with subtle zebra alternation and hairline separator."""
+    if (row_idx & 1) != 0:
+        ui_fill(b=mut(b), r=r, bg=UI_BG_SIDEBAR, radius=UI_RADIUS_NONE)
+    ui_divider_h(b=mut(b), x=r.x, y=r.y + r.h - 1, w=r.w)
+    cols = flex_split_h(x=r.x + UI_SPACE_2_5, w=r.w - UI_SPACE_5, gap=UI_SPACE_2, weights=weights)
+    ncols = len(cols)
+    nc = len(cells)
+    na = len(aligns)
+    cnt = ncols if ncols < nc else nc
+    for ci in range(cnt):
+        al = aligns[ci] if ci < na else ALIGN_LEFT
+        fg = UI_TEXT_PRIMARY if ci == 0 else UI_TEXT_SECONDARY
+        cr = Rect(x=cols[ci].x, y=r.y, w=cols[ci].w, h=r.h)
+        ui_text_trunc(
+            b=mut(b), r=cr, text=cells[ci], color=fg,
+            tier=UI_TIER_XS, weight=WEIGHT_NORMAL, align=al, scratch_sb=mut(scratch_sb),
+        )
+    return r.y + r.h
+
+
+def ui_table(b, r, headers, rows_flat, weights, aligns, scratch_sb) -> int:
+    """Render a complete multi-column data table (`rows_flat` packed row-major); return bottom y."""
+    ncols = len(headers)
+    if ncols <= 0 or r.w <= UI_SPACE_5:
+        return r.y
+    hdr_h = UI_H_MD
+    row_h = UI_H_MD
+    nrows = len(rows_flat) // ncols
+    total_h = hdr_h + nrows * row_h
+    draw_h = total_h if total_h <= r.h else r.h
+    ui_box(b=mut(b), r=Rect(x=r.x, y=r.y, w=r.w, h=draw_h), bg=UI_BG_WELL, border=UI_BORDER_SUBTLE, radius=UI_RADIUS_LG)
+    cy = ui_table_header(
+        b=mut(b), r=Rect(x=r.x + 1, y=r.y + 1, w=r.w - 2, h=hdr_h - 1),
+        labels=headers, weights=weights, aligns=aligns, scratch_sb=mut(scratch_sb),
+    )
+    cols = flex_split_h(x=r.x + UI_SPACE_2_5, w=r.w - UI_SPACE_5, gap=UI_SPACE_2, weights=weights)
+    na = len(aligns)
+    max_y = r.y + r.h
+    for ri in range(nrows):
+        if cy + row_h > max_y:
+            break
+        if (ri & 1) != 0:
+            ui_fill(b=mut(b), r=Rect(x=r.x + 1, y=cy, w=r.w - 2, h=row_h), bg=UI_BG_SIDEBAR, radius=UI_RADIUS_NONE)
+        if ri < nrows - 1:
+            ui_divider_h(b=mut(b), x=r.x + 1, y=cy + row_h - 1, w=r.w - 2)
+        base = ri * ncols
+        for ci in range(ncols):
+            al = aligns[ci] if ci < na else ALIGN_LEFT
+            fg = UI_TEXT_PRIMARY if ci == 0 else UI_TEXT_SECONDARY
+            cr = Rect(x=cols[ci].x, y=cy, w=cols[ci].w, h=row_h)
+            ui_text_trunc(
+                b=mut(b), r=cr, text=rows_flat[base + ci], color=fg,
+                tier=UI_TIER_XS, weight=WEIGHT_NORMAL, align=al, scratch_sb=mut(scratch_sb),
+            )
+        cy = cy + row_h
+    return cy

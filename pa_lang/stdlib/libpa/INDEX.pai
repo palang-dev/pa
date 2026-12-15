@@ -1,0 +1,998 @@
+# pa-index v1 | files=43 | symbols=873
+
+@mod __init__.pa (L1-L3)
+  consts: LIBPA_VERSION  # L3-L3
+
+@mod arena.pa (L1-L29)
+  def arena_new(cap) -> Arena  # L4-L5
+  def arena_alloc_bytes(a, n) -> span[u8]  # L8-L9
+  def arena_copy_bytes(a, b) -> bytes_view  # L12-L13
+  def arena_copy_str(a, s) -> str_view  # L16-L17
+  def arena_used(a) -> int  # L20-L21
+  def arena_capacity(a) -> int  # L24-L25
+  def arena_reset(a) -> void  # L28-L29
+
+@mod bits.pa (L1-L134)
+  def bswap32(x) -> int  # L10-L17
+  def bswap64(x) -> int  # L20-L25
+  def rotl32(x, n) -> int  # L28-L34
+  def rotr32(x, n) -> int  # L37-L43
+  def rotl64(x, n) -> int  # L46-L52
+  def rotr64(x, n) -> int  # L55-L61
+  def clz64(x) -> int  # L64-L87
+  def ctz64(x) -> int  # L90-L113
+  def popcnt64(x) -> int  # L116-L122
+  def bit_length(x) -> int  # L125-L129
+  def bit_count(x) -> int  # L132-L134
+
+@mod bytes.pa (L1-L488)
+  @struct ByteReader { buf: bytes_view, pos: int }  # L4-L7
+  def bytes_new(cap) -> Bytes  # L10-L11
+  def bytes_from_view(b) -> Bytes  # L14-L15
+  def bytes_append(dst, src) -> void  # L18-L19
+  def as_bytes(s) -> bytes_view  # L22-L23
+  def is_valid_utf8(b) -> bool  # L81-L83
+  def from_utf8(b) -> str_view  # L86-L87
+  def bytes_find(hay, needle) -> int  # L90-L91
+  def bytes_find_from(hay, needle, start) -> int  # L94-L95
+  def bytes_rfind(hay, needle) -> int  # L98-L99
+  def bytes_cmp(a, b) -> int  # L102-L103
+  def bytes_starts_with(b, prefix) -> bool  # L106-L110
+  def bytes_ends_with(b, suffix) -> bool  # L113-L118
+  def bytes_to_hex(b) -> String  # L145-L154
+  def bytes_from_hex(s) -> Bytes  # L157-L173
+  def base64_encode(b) -> String  # L261-L263
+  def base64_decode(s) -> Bytes  # L266-L268
+  def base64url_encode(b) -> String  # L271-L273
+  def base64url_decode(s) -> Bytes  # L276-L278
+  def url_encode(s) -> String  # L281-L294
+  def url_decode(s) -> String  # L297-L326
+  def reader_new(buf) -> ByteReader  # L329-L330
+  def reader_remaining(r) -> int  # L333-L334
+  def reader_eof(r) -> bool  # L337-L338
+  def reader_skip(r, n) -> void  # L341-L342
+  def reader_read_u8(r) -> u8  # L345-L348
+  def reader_read_u16_le(r) -> u64  # L351-L356
+  def reader_read_u16_be(r) -> u64  # L359-L364
+  def reader_read_u32_le(r) -> u64  # L367-L374
+  def reader_read_u32_be(r) -> u64  # L377-L384
+  def reader_read_u64_le(r) -> u64  # L387-L390
+  def reader_read_u64_be(r) -> u64  # L393-L396
+  def reader_read_slice(r, n) -> bytes_view  # L399-L402
+  def write_u8(dst, v) -> void  # L405-L406
+  def write_u16_le(dst, v) -> void  # L409-L412
+  def write_u16_be(dst, v) -> void  # L415-L418
+  def write_u32_le(dst, v) -> void  # L421-L426
+  def write_u32_be(dst, v) -> void  # L429-L434
+  def write_u64_le(dst, v) -> void  # L437-L440
+  def write_u64_be(dst, v) -> void  # L443-L446
+  def bytes_u16_at(buf, byte_off) -> int  # L449-L451
+  def bytes_i32_at(buf, byte_off) -> int  # L454-L456
+  def bytes_f32_at(buf, byte_off) -> float  # L459-L461
+  def bytes_f64_at(buf, byte_off) -> float  # L464-L466
+  def bytes_i64_at(buf, byte_off) -> int  # L469-L471
+  def bytes_copy_into(dst, dst_off, src, src_off, count) -> int  # L474-L487
+
+@mod cli.pa (L1-L29)
+  def cli_argc() -> int  # L4-L5
+  def cli_arg(idx) -> str_view  # L8-L9
+  def cli_has_flag(flag) -> bool  # L12-L17
+  def cli_get_opt(flag, default) -> str_view  # L20-L29
+
+@mod compress.pa (L1-L31)
+  consts: DEFAULT_MAX_DECOMPRESS  # L3-L3
+  def gzip_compress(data) -> Bytes  # L6-L7
+  def gzip_compress_level(data, level) -> Bytes  # L10-L11
+  def gzip_decompress(data) -> Bytes  # L14-L15
+  def gzip_decompress_max(data, max_bytes) -> Bytes  # L18-L19
+  def zlib_compress(data) -> Bytes  # L22-L23
+  def zlib_decompress(data) -> Bytes  # L26-L27
+  def zlib_decompress_max(data, max_bytes) -> Bytes  # L30-L31
+
+@mod crypto.pa (L1-L409)
+  deps: libpa.hash, libpa.rand
+  def ct_eq(a, b) -> bool  # L49-L58
+  def secure_zero(buf) -> void  # L61-L66
+  def random_bytes(n) -> Vec[u8]  # L69-L72
+  def chacha20_xor(key, nonce, counter, data) -> Vec[u8]  # L115-L133
+  def poly1305(key, msg) -> Vec[u8]  # L218-L264
+  def aead_seal(key, nonce, aad, plaintext) -> Vec[u8]  # L304-L314
+  def aead_verify(key, nonce, aad, sealed) -> bool  # L317-L329
+  def aead_open(key, nonce, aad, sealed) -> Vec[u8]  # L332-L342
+  def hmac_sha256(key, data) -> Vec[u8]  # L347-L371
+  def hkdf_extract(salt, ikm) -> Vec[u8]  # L374-L378
+  def hkdf_expand(prk, info, length) -> Vec[u8]  # L381-L404
+  def hkdf_sha256(salt, ikm, info, length) -> Vec[u8]  # L407-L409
+
+@mod csv.pa (L1-L436)
+  @struct CsvDoc { src: String, f_start: Vec[int32], f_len: Vec[int32], f_quoted: Vec[int32], row_offs: Vec[int32] }  # L4-L10
+  @struct CsvWriter { sb: StrBuf, delim: int, col: int }  # L13-L17
+  def csv_parse_delim(src, delim) -> CsvDoc  # L60-L87
+  def csv_parse(src) -> CsvDoc  # L90-L91
+  def csv_rows(doc) -> int  # L94-L96
+  def csv_cols(doc, row) -> int  # L99-L102
+  def csv_field(doc, row, col) -> str_view  # L115-L121
+  def csv_field_unescape(doc, row, col) -> String  # L124-L142
+  def csv_field_i64(doc, row, col) -> int  # L145-L147
+  def csv_field_f64(doc, row, col) -> float  # L150-L152
+  def cw_new_delim(delim) -> CsvWriter  # L157-L159
+  def cw_new() -> CsvWriter  # L162-L163
+  def cw_field(cw, val) -> void  # L174-L187
+  def cw_int(cw, val) -> void  # L190-L194
+  def cw_float(cw, val) -> void  # L197-L201
+  def cw_end_row(cw) -> void  # L204-L206
+  def cw_view(cw) -> str_view  # L209-L210
+  def cw_to_str(cw) -> String  # L213-L214
+  def cw_reset(cw) -> void  # L217-L219
+  def csv_find_col(header, name, delim) -> int  # L222-L247
+  def csv_row_str(row, idx, delim) -> str_view  # L250-L267
+  def csv_row_i64(row, idx, delim) -> int  # L270-L290
+  def csv_next_row_cols(buf, start, end, delim, cols) -> int  # L293-L313
+  def csv_col_str(buf, row_start, cols, idx) -> str_view  # L316-L322
+  def csv_col_i64(buf, row_start, cols, idx) -> int  # L325-L344
+  @struct CsvBatch2 { pos: int, end: int, delim: int, col_a: int, col_b: int, out_a: Vec[int], out_b: Vec[int] }  # L347-L355
+  def csv_batch2_new(start, end, delim, col_a, col_b, batch_size) -> CsvBatch2  # L358-L368
+  def csv_next_batch_i64_2(buf, batch) -> int  # L394-L436
+
+@mod env.pa (L1-L13)
+  def env_get(name) -> String  # L4-L5
+  def env_has(name) -> bool  # L8-L9
+  def env_set(name, val) -> int  # L12-L13
+
+@mod geom3d.pa (L1-L586)
+  deps: libpa.bytes
+  @struct Vec3 { x: float, y: float, z: float }  # L5-L9
+  def pa_sqrt(x) -> float  # L12-L16
+  @inline def vec3_add(a, b) -> Vec3  # L19-L21
+  @inline def vec3_sub(a, b) -> Vec3  # L24-L26
+  @inline def vec3_dot(a, b) -> float  # L29-L31
+  @inline def vec3_cross(a, b) -> Vec3  # L34-L40
+  def vec3_length(v) -> float  # L43-L44
+  def vec3_normalize(v) -> Vec3  # L47-L52
+  @inline def vec3_min(a, b) -> Vec3  # L55-L61
+  @inline def vec3_max(a, b) -> Vec3  # L64-L70
+  @struct Tri3 { n: Vec3, v0: Vec3, v1: Vec3, v2: Vec3 }  # L73-L78
+  def stl_read_u32_le(buf, off) -> int  # L81-L86
+  def stl_read_vec3_le(buf, off) -> Vec3  # L89-L94
+  def tri_area(v0, v1, v2) -> float  # L97-L100
+  def stl_parse_into(buf, out_tris) -> int  # L103-L121
+  @struct Aabb3 { min_pt: Vec3, max_pt: Vec3 }  # L123-L126
+  @struct MeshProps { bounds: Aabb3, area: float, volume: float, centroid: Vec3 }  # L129-L134
+  def aabb_empty() -> Aabb3  # L137-L142
+  def aabb_expand_pt(box, p) -> Aabb3  # L145-L146
+  def aabb_expand_tri(box, tri) -> Aabb3  # L149-L152
+  def mesh_compute_aabb(tris) -> Aabb3  # L169-L179
+  def mesh_compute_props(tris) -> MeshProps  # L182-L218
+  @struct Ray3 { origin: Vec3, dir: Vec3 }  # L221-L224
+  @struct RayHit { hit: bool, t: float, tri_idx: int }  # L227-L231
+  @inline def ray_tri_intersect(ray, tri, cull_back, t_min, t_max) -> RayHit  # L234-L260
+  def ray_mesh_intersect_linear(ray, tris, cull_back, t_min, t_max) -> RayHit  # L263-L270
+  @struct BvhNode { bounds: Aabb3, left: int, right: int, start: int, count: int }  # L273-L279
+  @inline def ray_aabb_hit(ray, box, t_min, t_max) -> bool  # L311-L338
+  def bvh_build_into(tris, indices, nodes) -> int  # L407-L442
+  def bvh_intersect_with_stack(ray, tris, indices, nodes, cull_back, stack) -> RayHit  # L502-L534
+  def bvh_intersect(ray, tris, indices, nodes, cull_back) -> RayHit  # L537-L542
+  def geom3d_unit_cube_stl() -> bytes_view  # L544-L546
+  def geom3d_selftest() -> int  # L553-L586
+
+@mod hash.pa (L1-L413)
+  def sha256(data) -> Bytes  # L171-L174
+  def sha256_hex(data) -> String  # L177-L180
+  def hmac_sha256_hex(key, data) -> String  # L183-L210
+  @struct _B3Out { cv: Vec[int], blk: Vec[u8], blen: int, ctr: int, flags: int }  # L215-L221
+  def blake3(data) -> Bytes  # L382-L386
+  def blake3_hex(data) -> String  # L389-L393
+  def blake3_keyed_hex(key32, data) -> String  # L396-L404
+  def fnv1a_64(data) -> u64  # L407-L413
+
+@mod http.pa (L1-L62)
+  deps: libpa.bytes
+  consts: DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES  # L5-L6
+  def http_get(url) -> HttpResponse  # L9-L10
+  def http_get_with(url, headers, timeout_ms) -> HttpResponse  # L13-L14
+  def http_post(url, body, content_type) -> HttpResponse  # L17-L19
+  def http_post_json(url, body) -> HttpResponse  # L22-L26
+  def http_request(method, url, headers, body, timeout_ms) -> HttpResponse  # L29-L30
+  def http_status(resp) -> int  # L33-L34
+  def http_ok(resp) -> bool  # L37-L38
+  def http_body(resp) -> bytes_view  # L41-L42
+  def http_text(resp) -> str_view  # L45-L46
+  def http_header(resp, name) -> str_view  # L49-L50
+  def http_error(resp) -> str_view  # L53-L54
+  def url_encode(s) -> String  # L57-L58
+  def url_decode(s) -> String  # L61-L62
+
+@mod io.pa (L1-L218)
+  def io_enable_sandbox() -> void  # L4-L5
+  def io_allow_read(prefix) -> int  # L8-L9
+  def io_allow_write(prefix) -> int  # L12-L13
+  def io_allow_env(key) -> int  # L16-L17
+  def io_allow_net(host) -> int  # L20-L21
+  def io_allow_exec(program) -> int  # L24-L25
+  def io_lock_policy() -> void  # L28-L29
+  def io_last_error() -> int  # L32-L33
+  def io_last_error_msg() -> str_view  # L36-L37
+  def fs_read_bytes(path) -> Bytes  # L40-L41
+  def fs_read_text(path) -> String  # L44-L45
+  def fs_mmap_ro(path) -> bytes_view  # L48-L49
+  def fs_munmap_ro(view) -> void  # L52-L53
+  def fs_write_bytes(path, data) -> int  # L56-L57
+  def fs_write_exec_bytes(path, data) -> int  # L60-L62
+  def fs_write_text(path, text) -> int  # L65-L66
+  def fs_append_bytes(path, data) -> int  # L69-L70
+  def fs_append_text(path, text) -> int  # L73-L74
+  def fs_exists(path) -> bool  # L77-L78
+  def fs_is_dir(path) -> bool  # L81-L82
+  def fs_is_file(path) -> bool  # L85-L86
+  def fs_file_size(path) -> int  # L89-L90
+  def fs_remove(path) -> int  # L93-L94
+  def fs_mkdir(path) -> int  # L97-L98
+  def fs_rename(src, dst) -> int  # L101-L102
+  def fs_list_dir(path) -> DirList  # L105-L106
+  def dir_list_ok(dl) -> bool  # L109-L110
+  def dir_list_len(dl) -> int  # L113-L114
+  def dir_list_name(dl, idx) -> str_view  # L117-L118
+  def dir_list_is_dir(dl, idx) -> bool  # L121-L122
+  def file_open_read(path) -> File  # L125-L126
+  def file_open_write(path) -> File  # L129-L130
+  def file_open_append(path) -> File  # L133-L134
+  def file_ok(f) -> bool  # L137-L138
+  def file_eof(f) -> bool  # L141-L142
+  def file_read_line(f) -> String  # L145-L146
+  def file_read_bytes(f, max_n) -> Bytes  # L149-L150
+  def file_write(f, data) -> int  # L153-L154
+  def file_write_text(f, text) -> int  # L157-L158
+  def file_flush(f) -> int  # L161-L162
+  def file_close(f) -> int  # L165-L166
+  def fs_open_dir(root, writable) -> FsDir  # L169-L170
+  def fs_dir_ok(d) -> bool  # L173-L174
+  def fs_dir_read_bytes(d, rel_path) -> Bytes  # L177-L178
+  def fs_dir_read_text(d, rel_path) -> String  # L181-L182
+  def fs_dir_write_bytes(d, rel_path, data) -> int  # L185-L186
+  def fs_dir_write_text(d, rel_path, text) -> int  # L189-L190
+  def fs_dir_list(d, rel_path) -> DirList  # L193-L194
+  def fs_dir_rename(d, old_rel, new_rel) -> int  # L197-L198
+  def fs_dir_open_read(d, rel_path) -> File  # L201-L202
+  def fs_dir_open_write(d, rel_path) -> File  # L205-L206
+  def stdin_read_line() -> String  # L209-L210
+  def stdin_read_all() -> String  # L213-L214
+  def write_stderr(s) -> int  # L217-L218
+
+@mod json.pa (L1-L328)
+  consts: JSON_NULL, JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT  # L3-L8
+  @struct JsonWriter { sb: StrBuf, stack: Vec[int32], counts: Vec[int32], expect_val: int }  # L11-L16
+  def json_parse(src) -> JsonDoc  # L21-L22
+  def json_ok(doc) -> bool  # L25-L26
+  def json_error(doc) -> str_view  # L29-L30
+  def json_root(doc) -> int  # L33-L34
+  def json_type(doc, tok) -> int  # L37-L38
+  def json_len(doc, tok) -> int  # L41-L42
+  def json_at(doc, arr_tok, idx) -> int  # L45-L46
+  def json_key_at(doc, obj_tok, idx) -> str_view  # L49-L50
+  def json_val_at(doc, obj_tok, idx) -> int  # L53-L54
+  def json_str(doc, tok) -> str_view  # L57-L58
+  def json_get(doc, obj_tok, key) -> int  # L61-L68
+  def json_i64(doc, tok) -> int  # L71-L74
+  def json_f64(doc, tok) -> float  # L77-L80
+  def json_bool(doc, tok) -> bool  # L83-L86
+  def json_escape(s) -> String  # L155-L158
+  def json_unescape(doc, tok) -> String  # L175-L199
+  def jw_new(cap) -> JsonWriter  # L204-L206
+  def jw_begin_obj(jw) -> void  # L221-L226
+  def jw_end_obj(jw) -> void  # L229-L234
+  def jw_begin_arr(jw) -> void  # L237-L242
+  def jw_end_arr(jw) -> void  # L245-L250
+  def jw_key(jw, key) -> void  # L253-L259
+  def jw_str(jw, val) -> void  # L262-L264
+  def jw_int(jw, val) -> void  # L267-L269
+  def jw_float(jw, val) -> void  # L272-L277
+  def jw_bool(jw, val) -> void  # L280-L282
+  def jw_null(jw) -> void  # L285-L287
+  def jw_str_field(jw, key, val) -> void  # L290-L292
+  def jw_int_field(jw, key, val) -> void  # L295-L297
+  def jw_float_field(jw, key, val) -> void  # L300-L302
+  def jw_bool_field(jw, key, val) -> void  # L305-L307
+  def jw_null_field(jw, key) -> void  # L310-L312
+  def jw_view(jw) -> str_view  # L315-L316
+  def jw_to_str(jw) -> String  # L319-L320
+  def jw_reset(jw) -> void  # L323-L328
+
+@mod map.pa (L1-L21)
+  def map_str_int() -> Map[str_view, int]  # L4-L5
+  def map_str_float() -> Map[str_view, float]  # L8-L9
+  def map_str_str() -> Map[str_view, String]  # L12-L13
+  def map_int_int() -> Map[int, int]  # L16-L17
+  def map_int_float() -> Map[int, float]  # L20-L21
+
+@mod math.pa (L1-L31)
+  consts: PI, TAU, LN2, SQRT2  # L3-L7
+  def clamp(x, lo, hi) -> float  # L10-L15
+  def lerp(a, b, t) -> float  # L18-L19
+  def deg_to_rad(deg) -> float  # L22-L23
+  def rad_to_deg(rad) -> float  # L26-L27
+  def sigmoid(x) -> float  # L30-L31
+
+@mod math3d.pa (L1-L973)
+  deps: libpa.geom3d, libpa.trig
+  consts: MATH3D_SING_EPS2  # L105-L105
+  @inline def vec3_scale(a, s) -> Vec3  # L9-L11
+  @inline def vec3_neg(a) -> Vec3  # L14-L16
+  @inline def vec3_lerp(a, b, t) -> Vec3  # L19-L21
+  def vec3_norm(a) -> float  # L24-L25
+  @struct Vec4 { x: float, y: float, z: float, w: float }  # L28-L33
+  @inline def vec4_add(a, b) -> Vec4  # L36-L38
+  @inline def vec4_sub(a, b) -> Vec4  # L41-L43
+  @inline def vec4_scale(a, s) -> Vec4  # L46-L48
+  @inline def vec4_dot(a, b) -> float  # L51-L53
+  def vec4_norm(a) -> float  # L56-L57
+  @struct Mat3 { m00: float, m01: float, m02: float, m10: float, m11: float, m12: float, m20: float, m21: float, m22: float }  # L59-L69
+  def mat3_identity() -> Mat3  # L72-L73
+  def mat3_mul(a, b) -> Mat3  # L76-L77
+  def mat3_transpose(a) -> Mat3  # L80-L81
+  def mat3_mul_vec3(a, v) -> Vec3  # L83-L88
+  def mat3_det(a) -> float  # L91-L96
+  def mat3_inverse_checked(a, out) -> int  # L155-L203
+  def mat3_inverse(a) -> Mat3  # L206-L211
+  def mat3_diag(x, y, z) -> Mat3  # L214-L215
+  @struct Mat4 { m00: float, m01: float, m02: float, m03: float, m10: float, m11: float, m12: float, m13: float, m20: float, m21: float, m22: float, m23: float, m30: float, m31: float, m32: float, m33: float }  # L218-L235
+  def mat4_identity() -> Mat4  # L238-L239
+  def mat4_mul(a, b) -> Mat4  # L242-L261
+  def mat4_transpose(a) -> Mat4  # L264-L265
+  def mat4_mul_vec4(a, v) -> Vec4  # L267-L273
+  def mat4_transform_point(a, p) -> Vec3  # L276-L285
+  def mat4_transform_dir(a, d) -> Vec3  # L288-L293
+  def mat4_translate(t) -> Mat4  # L296-L297
+  def mat4_scale(s) -> Mat4  # L300-L301
+  def mat4_rotate_x(a) -> Mat4  # L304-L308
+  def mat4_rotate_y(a) -> Mat4  # L311-L315
+  def mat4_rotate_z(a) -> Mat4  # L318-L322
+  def mat4_from_mat3(r) -> Mat4  # L325-L326
+  def mat4_to_mat3(a) -> Mat3  # L329-L330
+  def mat4_det(a) -> float  # L333-L346
+  def mat4_inverse_checked(a, out) -> int  # L399-L442
+  def mat4_inverse(a) -> Mat4  # L445-L450
+  def mat4_perspective(fovy, aspect, near, far) -> Mat4  # L456-L460
+  def mat4_perspective_zo(fovy, aspect, near, far) -> Mat4  # L463-L467
+  def mat4_ortho(left, right, bottom, top, near, far) -> Mat4  # L470-L475
+  def mat4_ortho_zo(left, right, bottom, top, near, far) -> Mat4  # L478-L483
+  def mat4_look_at(eye, center, up) -> Mat4  # L498-L513
+  @struct Quat { x: float, y: float, z: float, w: float }  # L519-L524
+  def quat_identity() -> Quat  # L527-L528
+  @inline def quat_dot(a, b) -> float  # L531-L533
+  @inline def quat_conj(q) -> Quat  # L536-L538
+  def quat_norm(q) -> float  # L541-L542
+  def quat_normalize(q) -> Quat  # L545-L550
+  def quat_mul(a, b) -> Quat  # L553-L560
+  def quat_from_axis_angle(axis, angle) -> Quat  # L563-L571
+  def quat_rotate(q, v) -> Vec3  # L574-L578
+  def quat_from_euler(roll, pitch, yaw) -> Quat  # L581-L597
+  def quat_to_euler(q) -> Vec3  # L600-L606
+  def quat_to_mat3(q) -> Mat3  # L609-L623
+  def quat_to_mat4(q) -> Mat4  # L626-L627
+  def quat_from_mat3(m) -> Quat  # L630-L644
+  def quat_nlerp(a, b, t) -> Quat  # L647-L652
+  def quat_slerp(a, b, t) -> Quat  # L655-L684
+  def mat4_trs(t, q, s) -> Mat4  # L687-L695
+  def math3d_selftest() -> int  # L953-L973
+
+@mod mesh.pa (L1-L604)
+  deps: libpa.geom3d, libpa.math3d, libpa.nn, libpa.bytes, libpa.trig
+  consts: MESH_STRIDE, MESH_PI, MESH_U32_MAX  # L16-L396
+  @struct Vertex { p: Vec3, n: Vec3, u: float, v: float }  # L20-L25
+  @struct Quad4 { i00: int, i01: int, i10: int, i11: int }  # L28-L33
+  @struct TerrainSpec { w: int, h: int, cell: float, amp: float }  # L36-L41
+  def mesh_vertex_count(vbo) -> int  # L44-L45
+  def terrain_mesh_into(heights, spec, vbo, ibo) -> void  # L100-L123
+  def lathe_mesh_into(radii, ys, segments, vbo, ibo) -> void  # L155-L191
+  def uv_sphere_into(radius, segments, rings, vbo, ibo) -> void  # L194-L208
+  def disc_cap_into(y, radius, up, segments, vbo, ibo) -> void  # L211-L227
+  def cylinder_mesh_into(radius, y0, y1, segments, vbo, ibo) -> void  # L230-L238
+  @struct Face { c0: Vec3, c1: Vec3, c2: Vec3, c3: Vec3, n: Vec3 }  # L244-L250
+  def box_mesh_into(half, vbo, ibo) -> void  # L262-L273
+  @struct XForm { pivot: Vec3, rot: Quat, offset: Vec3 }  # L279-L283
+  def mesh_xform_range(vbo, first, count, xf) -> void  # L286-L299
+  @struct RocketMeshSpec { length: float, radius: float, nose_len: float, nozzle_len: float, nozzle_exit_radius: float, gimbal_pitch: float, gimbal_yaw: float, segments: int }  # L305-L314
+  def rocket_mesh_into(spec, vbo, ibo) -> void  # L317-L329
+  @struct FinSpec { hinge: Vec3, span: float, chord: float, thick: float, angle: float }  # L332-L338
+  def grid_fin_mesh_into(fin, vbo, ibo) -> void  # L341-L347
+  def mesh_check_indices(vbo, ibo) -> int  # L353-L362
+  def mesh_check_winding(vbo, ibo) -> int  # L375-L388
+  def mesh_pack_vbo(vbo, dst) -> void  # L391-L393
+  def mesh_pack_ibo_u32(ibo, dst) -> int  # L399-L410
+  def mesh_selftest() -> int  # L590-L604
+
+@mod net.pa (L1-L90)
+  consts: EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLIN, EPOLLOUT, EPOLLERR, EPOLLHUP, EPOLLRDHUP, EPOLLET, NET_EAGAIN  # L3-L14
+  def tcp_connect(host, port, timeout_ms) -> TcpStream  # L17-L18
+  def tcp_ok(sock) -> bool  # L21-L22
+  def tcp_error(sock) -> str_view  # L25-L26
+  def tcp_write(sock, data) -> int  # L29-L30
+  def tcp_read(sock, max_bytes) -> Bytes  # L33-L34
+  def tcp_close(sock) -> void  # L37-L38
+  def net_listen(host, port, backlog) -> int  # L41-L42
+  def net_accept(listen_fd) -> int  # L45-L46
+  def net_connect_v4(host, port) -> int  # L49-L50
+  def net_read(fd, max_bytes) -> Bytes  # L53-L54
+  def net_write(fd, data) -> int  # L57-L58
+  def net_close(fd) -> void  # L61-L62
+  def net_listen_reuseport(host, port, backlog) -> int  # L65-L66
+  def net_set_nonblock(fd, enabled) -> int  # L69-L70
+  def net_epoll_create() -> int  # L73-L74
+  def net_epoll_ctl(epfd, op, fd, events, data) -> int  # L77-L78
+  def net_epoll_wait(epfd, out_fds, out_events, max_events, timeout_ms) -> int  # L81-L82
+  def net_read_nb(fd, dst, max_bytes) -> int  # L85-L86
+  def net_write_nb(fd, data) -> int  # L89-L90
+
+@mod nn.pa (L1-L452)
+  deps: libpa.bytes
+  consts: Q3_0_BLOCK_ELEMS, Q3_0_BLOCK_BYTES, Q4_0_BLOCK_ELEMS, Q4_0_BLOCK_BYTES, Q8_0_BLOCK_ELEMS, Q8_0_BLOCK_BYTES  # L12-L17
+  def f16_to_f64(bits) -> float  # L20-L37
+  def f64_to_f16(v) -> int  # L40-L66
+  def f64_to_f32_bits(v) -> int  # L69-L90
+  def pack_f32_append(dst, v) -> void  # L93-L95
+  def pack_f32_vec(src, dst) -> void  # L98-L102
+  def set_f32_bytes(buf, byte_off, v) -> void  # L105-L111
+  def axpy_f32_bytes(y_buf, y_off, x_buf, x_off, alpha, n) -> void  # L114-L119
+  def quantize_q4_0_row(src, src_off, n, dst) -> void  # L131-L152
+  def quantize_q3_0_row(src, src_off, n, dst) -> void  # L164-L195
+  def quantize_q8_0(src, n, dst) -> void  # L208-L226
+  def quantize_q8_0_at(src, src_off, n, dst, dst_off) -> void  # L229-L249
+  def dot_f32_bytes(a_buf, a_off, b_buf, b_off, n) -> float  # L252-L257
+  def dot_f32_f64(w_buf, w_off, x, x_off, n) -> float  # L260-L265
+  def dot_q4_0_f32(w_buf, w_off, x_buf, x_off, n) -> float  # L268-L284
+  def dot_q4_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> float  # L287-L309
+  def dot_q3_0_q8_0(w_buf, w_off, q8_buf, q8_off, n) -> float  # L312-L334
+  def dot_q8_0_q8_0(a_buf, a_off, b_buf, b_off, n) -> float  # L337-L356
+  def axpy_q8_0_f64(dst, d_off, v_buf, v_off, alpha, n) -> void  # L359-L370
+  def matvec_f32(w_buf, w_off, x_buf, out, out_dim, in_dim) -> void  # L373-L377
+  def matvec_f32_f64(w_buf, w_off, x, out, out_dim, in_dim) -> void  # L380-L384
+  def matvec_q4_0_f32(w_buf, w_off, x_buf, out, out_dim, in_dim) -> void  # L387-L391
+  def matvec_q4_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void  # L394-L398
+  def matvec_q3_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void  # L401-L405
+  def matmul_q4_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void  # L408-L423
+  def matmul_q3_0_q8_0(w_buf, w_off, q8_buf, out, out_dim, in_dim) -> void  # L426-L441
+  def rmsnorm_f64(out, x, w_buf, w_off, n, eps) -> void  # L444-L452
+
+@mod noise.pa (L1-L380)
+  deps: libpa.geom3d, libpa.trig
+  consts: MASK32  # L10-L10
+  @struct FbmSpec { octaves: int, lacunarity: float, gain: float, seed: int }  # L13-L18
+  def fbm_default(seed) -> FbmSpec  # L21-L22
+  def perlin3(p, seed) -> float  # L64-L88
+  def perlin2(x, y, seed) -> float  # L113-L127
+  def simplex3(p, seed) -> float  # L167-L188
+  def fbm_perlin3(p, spec) -> float  # L229-L231
+  def fbm_simplex3(p, spec) -> float  # L234-L235
+  def fbm_perlin2(x, y, spec) -> float  # L238-L239
+  def turbulence_wind(p, spec) -> Vec3  # L242-L247
+  def heightmap_fill(out, w, h, scale, spec) -> void  # L250-L254
+  def noise_selftest() -> int  # L372-L380
+
+@mod ode.pa (L1-L388)
+  consts: DP_SAFETY, DP_MIN_FACTOR, DP_MAX_FACTOR  # L19-L21
+  def ode_axpy(y, k, a, out) -> void  # L24-L28
+  def rk4_combine(y, k1, k2, k3, k4, h, out) -> void  # L31-L36
+  def symplectic_euler_step(q, v, a, h) -> void  # L39-L44
+  def verlet_kick(v, a, h) -> void  # L47-L51
+  def verlet_drift(q, v, h) -> void  # L54-L58
+  def dp_stage_state(y, ks, n, stage, h, out) -> void  # L102-L121
+  def dp_solution(y, ks, n, h, out) -> void  # L124-L126
+  def dp_error(ks, n, h, err) -> void  # L129-L140
+  def dp_fsal(ks, n) -> void  # L143-L146
+  def dp_error_norm(err, y, y_new, atol, rtol) -> float  # L149-L167
+  def dp_step_factor_ex(err_norm, rejected) -> float  # L187-L206
+  def dp_step_factor(err_norm) -> float  # L209-L212
+  def ode_selftest() -> int  # L377-L388
+
+@mod pab_font8x8.pa (L1-L157)
+  def glyph_row_bits(cp, row) -> int  # L139-L157
+
+@mod pab_raster.pa (L1-L347)
+  deps: libpa.bytes, libpa.io, libpa.pab_font8x8, libpa.string, libpa.ui_pab
+  @struct PixelSurface { w: int, h: int, front: Vec[int32], back: Vec[int32], flip_count: int }  # L29-L35
+  @struct ClipRect { x0: int, y0: int, x1: int, y1: int }  # L38-L43
+  def surface_new(w, h) -> PixelSurface  # L46-L56
+  def surface_swap(s) -> void  # L59-L63
+  def surface_fb_hash(s) -> int  # L66-L77
+  def surface_write_ppm(s, path) -> int  # L80-L94
+  def scale_px(v, dpi_permille) -> int  # L97-L98
+  def raster_draw_frame(frame_bv, s) -> int  # L312-L347
+
+@mod pab_server.pa (L1-L374)
+  deps: libpa.bytes, libpa.net, libpa.string, libpa.ui_pab
+  consts: PAB_MAX_RX_BYTES, PAB_MAX_TX_QUEUE, PAB_PKT_NONE, PAB_PKT_VIEWPORT, PAB_PKT_INPUT, PAB_PKT_TEXT_ACTION, PAB_PKT_INVALID  # L45-L52
+  @struct PabConnSlot { fd: int, active: int, want_out: int, close_after_tx: int, tx_off: int, last_active_ms: int, rx: Bytes, tx: Bytes }  # L58-L67
+  @struct PabPacket { kind: int, vp: ViewportContract, ev: InputEvent, act: TextAction }  # L70-L75
+  def pab_conn_empty() -> PabConnSlot  # L119-L130
+  def pab_conn_open(fd, now_ms) -> PabConnSlot  # L133-L144
+  def pab_conn_arm_out(epfd, slot_id, conn, want_out) -> void  # L147-L153
+  def pab_conn_close(epfd, conn) -> void  # L156-L167
+  def pab_conn_queue_bytes(epfd, slot_id, conn, data_bv) -> int  # L170-L198
+  def pab_conn_queue_frame(epfd, slot_id, conn, frame_bv, out_sb) -> int  # L201-L205
+  def pab_conn_flush_tx(epfd, slot_id, conn) -> int  # L208-L228
+  def pab_conn_drain_rx(conn, now_ms) -> int  # L231-L252
+  def pab_bytes_consume_front(buf, n) -> void  # L255-L266
+  def pab_try_pop_packet(rx) -> PabPacket  # L338-L349
+  def pab_listen_epoll(host, port, backlog) -> Vec[int]  # L352-L374
+
+@mod particle.pa (L1-L532)
+  deps: libpa.geom3d, libpa.math3d, libpa.nn, libpa.trig, libpa.ode
+  consts: SPH_PI  # L22-L22
+  @struct GridSpec { origin: Vec3, cell: float, nx: int, ny: int, nz: int }  # L25-L31
+  @struct SphParams { mass: float, h: float, rest_density: float, stiffness: float, viscosity: float, gravity: Vec3 }  # L34-L41
+  def grid_cell_count(grid) -> int  # L44-L45
+  def spatial_hash_build(pos, n, grid, cells, cell_of) -> void  # L71-L96
+  def neighbors_into(pos, i, radius, grid, cells, out) -> int  # L99-L124
+  def kernel_poly6(r2, h) -> float  # L130-L136
+  def kernel_spiky(r, h) -> float  # L139-L145
+  def kernel_spiky_grad_mag(r, h) -> float  # L148-L154
+  def kernel_visc_laplacian(r, h) -> float  # L157-L162
+  def sph_density_pressure(pos, density, pressure, grid, cells, prm) -> void  # L229-L235
+  def sph_density_pressure_par(pos, density, pressure, grid, cells, prm) -> void  # L238-L244
+  def sph_forces(pos, vel, density, acc, grid, cells, prm) -> void  # L247-L254
+  def sph_forces_par(pos, vel, density, acc_v, grid, cells, prm) -> void  # L257-L261
+  def acc_unpack(acc_v, acc) -> void  # L264-L269
+  def box_collide(pos, vel, lo, hi, restitution) -> void  # L284-L290
+  def particles_pack_f32(pos, dst) -> void  # L293-L295
+  def particle_selftest() -> int  # L515-L532
+
+@mod path.pa (L1-L104)
+  def path_is_abs(p) -> bool  # L10-L17
+  def path_basename(p) -> str_view  # L20-L28
+  def path_dirname(p) -> str_view  # L31-L41
+  def path_ext(p) -> str_view  # L44-L49
+  def path_stem(p) -> str_view  # L52-L57
+  def path_join(a, b) -> String  # L60-L77
+  def glob_match(pattern, text) -> bool  # L80-L104
+
+@mod process.pa (L1-L87)
+  def proc_cmd(program) -> ProcCmd  # L4-L5
+  def proc_arg(cmd, arg) -> void  # L8-L9
+  def proc_cwd(cmd, dir_path) -> void  # L12-L13
+  def proc_env(cmd, key, val) -> void  # L16-L17
+  def proc_stdin(cmd, data) -> void  # L20-L21
+  def proc_timeout_ms(cmd, ms) -> void  # L24-L25
+  def proc_max_output(cmd, max_bytes) -> void  # L28-L29
+  def proc_run(cmd) -> ProcResult  # L32-L33
+  def proc_run_0(program) -> ProcResult  # L36-L38
+  def proc_run_1(program, a1) -> ProcResult  # L41-L44
+  def proc_run_2(program, a1, a2) -> ProcResult  # L47-L51
+  def proc_ok(res) -> bool  # L54-L55
+  def proc_exit_code(res) -> int  # L58-L59
+  def proc_timed_out(res) -> bool  # L62-L63
+  def proc_stdout(res) -> str_view  # L66-L67
+  def proc_stderr(res) -> str_view  # L70-L71
+  def proc_stdout_bytes(res) -> bytes_view  # L74-L75
+  def proc_stderr_bytes(res) -> bytes_view  # L78-L79
+  def proc_error(res) -> str_view  # L82-L83
+  def proc_which(program) -> String  # L86-L87
+
+@mod rand.pa (L1-L82)
+  @struct Rng { s0: u64, s1: u64, s2: u64, s3: u64 }  # L4-L9
+  def rng_new(seed) -> Rng  # L23-L32
+  def rng_u64(r) -> u64  # L35-L44
+  def rng_f64(r) -> float  # L47-L48
+  def rng_range(r, lo, hi) -> int  # L51-L53
+  def rand_seed(seed) -> void  # L56-L57
+  def rand_u64() -> u64  # L60-L61
+  def rand_i64(lo, hi) -> int  # L64-L66
+  def rand_f64() -> float  # L69-L70
+  def rand_normal(mu, sigma) -> float  # L73-L74
+  def csprng_u64() -> u64  # L77-L78
+  def csprng_bytes(buf) -> int  # L81-L82
+
+@mod rigidbody.pa (L1-L674)
+  deps: libpa.geom3d, libpa.math3d, libpa.trig
+  consts: GRAVITY_0, RHO_0, GAMMA_AIR, R_AIR  # L12-L15
+  @struct Wrench { force: Vec3, torque: Vec3 }  # L18-L21
+  @struct RocketSpec { dry_mass: float, dry_cg_x: float, dry_ixx: float, dry_iyy: float, dry_izz: float, tank_x0: float, tank_radius: float, prop_density: float, tank_length: float }  # L27-L37
+  @struct MassProps { mass: float, cg: Vec3, inertia: Mat3 }  # L40-L44
+  def update_mass_inertia(spec, prop_mass) -> MassProps  # L47-L79
+  @struct AtmoState { t: float, p: float, rho: float, a: float }  # L85-L90
+  @struct _IsaLayer { hb: float, tb: float, lapse: float, pb: float }  # L93-L98
+  def isa_state(alt) -> AtmoState  # L135-L151
+  def geopotential_altitude(z) -> float  # L154-L156
+  def atmosphere_density(alt) -> float  # L159-L161
+  def speed_of_sound(alt) -> float  # L164-L166
+  def dynamic_pressure(rho, speed) -> float  # L169-L170
+  def max_q(best_q, q) -> float  # L173-L177
+  def wind_shear_profile(alt, base_wind, shear_per_km) -> Vec3  # L180-L183
+  def angle_of_attack(v_body) -> float  # L186-L187
+  def sideslip_angle(v_body) -> float  # L190-L194
+  @struct AeroSpec { s_ref: float, cd0: float, cd_k: float, cl_alpha: float }  # L197-L202
+  def aero_drag_lift(v_rel_body, rho, aero) -> Vec3  # L205-L233
+  def wrench_at(force, arm) -> Wrench  # L236-L238
+  def tvc_thrust_wrench(thrust, pitch, yaw, nozzle_arm) -> Wrench  # L241-L251
+  def ray_triangle_intersect(ray, v0, v1, v2) -> RayHit  # L257-L261
+  @struct Obb { center: Vec3, axes: Mat3, half: Vec3 }  # L264-L268
+  def sat_obb_intersect(a, b) -> bool  # L305-L316
+  def ground_penetration(foot, ground_h) -> float  # L319-L321
+  @struct Plane { a: float, b: float, c: float, d: float }  # L324-L329
+  @struct Frustum { left: Plane, right: Plane, bottom: Plane, top: Plane, near: Plane, far: Plane }  # L332-L339
+  def frustum_from_mat4(vp) -> Frustum  # L350-L359
+  def frustum_from_mat4_zo(vp) -> Frustum  # L362-L375
+  def frustum_intersects_aabb(f, box) -> bool  # L396-L408
+  def frustum_intersects_sphere(f, center, radius) -> bool  # L411-L422
+  def rigidbody_selftest() -> int  # L660-L674
+
+@mod stats.pa (L1-L131)
+  deps: libpa.vec
+  def mean(xs) -> float  # L6-L13
+  def variance(xs) -> float  # L16-L25
+  def sample_variance(xs) -> float  # L28-L37
+  def stddev(xs) -> float  # L40-L41
+  def min_f64(xs) -> float  # L44-L52
+  def max_f64(xs) -> float  # L55-L63
+  def dot(a, b) -> float  # L66-L71
+  def covariance(a, b) -> float  # L74-L83
+  def correlation(a, b) -> float  # L86-L91
+  def percentile(xs, p) -> float  # L94-L110
+  def median(xs) -> float  # L113-L114
+  def softmax(xs) -> Vec[float]  # L117-L131
+
+@mod string.pa (L1-L209)
+  @struct SliceRange { start: int, length: int }  # L4-L7
+  def str_find(s, needle) -> int  # L10-L11
+  def str_find_from(s, needle, start) -> int  # L14-L15
+  def str_rfind(s, needle) -> int  # L18-L19
+  def str_contains(s, needle) -> bool  # L22-L23
+  def str_starts_with(s, prefix) -> bool  # L26-L30
+  def str_ends_with(s, suffix) -> bool  # L33-L38
+  def str_trim(s) -> str_view  # L41-L42
+  def str_trim_left(s) -> str_view  # L45-L46
+  def str_trim_right(s) -> str_view  # L49-L50
+  def str_cmp(a, b) -> int  # L53-L54
+  def str_to_lower(s) -> String  # L57-L58
+  def str_to_upper(s) -> String  # L61-L62
+  def str_empty() -> String  # L65-L67
+  def str_from_view(v) -> String  # L70-L73
+  def str_replace(s, old, new) -> String  # L76-L92
+  def str_parse_i64(s) -> int  # L95-L96
+  def str_try_parse_i64(s, default) -> int  # L99-L100
+  def str_parse_f64(s) -> float  # L103-L104
+  def str_try_parse_f64(s, default) -> float  # L107-L108
+  def str_from_i64(v) -> String  # L111-L112
+  def str_from_u64(v) -> String  # L115-L116
+  def str_from_f64(v) -> String  # L119-L120
+  def str_from_bool(v) -> str_view  # L123-L124
+  def str_split_ranges(s, sep) -> Vec[SliceRange]  # L127-L142
+  def str_slice_range(s, r) -> str_view  # L145-L146
+  def sb_new(cap) -> StrBuf  # L149-L150
+  def sb_push(sb, s) -> void  # L153-L154
+  def sb_push_byte(sb, b) -> void  # L157-L158
+  def sb_push_int(sb, v) -> void  # L161-L162
+  def sb_push_float(sb, v) -> void  # L165-L166
+  def sb_push_bool(sb, v) -> void  # L169-L170
+  def sb_len(sb) -> int  # L173-L174
+  def sb_clear(sb) -> void  # L177-L178
+  def sb_view(sb) -> str_view  # L181-L182
+  def sb_to_str(sb) -> String  # L185-L186
+  def parse_i64_slice(buf, start, end) -> int  # L189-L209
+
+@mod table.pa (L1-L2893)
+  deps: libpa.bytes, libpa.csv, libpa.io, libpa.map, libpa.string, libpa.vec
+  consts: COL_I64, COL_F64, COL_I32, COL_F32, COL_U16, COL_DICT_STR, COL_I64_DELTA, COL_I32_RLE, ZONE_BLOCK_ROWS, ZONE_PRUNE, ZONE_MIXED, ZONE_ALL (+6 more)  # L27-L46
+  @struct ZonePruneStats { total_blocks: int, pruned_blocks: int, all_pass_blocks: int, scanned_blocks: int }  # L49-L54
+  @struct TableMeta { valid: int, n_rows: int, n_cols: int, col_types: Vec[int], col_offs: Vec[int], col_lens: Vec[int], col_zm_offs: Vec[int] }  # L57-L65
+  def table_read_meta(buf) -> TableMeta  # L123-L151
+  def table_has_zone_map(buf, meta, col_idx) -> bool  # L154-L162
+  def table_zone_blocks(meta) -> int  # L165-L167
+  def table_zone_min(buf, meta, col_idx, blk) -> int  # L170-L172
+  def table_zone_max(buf, meta, col_idx, blk) -> int  # L175-L177
+  def zone_classify_pred_i64(bmin, bmax, op, target) -> int  # L192-L205
+  def zone_classify_range_i64(bmin, bmax, lo, hi) -> int  # L208-L214
+  def table_zone_stats_pred(buf, meta, col_idx, op, target) -> ZonePruneStats  # L217-L234
+  def table_zone_stats_range(buf, meta, col_idx, lo, hi) -> ZonePruneStats  # L237-L254
+  def table_write_i64_2(path, col0, col1) -> int  # L257-L303
+  def col_sum_i64(buf, byte_off, n) -> int  # L306-L311
+  def col_sum_f64(buf, byte_off, n) -> float  # L314-L319
+  def col_filter_sum_i64(buf, off_a, off_b, eq_a, gt_b, n) -> int  # L322-L330
+  def col_filter_count_i64(buf, off_a, off_b, eq_a, gt_b, n) -> int  # L333-L339
+  def col_groupby_sum_i64(buf, off_k, off_v, n, sums, counts) -> void  # L342-L352
+  def col_sum_i32(buf, byte_off, n) -> int  # L355-L360
+  def col_sum_f32(buf, byte_off, n) -> float  # L363-L368
+  def col_filter_sum_f64(buf, off_k, off_v, eq_k, gt_v, n) -> float  # L371-L380
+  def col_groupby_sum_f64(buf, off_k, off_v, n, sums, counts) -> void  # L383-L392
+  @struct QueryAggI64 { count: int, total: int }  # L397-L400
+  @struct GroupAggI64 { sums: Vec[int], counts: Vec[int] }  # L403-L406
+  def query_filter_agg_i64(buf, meta, col_k, eq_k, col_v, gt_v) -> QueryAggI64  # L448-L466
+  def query_filter_sum_f64(buf, meta, col_k, eq_k, col_v, gt_v) -> float  # L469-L482
+  @struct _GroupChunk8 { v0: int, v1: int, v2: int, v3: int, v4: int, v5: int, v6: int, v7: int }  # L485-L494
+  def query_groupby_i64(buf, meta, col_k, col_v, n_groups) -> GroupAggI64  # L529-L557
+  def table_write_i64_chunks_2(path, chunks_a, chunks_b, total_rows) -> int  # L560-L591
+  def table_from_csv_i64_2(csv_path, out_path, delim, col_a, col_b) -> int  # L594-L650
+  def table_write_i64_cols(path, flat_cols, n_rows, n_cols) -> int  # L655-L693
+  def table_write_i32_cols(path, flat_cols, n_rows, n_cols) -> int  # L696-L723
+  def col_filter_sum_i32(buf, off_k, off_v, eq_k, gt_v, n) -> int  # L726-L735
+  def col_filter_sum_f32(buf, off_k, off_v, eq_k, gt_v, n) -> float  # L738-L747
+  def col_range_sum_i64(buf, off_v, lo, hi, n) -> int  # L750-L757
+  def col_range_count_i64(buf, off_v, lo, hi, n) -> int  # L760-L767
+  def query_filter_sum_i32(buf, meta, col_k, eq_k, col_v, gt_v) -> int  # L770-L783
+  def query_filter_sum_f32(buf, meta, col_k, eq_k, col_v, gt_v) -> float  # L786-L799
+  def query_range_agg_i64(buf, meta, col_v, lo, hi) -> QueryAggI64  # L835-L852
+  @struct DictCol { dict_vals: Vec[str_view], codes: Vec[int] }  # L855-L858
+  def col_dict_encode(vals) -> DictCol  # L861-L875
+  def col_dict_lookup_code(dc, target) -> int  # L878-L883
+  def col_dict_count_eq(dc, target) -> int  # L886-L895
+  @struct MinMaxI64 { valid: int, min_val: int, max_val: int }  # L901-L905
+  @struct JoinAggI64 { match_count: int, sum_left: int, sum_right: int }  # L908-L912
+  def col_min_i64(buf, off_v, n) -> int  # L915-L924
+  def col_max_i64(buf, off_v, n) -> int  # L927-L936
+  def query_minmax_i64(buf, meta, col_v) -> MinMaxI64  # L939-L974
+  def col_top_k_i64(buf, off_v, n, k) -> Vec[int]  # L995-L1022
+  @struct HashJoinTable { keys: Vec[int], sums: Vec[int], cnts: Vec[int], used: Vec[int], mask: int }  # L1039-L1045
+  def col_hash_join_build_i64(buf_r, off_rk, off_rv, nr, ht) -> void  # L1048-L1064
+  def col_hash_join_probe_i64(buf_l, off_lk, off_lv, n, ht, out3) -> void  # L1067-L1085
+  def query_hash_join_sum_i64(buf_l, meta_l, col_lk, col_lv, buf_r, meta_r, col_rk, col_rv) -> JoinAggI64  # L1088-L1127
+  def table_write_i64_f64(path, col0, col1) -> int  # L1154-L1186
+  @struct CsvChunkSpec { start: int, end: int, delim: int, col_a: int, col_b: int }  # L1263-L1269
+  def csv_parse_chunk_i64_f64(raw, spec, out_i, out_f) -> int  # L1272-L1296
+  def table_write_i64_f64_chunks(path, chunks_i, chunks_f, total_rows) -> int  # L1299-L1329
+  def table_from_csv_i64_f64(csv_path, out_path, col_i64, col_f64, delim) -> int  # L1344-L1402
+  @struct DictColMeta { valid: int, n_dict: int, n_rows: int, str_offs_pos: int, str_blob_pos: int, codes_pos: int }  # L1408-L1415
+  @struct DictGroupAgg { counts: Vec[int], sums: Vec[int], mins: Vec[int], maxs: Vec[int] }  # L1418-L1423
+  @struct GroupHashTable { cap: int, keys: Vec[int], states: Vec[int], counts: Vec[int], sums: Vec[int] }  # L1426-L1432
+  @struct GroupI64Agg { keys: Vec[int], counts: Vec[int], sums: Vec[int] }  # L1435-L1439
+  def table_dict_info(buf, meta, col_d) -> DictColMeta  # L1442-L1467
+  def table_dict_str_at(buf, dm, code) -> str_view  # L1470-L1478
+  def table_dict_lookup(buf, dm, target) -> int  # L1481-L1488
+  def table_write_dict_i64(path, str_col, val_col) -> int  # L1515-L1560
+  def col_i32_filter_sum_i64(buf, off_code, off_v, target_code, n) -> int  # L1563-L1569
+  def col_i32_filter_count_i64(buf, off_code, target_code, n) -> int  # L1572-L1578
+  def query_dict_filter_sum_i64(buf, meta, col_d, target, col_v) -> QueryAggI64  # L1581-L1599
+  def col_group_agg_i32_i64(buf, off_code, off_v, n, n_groups, out_agg) -> void  # L1602-L1613
+  def query_group_agg_dict_i64(buf, meta, col_d, col_v) -> DictGroupAgg  # L1616-L1660
+  def col_group_hash_i64(buf, off_k, off_v, n, ht) -> int  # L1663-L1687
+  def query_group_sum_i64(buf, meta, col_k, col_v, hint_groups) -> GroupI64Agg  # L1763-L1777
+  def col_encode_delta_i64(vals) -> Vec[u8]  # L1780-L1794
+  def col_decode_delta_i64(buf, byte_off, byte_len, n) -> Vec[int]  # L1797-L1816
+  def col_encode_rle_i32(codes) -> Vec[u8]  # L1819-L1839
+  def col_decode_rle_i32(buf, byte_off, byte_len, n) -> Vec[int]  # L1849-L1873
+  def col_rle_count_eq(buf, byte_off, byte_len, target) -> int  # L1876-L1896
+  def table_write_compressed_dict_i64(path, str_col, val_col) -> int  # L1899-L1946
+  def table_read_col_i64(buf, meta, col_idx) -> Vec[int]  # L1949-L1964
+  @struct JoinCols2Spec { off_k1: int, off_k2: int, off_v: int }  # L1970-L1974
+  @struct HashJoinTable2K { keys1: Vec[int], keys2: Vec[int], sums: Vec[int], cnts: Vec[int], used: Vec[int], mask: int }  # L1977-L1984
+  @struct CsvStreamSpec { pos: int, end: int, delim: int, col_s: int, col_i: int }  # L1987-L1993
+  def table_write_i64_3(path, col0, col1, col2) -> int  # L1996-L2052
+  def col_radix_sort_i64(buf, byte_off, n, desc) -> Vec[int]  # L2120-L2143
+  def col_merge4_i64(p0, p1, p2, p3, desc) -> Vec[int]  # L2150-L2188
+  def query_order_by_i64(buf, meta, col_idx, desc) -> Vec[int]  # L2191-L2216
+  def col_hash_join_2k_build_i64(buf_r, spec, nr, ht) -> void  # L2224-L2245
+  def col_hash_join_2k_probe_i64(buf_l, spec, n, ht, out3) -> void  # L2248-L2270
+  def query_hash_join_2k_sum_i64(buf_l, meta_l, lk1, lk2, lv, buf_r, meta_r, rk1, rk2, rv) -> JoinAggI64  # L2273-L2310
+  def col_pred_bitmap_i64(buf, byte_off, n, op, target) -> Vec[int]  # L2327-L2344
+  def col_pred_bitmap_range_i64(buf, byte_off, n, lo, hi) -> Vec[int]  # L2347-L2364
+  def col_pred_bitmap_i32(buf, byte_off, n, target_code) -> Vec[int]  # L2367-L2383
+  def col_bitmap_and(a, b) -> Vec[int]  # L2386-L2392
+  def col_bitmap_or(a, b) -> Vec[int]  # L2395-L2401
+  def col_bitmap_and_in(dst, src) -> void  # L2404-L2408
+  def col_bitmap_or_in(dst, src) -> void  # L2411-L2415
+  def col_bitmap_not(a, n) -> Vec[int]  # L2418-L2431
+  def col_bitmap_count(bm, n) -> int  # L2441-L2458
+  def col_bitmap_sum_range_i64(buf, byte_off, bm, word_start, n) -> int  # L2461-L2478
+  def col_bitmap_sum_i64(buf, byte_off, n, bm) -> int  # L2481-L2483
+  def query_pred_bitmap_i64(buf, meta, col_idx, op, target) -> Vec[int]  # L2495-L2532
+  def query_pred_bitmap_range_i64(buf, meta, col_idx, lo, hi) -> Vec[int]  # L2535-L2572
+  def query_dict_bitmap(buf, meta, col_d, target) -> Vec[int]  # L2575-L2583
+  def query_bitmap_agg_i64(buf, meta, col_v, bm) -> QueryAggI64  # L2586-L2607
+  def csv_parse_chunk_str_i64(raw, spec, out_off, out_len, out_i) -> int  # L2610-L2641
+  def col_reserve_u8(out_bytes, min_cap) -> void  # L2644-L2646
+  def col_pack_i32_chunk(codes, n, out_bytes) -> void  # L2649-L2656
+  def col_encode_delta_i64_chunk(vals, n, prev_box, out_bytes) -> void  # L2659-L2672
+  @struct StreamDict { cap: int, n_dict: int, offs: Vec[int], lens: Vec[int], codes: Vec[int], vals_off: Vec[int], vals_len: Vec[int] }  # L2745-L2753
+  def col_dict_intern_chunk(raw, b_off, b_len, n, sd, out_codes) -> int  # L2802-L2828
+  def table_from_csv_compressed_dict_i64(csv_path, out_path, col_str, col_i64, delim) -> int  # L2831-L2893
+
+@mod time.pa (L1-L148)
+  def now_ns() -> int  # L4-L5
+  def unix_ns() -> int  # L8-L9
+  def unix_ms() -> int  # L12-L13
+  def sleep_ns(ns) -> void  # L16-L17
+  def sleep_ms(ms) -> void  # L20-L21
+  def elapsed_ms(t0_ns, t1_ns) -> float  # L24-L25
+  @struct DateTime { year: int, month: int, day: int, hour: int, minute: int, second: int, nanos: int }  # L28-L36
+  def unix_to_iso8601(unix_t_ns) -> String  # L78-L79
+  def unix_to_iso8601_ms(unix_t_ns) -> String  # L82-L83
+  def unix_to_iso8601_ns(unix_t_ns) -> String  # L86-L87
+  def iso8601_to_unix_ns(s) -> int  # L90-L91
+  def unix_to_datetime(unix_t_ns) -> DateTime  # L109-L133
+  def datetime_to_unix_ns(dt) -> int  # L136-L148
+
+@mod trig.pa (L1-L540)
+  consts: TRIG_PI, TRIG_TAU, TRIG_HALF_PI  # L11-L13
+  @struct SinCos { s: float, c: float }  # L17-L20
+  @struct _TrigRed { q: int, hi: float, lo: float }  # L23-L27
+  def fabs_(x) -> float  # L30-L33
+  def ffloor(x) -> float  # L56-L66
+  def fsincos(x) -> SinCos  # L126-L143
+  def fsin(x) -> float  # L146-L160
+  def fcos(x) -> float  # L163-L177
+  def ftan(x) -> float  # L180-L191
+  def fatan(x) -> float  # L225-L231
+  def fatan2(y, x) -> float  # L251-L268
+  def fasin(x) -> float  # L271-L277
+  def facos(x) -> float  # L280-L286
+  def fexp(x) -> float  # L314-L329
+  def flog(x) -> float  # L345-L377
+  def fpow(x, y) -> float  # L380-L386
+  def fhypot(x, y) -> float  # L389-L405
+  def trig_selftest() -> int  # L526-L540
+
+@mod ui.pa (L1-L16)
+  deps: libpa.ui_tokens, libpa.ui_pab, libpa.ui_layout, libpa.ui_primitives, libpa.ui_components
+
+@mod ui_components.pa (L1-L446)
+  deps: libpa.string, libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens
+  @struct UiSidebarMeta { dot_color: int, active: int, unread: int, right_pad: int, action: int, param: int }  # L108-L115
+  @inline def ui_card(b, r, surface_kind, radius) -> Rect  # L121-L125
+  def ui_card_titled(b, r, surface_kind, title, scratch_sb) -> Rect  # L128-L140
+  @inline def ui_callout(b, r, tone) -> Rect  # L143-L148
+  def ui_bubble_width(text, card_w, pct) -> int  # L154-L173
+  @inline def ui_bubble(b, r, role) -> Rect  # L176-L184
+  @inline def ui_chip_width(label, pad_x) -> int  # L190-L193
+  @inline def ui_badge(b, r, label, tone) -> void  # L196-L203
+  @inline def ui_chip(b, hits, r, label, tone, action, param) -> void  # L206-L215
+  def ui_chip_clipped(b, hits, clip_r, r, label, tone, action, param) -> void  # L218-L227
+  @inline def ui_button(b, hits, r, label, variant, action, param) -> void  # L233-L243
+  def ui_button_clipped(b, hits, clip_r, r, label, variant, action, param) -> void  # L246-L255
+  @inline def ui_icon_button(b, hits, r, glyph, variant, action, param) -> void  # L258-L268
+  @inline def ui_tab(b, hits, r, label, active, action, param) -> void  # L271-L275
+  def ui_sidebar_header(b, r, title, title_left_pad, scratch_sb) -> void  # L281-L291
+  def ui_sidebar_item(b, hits, clip_r, r, title, meta, scratch_sb) -> void  # L294-L315
+  @inline def ui_input(b, r, placeholder, mode, multiline, focus, submit_action) -> void  # L321-L328
+  @inline def ui_input_capsule(b, r, radius) -> Rect  # L331-L335
+  def ui_banner(b, r, text, tone, scratch_sb) -> Rect  # L338-L347
+  def ui_modal_frame(b, hits, lw, lh, r, title, close_action) -> Rect  # L353-L365
+  def ui_table_header(b, r, labels, weights, aligns, scratch_sb) -> int  # L371-L387
+  def ui_table_row(b, r, cells, weights, aligns, row_idx, scratch_sb) -> int  # L390-L408
+  def ui_table(b, r, headers, rows_flat, weights, aligns, scratch_sb) -> int  # L411-L446
+
+@mod ui_layout.pa (L1-L393)
+  deps: libpa.string, libpa.ui_pab
+  @struct Rect { x: int, y: int, w: int, h: int }  # L12-L17
+  @struct HitRegion { id: int, action: int, param: int, x: int, y: int, w: int, h: int }  # L20-L28
+  @inline def rect_make(x, y, w, h) -> Rect  # L31-L33
+  @inline def rect_pad(r, p) -> Rect  # L36-L40
+  @inline def rect_inset_xy(r, px, py) -> Rect  # L43-L47
+  @inline def rect_inset(r, left, top, right, bottom) -> Rect  # L50-L54
+  @inline def rect_shrink_top(r, dy) -> Rect  # L57-L60
+  @inline def rect_shrink_bottom(r, dy) -> Rect  # L63-L66
+  @inline def rect_shrink_left(r, dx) -> Rect  # L69-L72
+  @inline def rect_shrink_right(r, dx) -> Rect  # L75-L78
+  @inline def rect_vcenter_y(r, item_h) -> int  # L81-L83
+  @inline def rect_contains(r, px, py) -> bool  # L86-L88
+  @inline def layout_breakpoint(logical_w) -> int  # L91-L97
+  @inline def layout_min_hit_h(input_mode) -> int  # L100-L102
+  @inline def layout_pad(bp, input_mode) -> int  # L105-L114
+  @inline def font_tier_px(tier) -> int  # L117-L129
+  @inline def grid_cols_for_bp(bp, compact_c, med_c, exp_c) -> int  # L132-L138
+  def flex_split_h(x, w, gap, weights) -> Vec[Rect]  # L141-L167
+  def utf8_char_bytes(lead_byte) -> int  # L170-L180
+  def char_width_mpx(s, byte_pos, char_len, font_px) -> int  # L217-L222
+  def char_width_mono_mpx(char_len, font_px) -> int  # L225-L228
+  def text_measure_px(s, font_px) -> int  # L231-L244
+  def text_measure_mono_px(s, font_px) -> int  # L247-L260
+  def text_truncate_into(s, font_px, max_w_px, out_sb) -> str_view  # L287-L295
+  def text_truncate_px(s, font_px, max_w_px) -> String  # L298-L306
+  def text_wrap_ranges(s, font_px, max_w_px, max_lines) -> Vec[SliceRange]  # L329-L367
+  @inline def hit_add(hits, id, action, param, x, y, w, h) -> void  # L370-L372
+  def hit_add_clipped(hits, clip_r, action, param, r) -> void  # L375-L383
+  def hit_test(hits, px, py) -> int  # L386-L393
+
+@mod ui_pab.pa (L1-L792)
+  deps: libpa.bytes, libpa.string
+  consts: PAB_MAGIC_0, PAB_MAGIC_1, PAB_MAGIC_2, PAB_MAGIC_3, PAB_VERSION, MSG_VIEWPORT, MSG_INPUT, MSG_TEXT_ACTION, BP_COMPACT, BP_MEDIUM, BP_EXPANDED, INPUT_POINTER (+46 more)  # L12-L80
+  @struct ViewportContract { logical_w: int, logical_h: int, dpi_permille: int, input_mode: int, font_mode: int, flags: int, seq_id: int }  # L83-L91
+  @struct InputEvent { kind: int, button: int, input_mode: int, x: int, y: int, dx: int, dy: int, key_code: int, seq_id: int }  # L94-L104
+  @struct TextAction { valid: int, action_kind: int, flags: int, seq_id: int, target_idx: int, payload: String }  # L107-L114
+  @struct DrawHeader { valid: int, version: int, breakpoint: int, font_mode: int, frame_flags: int, logical_w: int, logical_h: int, dpi_permille: int, frame_seq: int, cmd_count: int, str_count: int, str_table_off: int, str_blob_off: int, str_blob_len: int, raw_str_bytes: int, server_solve_us: int, query_us: int, bg_argb: int, checksum_fnv: int }  # L117-L137
+  @struct DrawCmd { op: int, flags: int, x: int, y: int, w: int, h: int, color_argb: int, arg0: int, arg1: int }  # L140-L150
+  @struct DrawBufBuilder { cmds_sb: StrBuf, cmd_count: int, str_blob: Bytes, str_offs: Vec[int], str_lens: Vec[int], str_hashes: Vec[int], buckets: Vec[int], raw_str_bytes: int }  # L153-L162
+  @inline def pab_pack_text_style(tier, weight, align) -> int  # L188-L190
+  @inline def pab_pack_text_style_ex(tier, weight, align, mono) -> int  # L193-L195
+  @inline def pab_unpack_text_tier(style) -> int  # L198-L200
+  @inline def pab_unpack_text_weight(style) -> int  # L203-L205
+  @inline def pab_unpack_text_align(style) -> int  # L208-L210
+  @inline def pab_buf_u32_at(buf, off) -> int  # L213-L215
+  @inline def pab_buf_i32_at(buf, off) -> int  # L218-L220
+  def pab_has_magic(buf) -> bool  # L223-L231
+  @inline def pab_pack_input_arg(mode, multiline, focus, submit_action) -> int  # L234-L238
+  def db_new(cap_cmds, cap_str) -> DrawBufBuilder  # L276-L292
+  def db_reset(b) -> void  # L295-L306
+  def db_intern_bytes(b, bv) -> int  # L337-L361
+  def db_intern_str_range(b, s, s_off, s_len) -> int  # L364-L388
+  def db_intern_str(b, s) -> int  # L391-L392
+  def db_clear(b, color_argb) -> void  # L410-L411
+  def db_fill_rect_f(b, flags, x, y, w, h, color_argb, radius) -> void  # L414-L417
+  def db_fill_rect(b, x, y, w, h, color_argb, radius) -> void  # L420-L421
+  def db_stroke_rect(b, x, y, w, h, color_argb, stroke_w) -> void  # L424-L428
+  def db_line_h_f(b, flags, x, y, w, thick, color_argb) -> void  # L431-L435
+  def db_line_h(b, x, y, w, thick, color_argb) -> void  # L438-L439
+  def db_push_clip_scroll(b, x, y, w, h, scroll_id, scroll_y, max_scroll, overscan) -> void  # L442-L448
+  def db_push_clip(b, x, y, w, h) -> void  # L451-L454
+  def db_pop_clip(b) -> void  # L457-L458
+  def db_text(b, x, y, w, h, color_argb, text, tier, weight, align) -> void  # L461-L466
+  def db_text_styled_range_f(b, flags, x, y, w, h, color_argb, text, t_off, t_len, style) -> void  # L469-L473
+  def db_text_styled_f(b, flags, x, y, w, h, color_argb, text, style) -> void  # L476-L477
+  def db_text_styled(b, x, y, w, h, color_argb, text, style) -> void  # L480-L481
+  def db_blit_mono(b, x, y, w, h, color_argb, bitmap_bytes, scale) -> void  # L484-L489
+  def db_input_rect(b, x, y, w, h, bg_argb, placeholder, mode, multiline, focus, submit_action) -> void  # L492-L496
+  def db_link_rect_range_f(b, flags, x, y, w, h, url, u_off, u_len, link_flags) -> void  # L499-L503
+  def db_link_rect_f(b, flags, x, y, w, h, url, link_flags) -> void  # L506-L507
+  def db_link_rect(b, x, y, w, h, url, flags) -> void  # L510-L511
+  def db_finish_into(b, out, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> void  # L514-L548
+  def db_finish(b, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> String  # L551-L568
+  def pab_encode_viewport(vp) -> String  # L571-L583
+  def pab_decode_viewport(buf) -> ViewportContract  # L586-L599
+  def pab_encode_input_event(ev) -> String  # L602-L617
+  def pab_decode_input_event(buf) -> InputEvent  # L620-L635
+  def pab_encode_text_action(act) -> String  # L642-L660
+  def pab_decode_text_action(buf) -> TextAction  # L663-L685
+  def pab_decode_draw_header(buf) -> DrawHeader  # L712-L750
+  def pab_decode_draw_cmd(buf, idx) -> DrawCmd  # L753-L765
+  def pab_draw_blob_slice(buf, hdr, str_id) -> bytes_view  # L768-L777
+  def pab_draw_str_view(buf, hdr, str_id) -> str_view  # L780-L784
+  def pab_raw_encode_frame_into(frame_bv, out_sb) -> void  # L787-L792
+
+@mod ui_primitives.pa (L1-L183)
+  deps: libpa.ui_layout, libpa.ui_pab, libpa.ui_tokens
+  @inline def ui_fill(b, r, bg, radius) -> void  # L43-L46
+  @inline def ui_stroke(b, r, border) -> void  # L49-L53
+  @inline def ui_box(b, r, bg, border, radius) -> void  # L56-L61
+  @inline def ui_surface(b, r, surface_kind, radius) -> void  # L64-L73
+  @inline def ui_divider_h(b, x, y, w) -> void  # L76-L79
+  @inline def ui_divider_v(b, x, y, h) -> void  # L82-L85
+  @inline def ui_accent_bar(b, x, y, h, color) -> void  # L88-L92
+  @inline def ui_dot(b, x, y, size, color) -> void  # L95-L98
+  @inline def ui_backdrop(b, lw, lh) -> void  # L101-L104
+  @inline def ui_text(b, r, text, color, tier, weight, align) -> void  # L107-L110
+  @inline def ui_text_muted(b, r, text, tier, align) -> void  # L113-L116
+  @inline def ui_text_secondary(b, r, text, tier, align) -> void  # L119-L122
+  @inline def ui_text_heading(b, r, text, tier) -> void  # L125-L128
+  @inline def ui_text_mono(b, r, text, color, tier, align) -> void  # L131-L135
+  def ui_text_trunc(b, r, text, color, tier, weight, align, scratch_sb) -> void  # L138-L145
+  @inline def ui_hit(hits, r, action, param) -> void  # L148-L152
+  @inline def ui_hit_clipped(hits, clip_r, r, action, param) -> void  # L155-L159
+  def ui_scrollbar(b, box, scroll, content_h, view_h) -> void  # L162-L183
+
+@mod ui_tokens.pa (L1-L305)
+  consts: UI_BG_CANVAS, UI_BG_WELL, UI_BG_SIDEBAR, UI_BG_SURFACE, UI_BG_ELEVATED, UI_BG_HOVER, UI_BG_BACKDROP, UI_BORDER_NONE, UI_BORDER_SUBTLE, UI_BORDER_DEFAULT, UI_BORDER_STRONG, UI_TEXT_PRIMARY (+83 more)  # L12-L147
+  @inline def ui_tier_px(tier) -> int  # L150-L163
+  @inline def ui_tier_lh(tier) -> int  # L166-L179
+  @inline def ui_tone_fg(tone) -> int  # L182-L195
+  @inline def ui_tone_bg(tone) -> int  # L198-L211
+  @inline def ui_tone_border(tone) -> int  # L214-L227
+  @inline def ui_btn_bg(variant) -> int  # L230-L249
+  @inline def ui_btn_fg(variant) -> int  # L252-L269
+  @inline def ui_btn_border(variant) -> int  # L272-L287
+  @inline def ui_surface_bg(kind) -> int  # L290-L297
+  @inline def ui_surface_border(kind) -> int  # L300-L305
+
+@mod vec.pa (L1-L169)
+  def sort_i64(a) -> void  # L21-L35
+  def sort_f64(a) -> void  # L55-L69
+  def binary_search_i64(a, target) -> int  # L72-L84
+  def reverse_i64(a) -> void  # L87-L95
+  def reverse_f64(a) -> void  # L98-L106
+  def sum_i64(a) -> int  # L109-L113
+  def sum_f64(a) -> float  # L116-L120
+  def count_gt_i64(a, thresh) -> int  # L123-L128
+  def count_gt_f64(a, thresh) -> int  # L131-L136
+  def axpy_f64(alpha, x, y) -> void  # L139-L144
+  def matmul_f64(a, b, c, m, k, n) -> void  # L147-L158
+  def find_byte(buf, byte_val, start) -> int  # L161-L169
+
+@mod io/read_file.pa (L1-L317)
+  deps: libpa.bytes, libpa.io, libpa.vec
+  consts: CONTENT_VALID_TEXT, CONTENT_BINARY_NUL, CONTENT_MINIFIED_LONG_LINE, PROBE_LIMIT, DEFAULT_MAX_BYTES  # L13-L17
+  @struct MappedFile { buf: bytes_view, length: int, err: int }  # L20-L24
+  @struct ByteSpan { start_offset: int, end_offset: int, actual_lines: int, total_lines_scanned: int }  # L27-L32
+  @struct SafeRange { safe_start: int, safe_end: int }  # L35-L38
+  @struct ReadFileResult { written: int, file_size: int, content_kind: int, start_offset: int, end_offset: int, actual_lines: int, truncated: bool, err: int }  # L41-L50
+  def sys_mmap_readonly(path) -> MappedFile  # L53-L61
+  def sys_munmap(f) -> void  # L64-L67
+  def probe_content_meta(buf) -> int  # L70-L81
+  def simd_find_line_range(buf, start_line, end_line) -> ByteSpan  # L84-L132
+  def sanitize_utf8_boundary(buf, start_offset, end_offset) -> SafeRange  # L147-L170
+  def read_file_window(path, start_line, end_line, max_bytes, out) -> ReadFileResult  # L240-L311

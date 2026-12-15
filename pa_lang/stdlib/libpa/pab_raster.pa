@@ -1,0 +1,347 @@
+"""Zero-copy PAB1 DrawBuffer parser, double-buffered ARGB32 PixelSurface & software rasterizer."""
+
+from libpa.bytes import as_bytes
+from libpa.io import fs_write_bytes
+from libpa.pab_font8x8 import glyph_row_bits
+from libpa.string import sb_new, sb_push, sb_push_byte, sb_to_str
+from libpa.ui_pab import (
+    CMD_BLIT_MONO,
+    CMD_CLEAR,
+    CMD_FILL_RECT,
+    CMD_INPUT_RECT,
+    CMD_LINE_H,
+    CMD_LINK_RECT,
+    CMD_POP_CLIP,
+    CMD_PUSH_CLIP,
+    CMD_STROKE_RECT,
+    CMD_TEXT,
+    pab_decode_draw_cmd,
+    pab_decode_draw_header,
+    pab_draw_blob_slice,
+    pab_draw_str_view,
+    pab_unpack_text_align,
+    pab_unpack_text_tier,
+)
+
+_M32 = 4294967295
+
+
+@struct
+class PixelSurface:
+    w: int
+    h: int
+    front: Vec[int32]
+    back: Vec[int32]
+    flip_count: int
+
+
+@struct
+class ClipRect:
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
+def surface_new(w, h) -> PixelSurface:
+    sw = w if w > 0 else 1
+    sh = h if h > 0 else 1
+    n = sw * sh
+    return PixelSurface(
+        w=sw,
+        h=sh,
+        front=[int32(0)] * n,
+        back=[int32(0)] * n,
+        flip_count=0,
+    )
+
+
+def surface_swap(s) -> void:
+    n = s.w * s.h
+    for i in range(n):
+        s.front[i] = s.back[i]
+    s.flip_count = s.flip_count + 1
+
+
+def surface_fb_hash(s) -> int:
+    h = 2166136261
+    n = s.w * s.h
+    for i in range(n):
+        px = int(s.front[i]) & _M32
+        h = (h ^ (px & 255)) & _M32
+        h = (h * 16777619) & _M32
+        h = (h ^ ((px >> 8) & 255)) & _M32
+        h = (h * 16777619) & _M32
+        h = (h ^ ((px >> 16) & 255)) & _M32
+        h = (h * 16777619) & _M32
+    return h
+
+
+def surface_write_ppm(s, path) -> int:
+    n = s.w * s.h
+    hdr = f"P6\n{s.w} {s.h}\n255\n"
+    sb = sb_new(len(hdr) + n * 3 + 16)
+    sb_push(mut(sb), hdr)
+    for i in range(n):
+        px = int(s.front[i]) & _M32
+        r = (px >> 16) & 255
+        g = (px >> 8) & 255
+        b = px & 255
+        sb_push_byte(mut(sb), u8(r))
+        sb_push_byte(mut(sb), u8(g))
+        sb_push_byte(mut(sb), u8(b))
+    out = sb_to_str(sb)
+    return fs_write_bytes(path, as_bytes(out))
+
+
+def scale_px(v, dpi_permille) -> int:
+    return (v * dpi_permille + 500) // 1000
+
+
+def _tier_px(tier) -> int:
+    if tier == 0:
+        return 12
+    if tier == 1:
+        return 14
+    if tier == 2:
+        return 16
+    if tier == 3:
+        return 20
+    if tier >= 4:
+        return 28
+    return 14
+
+
+def _blend_px(dst_px, src_argb) -> int32:
+    sa = (src_argb >> 24) & 255
+    if sa >= 255:
+        return int32(src_argb & _M32)
+    if sa <= 0:
+        return dst_px
+    inv = 255 - sa
+    dp = int(dst_px) & _M32
+    sr = (src_argb >> 16) & 255
+    sg = (src_argb >> 8) & 255
+    sb = src_argb & 255
+    dr = (dp >> 16) & 255
+    dg = (dp >> 8) & 255
+    db = dp & 255
+    rr = (sr * sa + dr * inv) // 255
+    rg = (sg * sa + dg * inv) // 255
+    rb = (sb * sa + db * inv) // 255
+    return int32((255 << 24) | (rr << 16) | (rg << 8) | rb)
+
+
+def _clear_surface(s, color_argb) -> void:
+    c = int32(color_argb & _M32)
+    n = s.w * s.h
+    for i in range(n):
+        s.back[i] = c
+
+
+def _clip_intersect(a, b) -> ClipRect:
+    x0 = a.x0 if a.x0 > b.x0 else b.x0
+    y0 = a.y0 if a.y0 > b.y0 else b.y0
+    x1 = a.x1 if a.x1 < b.x1 else b.x1
+    y1 = a.y1 if a.y1 < b.y1 else b.y1
+    if x1 < x0:
+        x1 = x0
+    if y1 < y0:
+        y1 = y0
+    return ClipRect(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def _fill_rect_clipped(s, clip, rx, ry, rw, rh, color_argb) -> void:
+    if rw <= 0 or rh <= 0:
+        return
+    x0 = rx if rx > clip.x0 else clip.x0
+    y0 = ry if ry > clip.y0 else clip.y0
+    x1 = (rx + rw) if (rx + rw) < clip.x1 else clip.x1
+    y1 = (ry + rh) if (ry + rh) < clip.y1 else clip.y1
+    if x1 <= x0 or y1 <= y0:
+        return
+    sa = (color_argb >> 24) & 255
+    w = s.w
+    if sa >= 255:
+        c32 = int32(color_argb & _M32)
+        for py in range(y0, y1):
+            row_off = py * w
+            for px in range(x0, x1):
+                s.back[row_off + px] = c32
+        return
+    for py in range(y0, y1):
+        row_off = py * w
+        for px in range(x0, x1):
+            s.back[row_off + px] = _blend_px(s.back[row_off + px], color_argb)
+
+
+def _stroke_rect_clipped(s, clip, rx, ry, rw, rh, thick, color_argb) -> void:
+    if rw <= 0 or rh <= 0:
+        return
+    t = thick if thick > 0 else 1
+    _fill_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry, rw=rw, rh=t, color_argb=color_argb)
+    _fill_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry + rh - t, rw=rw, rh=t, color_argb=color_argb)
+    _fill_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry, rw=t, rh=rh, color_argb=color_argb)
+    _fill_rect_clipped(s=mut(s), clip=clip, rx=rx + rw - t, ry=ry, rw=t, rh=rh, color_argb=color_argb)
+
+
+def _decode_utf8_cp(txt, pos, n, out_next) -> int:
+    b0 = int(txt[pos]) & 255
+    if b0 < 128:
+        out_next[0] = pos + 1
+        return b0
+    if (b0 & 224) == 192 and pos + 1 < n:
+        out_next[0] = pos + 2
+        return ((b0 & 31) << 6) | (int(txt[pos + 1]) & 63)
+    if (b0 & 240) == 224 and pos + 2 < n:
+        out_next[0] = pos + 3
+        return ((b0 & 15) << 12) | ((int(txt[pos + 1]) & 63) << 6) | (int(txt[pos + 2]) & 63)
+    if (b0 & 248) == 240 and pos + 3 < n:
+        out_next[0] = pos + 4
+        return ((b0 & 7) << 18) | ((int(txt[pos + 1]) & 63) << 12) | ((int(txt[pos + 2]) & 63) << 6) | (int(txt[pos + 3]) & 63)
+    out_next[0] = pos + 1
+    return 63
+
+
+def _count_utf8_chars(txt) -> int:
+    n = len(txt)
+    pos = 0
+    cnt = 0
+    nxt = [0]
+    while pos < n:
+        _ = _decode_utf8_cp(txt=txt, pos=pos, n=n, out_next=mut(nxt))
+        pos = nxt[0]
+        cnt = cnt + 1
+    return cnt
+
+
+def _draw_glyph_scaled(s, clip, gx, gy, gscale, cp, color_argb) -> void:
+    for r in range(8):
+        bits = glyph_row_bits(cp, r)
+        if bits == 0:
+            continue
+        for c in range(8):
+            if ((bits >> (7 - c)) & 1) != 0:
+                _fill_rect_clipped(
+                    s=mut(s),
+                    clip=clip,
+                    rx=gx + c * gscale,
+                    ry=gy + r * gscale,
+                    rw=gscale,
+                    rh=gscale,
+                    color_argb=color_argb,
+                )
+
+
+def _draw_text_cmd(s, clip, dpi, cmd, txt) -> void:
+    bx = scale_px(cmd.x, dpi)
+    by = scale_px(cmd.y, dpi)
+    bw = scale_px(cmd.w, dpi)
+    bh = scale_px(cmd.h, dpi)
+    tclip = _clip_intersect(clip, ClipRect(x0=bx, y0=by, x1=bx + bw, y1=by + bh))
+    if tclip.x1 <= tclip.x0 or tclip.y1 <= tclip.y0:
+        return
+    tier = pab_unpack_text_tier(cmd.arg1)
+    align = pab_unpack_text_align(cmd.arg1)
+    px_h = scale_px(_tier_px(tier), dpi)
+    gscale = px_h // 10
+    if gscale < 1:
+        gscale = 1
+    adv = 8 * gscale
+    nchars = _count_utf8_chars(txt)
+    total_w = nchars * adv
+    sx = bx
+    if align == 1 and bw > total_w:
+        sx = bx + (bw - total_w) // 2
+    elif align == 2 and bw > total_w:
+        sx = bx + bw - total_w
+    sy = by + (bh - adv) // 2 if bh > adv else by
+    n = len(txt)
+    pos = 0
+    nxt = [0]
+    cx = sx
+    while pos < n and cx < tclip.x1:
+        cp = _decode_utf8_cp(txt=txt, pos=pos, n=n, out_next=mut(nxt))
+        pos = nxt[0]
+        if cx + adv > tclip.x0:
+            _draw_glyph_scaled(s=mut(s), clip=tclip, gx=cx, gy=sy, gscale=gscale, cp=cp, color_argb=cmd.color_argb)
+        cx = cx + adv
+
+
+def _draw_blit_mono(s, clip, dpi, cmd, blob) -> void:
+    bx = scale_px(cmd.x, dpi)
+    by = scale_px(cmd.y, dpi)
+    sc = scale_px(cmd.arg1 if cmd.arg1 > 0 else 1, dpi)
+    if sc < 1:
+        sc = 1
+    nrows = len(blob)
+    if nrows > 8:
+        nrows = 8
+    for r in range(nrows):
+        bits = int(blob[r]) & 255
+        for c in range(8):
+            if ((bits >> (7 - c)) & 1) != 0:
+                _fill_rect_clipped(s=mut(s), clip=clip, rx=bx + c * sc, ry=by + r * sc, rw=sc, rh=sc, color_argb=cmd.color_argb)
+
+
+def _draw_overlay_cmd(s, clip, dpi, cmd) -> void:
+    if cmd.w <= 0 or cmd.h <= 0:
+        return
+    rx = scale_px(cmd.x, dpi)
+    ry = scale_px(cmd.y, dpi)
+    rw = scale_px(cmd.w, dpi)
+    rh = scale_px(cmd.h, dpi)
+    if cmd.op == CMD_INPUT_RECT:
+        _stroke_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry, rw=rw, rh=rh, thick=1, color_argb=0xFF38BDF8)
+    elif cmd.op == CMD_LINK_RECT:
+        uy = ry + rh - 1 if rh > 0 else ry
+        _fill_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=uy, rw=rw, rh=1, color_argb=0x8038BDF8)
+
+
+def _draw_shape_cmd(s, clip, dpi, cmd) -> void:
+    rx = scale_px(cmd.x, dpi)
+    ry = scale_px(cmd.y, dpi)
+    rw = scale_px(cmd.w, dpi)
+    rh = scale_px(cmd.h, dpi)
+    if cmd.op == CMD_FILL_RECT or cmd.op == CMD_LINE_H:
+        _fill_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry, rw=rw, rh=rh, color_argb=cmd.color_argb)
+    elif cmd.op == CMD_STROKE_RECT:
+        _stroke_rect_clipped(s=mut(s), clip=clip, rx=rx, ry=ry, rw=rw, rh=rh, thick=scale_px(cmd.arg0, dpi), color_argb=cmd.color_argb)
+
+
+def raster_draw_frame(frame_bv, s) -> int:
+    hdr = pab_decode_draw_header(frame_bv)
+    if hdr.valid == 0:
+        return -1
+    dpi = hdr.dpi_permille if hdr.dpi_permille > 0 else 1000
+    _clear_surface(mut(s), hdr.bg_argb)
+    stack = [ClipRect(x0=0, y0=0, x1=s.w, y1=s.h)] * 16
+    sp = 0
+    for i in range(hdr.cmd_count):
+        cmd = pab_decode_draw_cmd(frame_bv, i)
+        cur = stack[sp]
+        if cmd.op == CMD_CLEAR:
+            _clear_surface(mut(s), cmd.color_argb)
+        elif cmd.op == CMD_FILL_RECT or cmd.op == CMD_STROKE_RECT or cmd.op == CMD_LINE_H:
+            _draw_shape_cmd(s=mut(s), clip=cur, dpi=dpi, cmd=cmd)
+        elif cmd.op == CMD_PUSH_CLIP:
+            if sp < 15:
+                nx = scale_px(cmd.x, dpi)
+                ny = scale_px(cmd.y, dpi)
+                nw = scale_px(cmd.w, dpi)
+                nh = scale_px(cmd.h, dpi)
+                stack[sp + 1] = _clip_intersect(cur, ClipRect(x0=nx, y0=ny, x1=nx + nw, y1=ny + nh))
+                sp = sp + 1
+        elif cmd.op == CMD_POP_CLIP:
+            if sp > 0:
+                sp = sp - 1
+        elif cmd.op == CMD_TEXT:
+            txt = pab_draw_str_view(frame_bv, hdr, cmd.arg0)
+            _draw_text_cmd(s=mut(s), clip=cur, dpi=dpi, cmd=cmd, txt=txt)
+        elif cmd.op == CMD_BLIT_MONO:
+            blob = pab_draw_blob_slice(frame_bv, hdr, cmd.arg0)
+            _draw_blit_mono(s=mut(s), clip=cur, dpi=dpi, cmd=cmd, blob=blob)
+        elif cmd.op == CMD_INPUT_RECT or cmd.op == CMD_LINK_RECT:
+            _draw_overlay_cmd(s=mut(s), clip=cur, dpi=dpi, cmd=cmd)
+    surface_swap(mut(s))
+    return hdr.cmd_count

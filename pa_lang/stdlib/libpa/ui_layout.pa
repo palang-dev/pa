@@ -1,0 +1,393 @@
+"""Pure-i64 deterministic layout geometry, box modifiers, text metrics, and hit regions.
+
+Provides Tailwind-like `@inline` box modifiers (`rect_pad`, `rect_inset_xy`,
+`rect_shrink_*`), 3-breakpoint responsive helpers, exact integer flex splitting,
+fixed-point milli-pixel CJK/ASCII text measurement & line wrapping, and hit testing.
+"""
+
+from libpa.string import SliceRange, sb_clear, sb_new, sb_push, sb_to_str, sb_view, str_from_view
+from libpa.ui_pab import BP_COMPACT, BP_EXPANDED, BP_MEDIUM, INPUT_TOUCH
+
+
+@struct
+class Rect:
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+@struct
+class HitRegion:
+    id: int
+    action: int
+    param: int
+    x: int
+    y: int
+    w: int
+    h: int
+
+
+@inline
+def rect_make(x, y, w, h) -> Rect:
+    return Rect(x=x, y=y, w=w, h=h)
+
+
+@inline
+def rect_pad(r, p) -> Rect:
+    nw = r.w - p * 2
+    nh = r.h - p * 2
+    return Rect(x=r.x + p, y=r.y + p, w=nw if nw > 0 else 0, h=nh if nh > 0 else 0)
+
+
+@inline
+def rect_inset_xy(r, px, py) -> Rect:
+    nw = r.w - px * 2
+    nh = r.h - py * 2
+    return Rect(x=r.x + px, y=r.y + py, w=nw if nw > 0 else 0, h=nh if nh > 0 else 0)
+
+
+@inline
+def rect_inset(r, left, top, right, bottom) -> Rect:
+    nw = r.w - left - right
+    nh = r.h - top - bottom
+    return Rect(x=r.x + left, y=r.y + top, w=nw if nw > 0 else 0, h=nh if nh > 0 else 0)
+
+
+@inline
+def rect_shrink_top(r, dy) -> Rect:
+    nh = r.h - dy
+    return Rect(x=r.x, y=r.y + dy, w=r.w, h=nh if nh > 0 else 0)
+
+
+@inline
+def rect_shrink_bottom(r, dy) -> Rect:
+    nh = r.h - dy
+    return Rect(x=r.x, y=r.y, w=r.w, h=nh if nh > 0 else 0)
+
+
+@inline
+def rect_shrink_left(r, dx) -> Rect:
+    nw = r.w - dx
+    return Rect(x=r.x + dx, y=r.y, w=nw if nw > 0 else 0, h=r.h)
+
+
+@inline
+def rect_shrink_right(r, dx) -> Rect:
+    nw = r.w - dx
+    return Rect(x=r.x, y=r.y, w=nw if nw > 0 else 0, h=r.h)
+
+
+@inline
+def rect_vcenter_y(r, item_h) -> int:
+    return r.y + (r.h - item_h) // 2
+
+
+@inline
+def rect_contains(r, px, py) -> bool:
+    return px >= r.x and px < r.x + r.w and py >= r.y and py < r.y + r.h
+
+
+@inline
+def layout_breakpoint(logical_w) -> int:
+    if logical_w < 640:
+        return BP_COMPACT
+    if logical_w < 1024:
+        return BP_MEDIUM
+    return BP_EXPANDED
+
+
+@inline
+def layout_min_hit_h(input_mode) -> int:
+    return 44 if input_mode == INPUT_TOUCH else 32
+
+
+@inline
+def layout_pad(bp, input_mode) -> int:
+    base = 20
+    if bp == BP_COMPACT:
+        base = 12
+    elif bp == BP_MEDIUM:
+        base = 16
+    if input_mode == INPUT_TOUCH:
+        return base + 2
+    return base
+
+
+@inline
+def font_tier_px(tier) -> int:
+    if tier == 0:
+        return 12
+    elif tier == 1:
+        return 14
+    elif tier == 2:
+        return 16
+    elif tier == 3:
+        return 20
+    elif tier >= 4:
+        return 28
+    return 14
+
+
+@inline
+def grid_cols_for_bp(bp, compact_c, med_c, exp_c) -> int:
+    if bp == BP_COMPACT:
+        return compact_c
+    if bp == BP_MEDIUM:
+        return med_c
+    return exp_c
+
+
+def flex_split_h(x, w, gap, weights) -> Vec[Rect]:
+    """Split horizontal span `w` by integer `weights` with exact remainder distribution."""
+    n = len(weights)
+    out = [Rect(x=0, y=0, w=0, h=0)] * 0
+    if n <= 0:
+        return out
+    avail = w - gap * (n - 1)
+    if avail < 0:
+        avail = 0
+    wsum = 0
+    for i in range(n):
+        wt = weights[i]
+        if wt > 0:
+            wsum = wsum + wt
+    if wsum <= 0:
+        wsum = n
+    used = 0
+    cx = x
+    for i in range(n):
+        wt = weights[i] if weights[i] > 0 else 1
+        cw = (avail * wt) // wsum
+        if i == n - 1:
+            cw = avail - used
+        used = used + cw
+        out.append(Rect(x=cx, y=0, w=cw, h=0))
+        cx = cx + cw + gap
+    return out
+
+
+def utf8_char_bytes(lead_byte) -> int:
+    b = lead_byte & 255
+    if b < 128:
+        return 1
+    if (b & 224) == 192:
+        return 2
+    if (b & 240) == 224:
+        return 3
+    if (b & 248) == 240:
+        return 4
+    return 1
+
+
+def _is_very_narrow(ch) -> bool:
+    if ch == 105 or ch == 108 or ch == 106 or ch == 73:
+        return True
+    if ch == 46 or ch == 44 or ch == 58 or ch == 59:
+        return True
+    return ch == 33 or ch == 124 or ch == 39
+
+
+def _is_slender_glyph(ch) -> bool:
+    if ch == 102 or ch == 114 or ch == 116 or ch == 34:
+        return True
+    if ch == 45 or ch == 47 or ch == 40 or ch == 41:
+        return True
+    return ch == 91 or ch == 93
+
+
+def _ascii_width_mpx(ch, font_px) -> int:
+    if ch == 32:
+        return 280 * font_px
+    elif _is_very_narrow(ch):
+        return 260 * font_px
+    elif _is_slender_glyph(ch):
+        return 340 * font_px
+    elif ch == 87 or ch == 77 or ch == 64 or ch == 37 or ch == 38:
+        return 820 * font_px
+    elif ch == 119 or ch == 109:
+        return 740 * font_px
+    elif ch >= 65 and ch <= 90:
+        return 620 * font_px
+    elif (ch >= 48 and ch <= 57) or ch == 95:
+        return 550 * font_px
+    return 520 * font_px
+
+
+def char_width_mpx(s, byte_pos, char_len, font_px) -> int:
+    if char_len >= 3:
+        return 1000 * font_px
+    if char_len == 2:
+        return 560 * font_px
+    return _ascii_width_mpx(int(s[byte_pos]) & 255, font_px)
+
+
+def char_width_mono_mpx(char_len, font_px) -> int:
+    if char_len >= 3:
+        return 1000 * font_px
+    return 600 * font_px
+
+
+def text_measure_px(s, font_px) -> int:
+    n = len(s)
+    i = 0
+    total_mpx = 0
+    while i < n:
+        c = int(s[i]) & 255
+        if c == 10:
+            break
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        total_mpx = total_mpx + char_width_mpx(s=s, byte_pos=i, char_len=clen, font_px=font_px)
+        i = i + clen
+    return (total_mpx + 999) // 1000
+
+
+def text_measure_mono_px(s, font_px) -> int:
+    n = len(s)
+    i = 0
+    total_mpx = 0
+    while i < n:
+        c = int(s[i]) & 255
+        if c == 10:
+            break
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        total_mpx = total_mpx + char_width_mono_mpx(clen, font_px)
+        i = i + clen
+    return (total_mpx + 999) // 1000
+
+
+def _truncate_prefix_end(s, font_px, max_w_px) -> int:
+    avail_px = max_w_px - text_measure_px("...", font_px)
+    n = len(s)
+    i = 0
+    cur_mpx = 0
+    end_pos = 0
+    while i < n and avail_px > 0:
+        c = int(s[i]) & 255
+        if c == 10:
+            break
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        cw = char_width_mpx(s=s, byte_pos=i, char_len=clen, font_px=font_px)
+        next_mpx = cur_mpx + cw
+        next_px = (next_mpx + 999) // 1000
+        if next_px > avail_px:
+            break
+        cur_mpx = next_mpx
+        i = i + clen
+        end_pos = i
+    return end_pos
+
+
+def text_truncate_into(s, font_px, max_w_px, out_sb) -> str_view:
+    if text_measure_px(s, font_px) <= max_w_px:
+        return s
+    end_pos = _truncate_prefix_end(s, font_px, max_w_px)
+    sb_clear(mut(out_sb))
+    if end_pos > 0:
+        sb_push(mut(out_sb), s[0:end_pos])
+    sb_push(mut(out_sb), "...")
+    return sb_view(out_sb)
+
+
+def text_truncate_px(s, font_px, max_w_px) -> String:
+    if text_measure_px(s, font_px) <= max_w_px:
+        return str_from_view(s)
+    end_pos = _truncate_prefix_end(s, font_px, max_w_px)
+    sb = sb_new(end_pos + 4)
+    if end_pos > 0:
+        sb_push(mut(sb), s[0:end_pos])
+    sb_push(mut(sb), "...")
+    return sb_to_str(sb)
+
+
+def _append_trimmed_line(out, s, line_start, line_end) -> void:
+    e = line_end
+    while e > line_start and int(s[e - 1]) == 32:
+        e = e - 1
+    out.append(SliceRange(start=line_start, length=e - line_start))
+
+
+def _skip_ascii_spaces(s, pos, n) -> int:
+    p = pos
+    while p < n and int(s[p]) == 32:
+        p = p + 1
+    return p
+
+
+def _wrap_budget_mpx(max_w_px, font_px) -> int:
+    b = (max_w_px * 1000 * 100) // 102
+    min_b = 1000 * font_px
+    return b if b >= min_b else min_b
+
+
+def text_wrap_ranges(s, font_px, max_w_px, max_lines) -> Vec[SliceRange]:
+    """Deterministic pure-i64 fixed-point word/CJK line wrapper."""
+    out = [SliceRange(start=0, length=0)] * 0
+    n = len(s)
+    if n == 0 or max_w_px <= 0 or max_lines <= 0:
+        return out
+    budget_mpx = _wrap_budget_mpx(max_w_px, font_px)
+    line_start = 0
+    cur_mpx = 0
+    last_space_end = -1
+    i = 0
+    while i < n and len(out) < max_lines:
+        c = int(s[i]) & 255
+        if c == 10:
+            _append_trimmed_line(out=mut(out), s=s, line_start=line_start, line_end=i)
+            i = i + 1
+            line_start = i
+            cur_mpx = 0
+            last_space_end = -1
+            continue
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        cw = char_width_mpx(s=s, byte_pos=i, char_len=clen, font_px=font_px)
+        if cur_mpx > 0 and cur_mpx + cw > budget_mpx:
+            split_at = last_space_end if last_space_end > line_start else i
+            _append_trimmed_line(out=mut(out), s=s, line_start=line_start, line_end=split_at)
+            line_start = _skip_ascii_spaces(s, split_at, n)
+            i = line_start
+            cur_mpx = 0
+            last_space_end = -1
+            continue
+        cur_mpx = cur_mpx + cw
+        i = i + clen
+        if c == 32:
+            last_space_end = i
+    if line_start < n and len(out) < max_lines:
+        _append_trimmed_line(out=mut(out), s=s, line_start=line_start, line_end=n)
+    return out
+
+
+@inline
+def hit_add(hits, id, action, param, x, y, w, h) -> void:
+    hits.append(HitRegion(id=id, action=action, param=param, x=x, y=y, w=w, h=h))
+
+
+def hit_add_clipped(hits, clip_r, action, param, r) -> void:
+    """Register an interactive hit region clipped vertically to `clip_r`."""
+    if r.w <= 0 or r.h <= 0 or clip_r.h <= 0:
+        return
+    y0 = r.y if r.y > clip_r.y else clip_r.y
+    y1 = (r.y + r.h) if (r.y + r.h) < (clip_r.y + clip_r.h) else (clip_r.y + clip_r.h)
+    if y1 <= y0:
+        return
+    hit_add(hits=mut(hits), id=len(hits) + 1, action=action, param=param, x=r.x, y=y0, w=r.w, h=y1 - y0)
+
+
+def hit_test(hits, px, py) -> int:
+    i = len(hits) - 1
+    while i >= 0:
+        hr = hits[i]
+        if px >= hr.x and px < hr.x + hr.w and py >= hr.y and py < hr.y + hr.h:
+            return i
+        i = i - 1
+    return -1

@@ -256,17 +256,47 @@ def cmd_skill(args) -> int:
 
 
 def cmd_sig(args) -> int:
+    as_pai = getattr(args, "pai", False)
+    include_private = getattr(args, "include_private", False)
+    output = getattr(args, "output", None)
     if _use_native(args):
         from .native_backend import native_sig
-        rc = native_sig(args.target, as_json=args.json, include_dirs=args.include or None)
+        rc = native_sig(
+            args.target,
+            as_json=args.json,
+            as_pai=as_pai,
+            include_private=include_private,
+            output=output,
+            include_dirs=args.include or None,
+        )
         if rc is not None:
             return rc
-    from .sig_cmd import collect_signatures, format_signatures
-    entries = collect_signatures(args.target, include_dirs=args.include or None)
-    if not entries:
-        print(f"error: no .pa or .paw module found for '{args.target}'", file=sys.stderr)
-        return 1
-    print(format_signatures(entries, as_json=args.json))
+    from .sig_cmd import collect_pai_modules, collect_signatures, format_pai, format_signatures
+    if as_pai:
+        mods = collect_pai_modules(
+            args.target,
+            include_dirs=args.include or None,
+            include_private=include_private,
+        )
+        if not mods:
+            print(f"error: no .pa or .paw module found for '{args.target}'", file=sys.stderr)
+            return 1
+        text = format_pai(mods)
+    else:
+        entries = collect_signatures(
+            args.target,
+            include_dirs=args.include or None,
+            include_private=include_private,
+        )
+        if not entries:
+            print(f"error: no .pa or .paw module found for '{args.target}'", file=sys.stderr)
+            return 1
+        text = format_signatures(entries, as_json=args.json)
+    if output:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(text if text.endswith("\n") else text + "\n")
+    else:
+        print(text)
     return 0
 
 
@@ -395,6 +425,9 @@ def main(argv=None) -> int:
     sg.add_argument("target", help=".pa/.paw file path, directory, or module name")
     sg.add_argument("-I", "--include", action="append", help="extra directory to search for modules (repeatable)")
     sg.add_argument("--json", action="store_true", help="emit compact JSON symbol index")
+    sg.add_argument("--pai", action="store_true", help="emit compact .pai interface summary with deps and Lstart-Lend ranges")
+    sg.add_argument("-o", "--output", default=None, help="write output to file path instead of stdout")
+    sg.add_argument("--include-private", action="store_true", help="include _-prefixed private functions")
     sg.add_argument("--native", action="store_true", help="force the zero-Python self-hosted pac_mini backend (default on POSIX)")
     sg.add_argument("--python-backend", action="store_true", help="use the reference Python compiler backend (or set PA_NATIVE=0)")
     sg.set_defaults(fn=cmd_sig)

@@ -17,6 +17,7 @@ description: Refactor an existing Python repository to Pa for speed, using a thr
 - **RED**: Heavy metaprogramming/dynamic coupling -> stop and answer `STATUS: RED - Keep in .py worker layer + <one-sentence blocker>`.
 
 ## Step 2 — Port (No Mental Linting)
+0. **Mandatory `.pai` lookup**: Before reading sibling `.pa` modules or `libpa.*` APIs, **MUST** inspect `INDEX.pai` or run `pac sig --pai <dir|libpa.<mod>>` and open only the cited `Lstart-Lend` ranges.
 1. Replace classes/dicts/tuples with `@struct` or homogeneous lists; omit local and internal param annotations; add `-> T` on defs and full annotations on `@export` / `.paw`.
 2. Remove `import math` (math functions are built-in globals), `try/except`, `lambda`, generators, closures, `*args`.
 3. Watch negative `%` / `//` semantics: Pa uses C truncation/remainder toward zero (`r = a % m; if r < 0: r += m`); include negative cases in differential tests.

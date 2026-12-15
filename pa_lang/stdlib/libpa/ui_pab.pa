@@ -1,0 +1,792 @@
+"""Canonical PAB1 DrawBuffer binary builder with open-addressing String Pool.
+
+Self-contained zero-libc emitter shared across all `pa-server` / `PAB1` apps.
+Deduplicates strings and blobs by offset into `str_blob` so reallocations never
+invalidate stored entries, delivering O(1) amortized interning and zero-copy
+frame assembly.
+"""
+
+from libpa.bytes import as_bytes, bytes_i32_at, bytes_new, bytes_u16_at, from_utf8
+from libpa.string import sb_clear, sb_new, sb_push, sb_push_byte, sb_to_str, sb_view, str_empty, str_from_view
+
+PAB_MAGIC_0 = 80   # 'P'
+PAB_MAGIC_1 = 65   # 'A'
+PAB_MAGIC_2 = 66   # 'B'
+PAB_MAGIC_3 = 49   # '1'
+PAB_VERSION = 1
+
+MSG_VIEWPORT = 1
+MSG_INPUT = 2
+MSG_TEXT_ACTION = 3
+
+BP_COMPACT = 0
+BP_MEDIUM = 1
+BP_EXPANDED = 2
+
+INPUT_POINTER = 0
+INPUT_TOUCH = 1
+
+FONT_HOST = 0
+FONT_BITMAP8X8 = 1
+FONT_SERVER_GLYPH = 2
+
+EVT_POINTER_MOVE = 1
+EVT_POINTER_DOWN = 2
+EVT_POINTER_UP = 3
+EVT_WHEEL = 4
+EVT_KEY_DOWN = 5
+EVT_KEY_UP = 6
+EVT_ESTOP = 7
+EVT_HEARTBEAT = 8
+EVT_POLL = 9
+
+CMD_CLEAR = 0
+CMD_FILL_RECT = 1
+CMD_STROKE_RECT = 2
+CMD_TEXT = 3
+CMD_PUSH_CLIP = 4
+CMD_POP_CLIP = 5
+CMD_BLIT_MONO = 6
+CMD_LINE_H = 7
+CMD_INPUT_RECT = 8
+CMD_LINK_RECT = 9
+
+FRAME_FLAG_ESTOP = 1
+FRAME_FLAG_RUNNING = 2
+FRAME_FLAG_DRAWER = 4
+FRAME_FLAG_UNCHANGED = 8
+FRAME_FLAG_CLEAR_INPUT = 16
+FRAME_FLAG_REQUEST_SUBMIT = 32
+FRAME_FLAG_COPY_READY = 64
+FRAME_FLAG_SET_INPUT = 128
+
+DRAW_HDR_SIZE = 64
+DRAW_CMD_SIZE = 32
+VIEWPORT_PKT_SIZE = 24
+INPUT_PKT_SIZE = 32
+TEXT_ACTION_HDR_SIZE = 20
+
+ALIGN_LEFT = 0
+ALIGN_CENTER = 1
+ALIGN_RIGHT = 2
+
+WEIGHT_NORMAL = 0
+WEIGHT_BOLD = 1
+WEIGHT_ITALIC = 2
+WEIGHT_BOLD_ITALIC = 3
+STYLE_MONO = 256
+
+INPUT_FLAG_MULTILINE = 256
+INPUT_FLAG_FOCUS = 512
+
+
+@struct
+class ViewportContract:
+    logical_w: int
+    logical_h: int
+    dpi_permille: int
+    input_mode: int
+    font_mode: int
+    flags: int
+    seq_id: int
+
+
+@struct
+class InputEvent:
+    kind: int
+    button: int
+    input_mode: int
+    x: int
+    y: int
+    dx: int
+    dy: int
+    key_code: int
+    seq_id: int
+
+
+@struct
+class TextAction:
+    valid: int
+    action_kind: int
+    flags: int
+    seq_id: int
+    target_idx: int
+    payload: String
+
+
+@struct
+class DrawHeader:
+    valid: int
+    version: int
+    breakpoint: int
+    font_mode: int
+    frame_flags: int
+    logical_w: int
+    logical_h: int
+    dpi_permille: int
+    frame_seq: int
+    cmd_count: int
+    str_count: int
+    str_table_off: int
+    str_blob_off: int
+    str_blob_len: int
+    raw_str_bytes: int
+    server_solve_us: int
+    query_us: int
+    bg_argb: int
+    checksum_fnv: int
+
+
+@struct
+class DrawCmd:
+    op: int
+    flags: int
+    x: int
+    y: int
+    w: int
+    h: int
+    color_argb: int
+    arg0: int
+    arg1: int
+
+
+@struct
+class DrawBufBuilder:
+    cmds_sb: StrBuf
+    cmd_count: int
+    str_blob: Bytes
+    str_offs: Vec[int]
+    str_lens: Vec[int]
+    str_hashes: Vec[int]
+    buckets: Vec[int]
+    raw_str_bytes: int
+
+
+@inline
+def _push_u16_le(sb, v) -> void:
+    uv = v & 65535
+    sb_push_byte(mut(sb), u8(uv & 255))
+    sb_push_byte(mut(sb), u8((uv >> 8) & 255))
+
+
+@inline
+def _push_u32_le(sb, v) -> void:
+    sb_push_byte(mut(sb), u8(v & 255))
+    sb_push_byte(mut(sb), u8((v >> 8) & 255))
+    sb_push_byte(mut(sb), u8((v >> 16) & 255))
+    sb_push_byte(mut(sb), u8((v >> 24) & 255))
+
+
+@inline
+def _push_magic(sb) -> void:
+    sb_push_byte(mut(sb), u8(PAB_MAGIC_0))
+    sb_push_byte(mut(sb), u8(PAB_MAGIC_1))
+    sb_push_byte(mut(sb), u8(PAB_MAGIC_2))
+    sb_push_byte(mut(sb), u8(PAB_MAGIC_3))
+
+
+@inline
+def pab_pack_text_style(tier, weight, align) -> int:
+    return (tier & 15) | ((weight & 3) << 4) | ((align & 3) << 6)
+
+
+@inline
+def pab_pack_text_style_ex(tier, weight, align, mono) -> int:
+    return pab_pack_text_style(tier, weight, align) | (STYLE_MONO if mono != 0 else 0)
+
+
+@inline
+def pab_unpack_text_tier(style) -> int:
+    return style & 15
+
+
+@inline
+def pab_unpack_text_weight(style) -> int:
+    return (style >> 4) & 3
+
+
+@inline
+def pab_unpack_text_align(style) -> int:
+    return (style >> 6) & 3
+
+
+@inline
+def pab_buf_u32_at(buf, off) -> int:
+    return bytes_i32_at(buf, off) & 4294967295
+
+
+@inline
+def pab_buf_i32_at(buf, off) -> int:
+    return bytes_i32_at(buf, off)
+
+
+def pab_has_magic(buf) -> bool:
+    if len(buf) < 4:
+        return False
+    return (
+        int(buf[0]) == PAB_MAGIC_0
+        and int(buf[1]) == PAB_MAGIC_1
+        and int(buf[2]) == PAB_MAGIC_2
+        and int(buf[3]) == PAB_MAGIC_3
+    )
+
+
+@inline
+def pab_pack_input_arg(mode, multiline, focus, submit_action) -> int:
+    ml = INPUT_FLAG_MULTILINE if multiline != 0 else 0
+    fc = INPUT_FLAG_FOCUS if focus != 0 else 0
+    return (mode & 255) | ml | fc | ((submit_action & 255) << 16)
+
+
+def _fnv1a_32_bytes(bv) -> int:
+    h = 2166136261
+    n = len(bv)
+    for i in range(n):
+        h = (h ^ int(bv[i])) & 4294967295
+        h = (h * 16777619) & 4294967295
+    return h
+
+
+def _fnv1a_32_str(sv) -> int:
+    h = 2166136261
+    n = len(sv)
+    for i in range(n):
+        h = (h ^ int(sv[i])) & 4294967295
+        h = (h * 16777619) & 4294967295
+    return h
+
+
+def _fnv1a_64_str_range(sv, off, ln) -> int:
+    h = 14695981039346656037
+    for i in range(ln):
+        h = h ^ int(sv[off + i])
+        h = h * 1099511628211
+    return h
+
+
+def _fnv1a_64_bytes(bv) -> int:
+    h = 14695981039346656037
+    n = len(bv)
+    for i in range(n):
+        h = h ^ int(bv[i])
+        h = h * 1099511628211
+    return h
+
+
+def db_new(cap_cmds, cap_str) -> DrawBufBuilder:
+    cc = cap_cmds if cap_cmds >= 16 else 16
+    cs = cap_str if cap_str >= 128 else 128
+    bcap = 256
+    while bcap < cc:
+        bcap = bcap * 2
+    buckets = [-1] * bcap
+    return DrawBufBuilder(
+        cmds_sb=sb_new(cc * DRAW_CMD_SIZE),
+        cmd_count=0,
+        str_blob=bytes_new(cs),
+        str_offs=[0] * 0,
+        str_lens=[0] * 0,
+        str_hashes=[0] * 0,
+        buckets=buckets,
+        raw_str_bytes=0,
+    )
+
+
+def db_reset(b) -> void:
+    """Reset builder buffers in place for zero-alloc per-frame reuse."""
+    sb_clear(mut(b.cmds_sb))
+    b.cmd_count = 0
+    b.str_blob.clear()
+    b.str_offs.clear()
+    b.str_lens.clear()
+    b.str_hashes.clear()
+    nb = len(b.buckets)
+    for i in range(nb):
+        b.buckets[i] = -1
+    b.raw_str_bytes = 0
+
+
+def _rehash_buckets(b) -> void:
+    old_cap = len(b.buckets)
+    new_cap = old_cap * 2
+    nb = [-1] * new_cap
+    mask = new_cap - 1
+    n = len(b.str_hashes)
+    for idx in range(n):
+        pos = b.str_hashes[idx] & mask
+        while nb[pos] >= 0:
+            pos = (pos + 1) & mask
+        nb[pos] = idx
+    b.buckets = nb
+
+
+def _pab_blob_eq_bytes(blob, off_i, bv, ln) -> bool:
+    for i in range(ln):
+        if int(blob[off_i + i]) != int(bv[i]):
+            return False
+    return True
+
+
+def _pab_blob_eq_str_range(blob, off_i, s, s_off, ln) -> bool:
+    for i in range(ln):
+        if int(blob[off_i + i]) != int(s[s_off + i]):
+            return False
+    return True
+
+
+def db_intern_bytes(b, bv) -> int:
+    ln = len(bv)
+    b.raw_str_bytes = b.raw_str_bytes + ln
+    if len(b.str_offs) * 2 >= len(b.buckets):
+        _rehash_buckets(mut(b))
+    h = _fnv1a_64_bytes(bv)
+    mask = len(b.buckets) - 1
+    pos = h & mask
+    while True:
+        slot = b.buckets[pos]
+        if slot < 0:
+            break
+        if b.str_hashes[slot] == h and b.str_lens[slot] == ln:
+            if _pab_blob_eq_bytes(blob=b.str_blob, off_i=b.str_offs[slot], bv=bv, ln=ln):
+                return slot
+        pos = (pos + 1) & mask
+    new_id = len(b.str_offs)
+    off = len(b.str_blob)
+    for i in range(ln):
+        b.str_blob.append(bv[i])
+    b.str_offs.append(off)
+    b.str_lens.append(ln)
+    b.str_hashes.append(h)
+    b.buckets[pos] = new_id
+    return new_id
+
+
+def db_intern_str_range(b, s, s_off, s_len) -> int:
+    ln = s_len if s_len > 0 else 0
+    b.raw_str_bytes = b.raw_str_bytes + ln
+    if len(b.str_offs) * 2 >= len(b.buckets):
+        _rehash_buckets(mut(b))
+    h = _fnv1a_64_str_range(sv=s, off=s_off, ln=ln)
+    mask = len(b.buckets) - 1
+    pos = h & mask
+    while True:
+        slot = b.buckets[pos]
+        if slot < 0:
+            break
+        if b.str_hashes[slot] == h and b.str_lens[slot] == ln:
+            if _pab_blob_eq_str_range(blob=b.str_blob, off_i=b.str_offs[slot], s=s, s_off=s_off, ln=ln):
+                return slot
+        pos = (pos + 1) & mask
+    new_id = len(b.str_offs)
+    off = len(b.str_blob)
+    for i in range(ln):
+        b.str_blob.append(u8(int(s[s_off + i]) & 255))
+    b.str_offs.append(off)
+    b.str_lens.append(ln)
+    b.str_hashes.append(h)
+    b.buckets[pos] = new_id
+    return new_id
+
+
+def db_intern_str(b, s) -> int:
+    return db_intern_str_range(b=mut(b), s=s, s_off=0, s_len=len(s))
+
+
+def _emit_cmd(b, op, flags, x, y, w, h, color_argb, arg0, arg1) -> void:
+    sb_push_byte(mut(b.cmds_sb), u8(op & 255))
+    sb_push_byte(mut(b.cmds_sb), u8(flags & 255))
+    sb_push_byte(mut(b.cmds_sb), u8(0))
+    sb_push_byte(mut(b.cmds_sb), u8(0))
+    _push_u32_le(mut(b.cmds_sb), x)
+    _push_u32_le(mut(b.cmds_sb), y)
+    _push_u32_le(mut(b.cmds_sb), w)
+    _push_u32_le(mut(b.cmds_sb), h)
+    _push_u32_le(mut(b.cmds_sb), color_argb)
+    _push_u32_le(mut(b.cmds_sb), arg0)
+    _push_u32_le(mut(b.cmds_sb), arg1)
+    b.cmd_count = b.cmd_count + 1
+
+
+def db_clear(b, color_argb) -> void:
+    _emit_cmd(b=mut(b), op=CMD_CLEAR, flags=0, x=0, y=0, w=0, h=0, color_argb=color_argb, arg0=0, arg1=0)
+
+
+def db_fill_rect_f(b, flags, x, y, w, h, color_argb, radius) -> void:
+    if w <= 0 or h <= 0:
+        return
+    _emit_cmd(b=mut(b), op=CMD_FILL_RECT, flags=flags, x=x, y=y, w=w, h=h, color_argb=color_argb, arg0=radius, arg1=0)
+
+
+def db_fill_rect(b, x, y, w, h, color_argb, radius) -> void:
+    db_fill_rect_f(b=mut(b), flags=0, x=x, y=y, w=w, h=h, color_argb=color_argb, radius=radius)
+
+
+def db_stroke_rect(b, x, y, w, h, color_argb, stroke_w) -> void:
+    if w <= 0 or h <= 0:
+        return
+    sw = stroke_w if stroke_w > 0 else 1
+    _emit_cmd(b=mut(b), op=CMD_STROKE_RECT, flags=0, x=x, y=y, w=w, h=h, color_argb=color_argb, arg0=sw, arg1=0)
+
+
+def db_line_h_f(b, flags, x, y, w, thick, color_argb) -> void:
+    if w <= 0:
+        return
+    th = thick if thick > 0 else 1
+    _emit_cmd(b=mut(b), op=CMD_LINE_H, flags=flags, x=x, y=y, w=w, h=th, color_argb=color_argb, arg0=0, arg1=0)
+
+
+def db_line_h(b, x, y, w, thick, color_argb) -> void:
+    db_line_h_f(b=mut(b), flags=0, x=x, y=y, w=w, thick=thick, color_argb=color_argb)
+
+
+def db_push_clip_scroll(b, x, y, w, h, scroll_id, scroll_y, max_scroll, overscan) -> void:
+    cw = w if w > 0 else 0
+    ch = h if h > 0 else 0
+    sy = scroll_y if scroll_y > 0 else 0
+    ms = max_scroll if max_scroll > 0 else 0
+    ov = overscan if overscan > 0 else 0
+    _emit_cmd(b=mut(b), op=CMD_PUSH_CLIP, flags=scroll_id, x=x, y=y, w=cw, h=ch, color_argb=sy, arg0=ms, arg1=ov)
+
+
+def db_push_clip(b, x, y, w, h) -> void:
+    cw = w if w > 0 else 0
+    ch = h if h > 0 else 0
+    _emit_cmd(b=mut(b), op=CMD_PUSH_CLIP, flags=0, x=x, y=y, w=cw, h=ch, color_argb=0, arg0=0, arg1=0)
+
+
+def db_pop_clip(b) -> void:
+    _emit_cmd(b=mut(b), op=CMD_POP_CLIP, flags=0, x=0, y=0, w=0, h=0, color_argb=0, arg0=0, arg1=0)
+
+
+def db_text(b, x, y, w, h, color_argb, text, tier, weight, align) -> void:
+    if len(text) == 0:
+        return
+    sid = db_intern_str(mut(b), text)
+    style = pab_pack_text_style(tier, weight, align)
+    _emit_cmd(b=mut(b), op=CMD_TEXT, flags=0, x=x, y=y, w=w, h=h, color_argb=color_argb, arg0=sid, arg1=style)
+
+
+def db_text_styled_range_f(b, flags, x, y, w, h, color_argb, text, t_off, t_len, style) -> void:
+    if t_len <= 0:
+        return
+    sid = db_intern_str_range(b=mut(b), s=text, s_off=t_off, s_len=t_len)
+    _emit_cmd(b=mut(b), op=CMD_TEXT, flags=flags, x=x, y=y, w=w, h=h, color_argb=color_argb, arg0=sid, arg1=style)
+
+
+def db_text_styled_f(b, flags, x, y, w, h, color_argb, text, style) -> void:
+    db_text_styled_range_f(b=mut(b), flags=flags, x=x, y=y, w=w, h=h, color_argb=color_argb, text=text, t_off=0, t_len=len(text), style=style)
+
+
+def db_text_styled(b, x, y, w, h, color_argb, text, style) -> void:
+    db_text_styled_f(b=mut(b), flags=0, x=x, y=y, w=w, h=h, color_argb=color_argb, text=text, style=style)
+
+
+def db_blit_mono(b, x, y, w, h, color_argb, bitmap_bytes, scale) -> void:
+    if w <= 0 or h <= 0 or len(bitmap_bytes) == 0:
+        return
+    sid = db_intern_bytes(mut(b), bitmap_bytes)
+    sc = scale if scale > 0 else 1
+    _emit_cmd(b=mut(b), op=CMD_BLIT_MONO, flags=0, x=x, y=y, w=w, h=h, color_argb=color_argb, arg0=sid, arg1=sc)
+
+
+def db_input_rect(b, x, y, w, h, bg_argb, placeholder, mode, multiline, focus, submit_action) -> void:
+    ph = placeholder if len(placeholder) > 0 else ""
+    sid = db_intern_str(mut(b), ph)
+    arg = pab_pack_input_arg(mode=mode, multiline=multiline, focus=focus, submit_action=submit_action)
+    _emit_cmd(b=mut(b), op=CMD_INPUT_RECT, flags=0, x=x, y=y, w=w, h=h, color_argb=bg_argb, arg0=sid, arg1=arg)
+
+
+def db_link_rect_range_f(b, flags, x, y, w, h, url, u_off, u_len, link_flags) -> void:
+    if w <= 0 or h <= 0 or u_len <= 0:
+        return
+    sid = db_intern_str_range(b=mut(b), s=url, s_off=u_off, s_len=u_len)
+    _emit_cmd(b=mut(b), op=CMD_LINK_RECT, flags=flags, x=x, y=y, w=w, h=h, color_argb=0, arg0=sid, arg1=link_flags)
+
+
+def db_link_rect_f(b, flags, x, y, w, h, url, link_flags) -> void:
+    db_link_rect_range_f(b=mut(b), flags=flags, x=x, y=y, w=w, h=h, url=url, u_off=0, u_len=len(url), link_flags=link_flags)
+
+
+def db_link_rect(b, x, y, w, h, url, flags) -> void:
+    db_link_rect_f(b=mut(b), flags=0, x=x, y=y, w=w, h=h, url=url, link_flags=flags)
+
+
+def db_finish_into(b, out, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> void:
+    cmd_cnt = b.cmd_count
+    str_cnt = len(b.str_offs)
+    tbl_off = DRAW_HDR_SIZE + cmd_cnt * DRAW_CMD_SIZE
+    blob_off = tbl_off + str_cnt * 8
+    blob_len = len(b.str_blob)
+    cmds_sv = sb_view(b.cmds_sb)
+    chk = _fnv1a_32_str(cmds_sv)
+    chk = (chk ^ _fnv1a_32_bytes(b.str_blob)) & 4294967295
+    sb_clear(mut(out))
+    _push_magic(mut(out))
+    sb_push_byte(mut(out), u8(PAB_VERSION))
+    sb_push_byte(mut(out), u8(bp & 255))
+    sb_push_byte(mut(out), u8(font_mode & 255))
+    sb_push_byte(mut(out), u8(frame_flags & 255))
+    _push_u32_le(mut(out), lw)
+    _push_u32_le(mut(out), lh)
+    _push_u32_le(mut(out), dpi)
+    _push_u32_le(mut(out), seq)
+    _push_u32_le(mut(out), cmd_cnt)
+    _push_u32_le(mut(out), str_cnt)
+    _push_u32_le(mut(out), tbl_off)
+    _push_u32_le(mut(out), blob_off)
+    _push_u32_le(mut(out), blob_len)
+    _push_u32_le(mut(out), b.raw_str_bytes)
+    _push_u32_le(mut(out), solve_us)
+    _push_u32_le(mut(out), query_us)
+    _push_u32_le(mut(out), bg_argb)
+    _push_u32_le(mut(out), chk)
+    sb_push(mut(out), cmds_sv)
+    for i in range(str_cnt):
+        _push_u32_le(mut(out), b.str_offs[i])
+        _push_u32_le(mut(out), b.str_lens[i])
+    for i in range(blob_len):
+        sb_push_byte(mut(out), b.str_blob[i])
+
+
+def db_finish(b, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> String:
+    est = DRAW_HDR_SIZE + b.cmd_count * DRAW_CMD_SIZE + len(b.str_offs) * 8 + len(b.str_blob) + 16
+    out = sb_new(est)
+    db_finish_into(
+        b=b,
+        out=mut(out),
+        bp=bp,
+        font_mode=font_mode,
+        frame_flags=frame_flags,
+        lw=lw,
+        lh=lh,
+        dpi=dpi,
+        seq=seq,
+        solve_us=solve_us,
+        query_us=query_us,
+        bg_argb=bg_argb,
+    )
+    return sb_to_str(out)
+
+
+def pab_encode_viewport(vp) -> String:
+    sb = sb_new(VIEWPORT_PKT_SIZE)
+    _push_magic(mut(sb))
+    sb_push_byte(mut(sb), u8(PAB_VERSION))
+    sb_push_byte(mut(sb), u8(MSG_VIEWPORT))
+    sb_push_byte(mut(sb), u8(vp.input_mode & 255))
+    sb_push_byte(mut(sb), u8(vp.font_mode & 255))
+    _push_u32_le(mut(sb), vp.logical_w)
+    _push_u32_le(mut(sb), vp.logical_h)
+    _push_u32_le(mut(sb), vp.dpi_permille)
+    _push_u16_le(mut(sb), vp.flags)
+    _push_u16_le(mut(sb), vp.seq_id)
+    return sb_to_str(sb)
+
+
+def pab_decode_viewport(buf) -> ViewportContract:
+    if len(buf) < VIEWPORT_PKT_SIZE or not pab_has_magic(buf):
+        return ViewportContract(logical_w=0, logical_h=0, dpi_permille=1000, input_mode=0, font_mode=0, flags=0, seq_id=0)
+    if int(buf[5]) != MSG_VIEWPORT:
+        return ViewportContract(logical_w=0, logical_h=0, dpi_permille=1000, input_mode=0, font_mode=0, flags=0, seq_id=0)
+    return ViewportContract(
+        logical_w=pab_buf_i32_at(buf, 8),
+        logical_h=pab_buf_i32_at(buf, 12),
+        dpi_permille=pab_buf_i32_at(buf, 16),
+        input_mode=int(buf[6]),
+        font_mode=int(buf[7]),
+        flags=bytes_u16_at(buf, 20),
+        seq_id=bytes_u16_at(buf, 22),
+    )
+
+
+def pab_encode_input_event(ev) -> String:
+    sb = sb_new(INPUT_PKT_SIZE)
+    _push_magic(mut(sb))
+    sb_push_byte(mut(sb), u8(PAB_VERSION))
+    sb_push_byte(mut(sb), u8(MSG_INPUT))
+    sb_push_byte(mut(sb), u8(ev.kind & 255))
+    sb_push_byte(mut(sb), u8(ev.button & 255))
+    sb_push_byte(mut(sb), u8(ev.input_mode & 255))
+    sb_push_byte(mut(sb), u8(0))
+    _push_u16_le(mut(sb), ev.seq_id)
+    _push_u32_le(mut(sb), ev.x)
+    _push_u32_le(mut(sb), ev.y)
+    _push_u32_le(mut(sb), ev.dx)
+    _push_u32_le(mut(sb), ev.dy)
+    _push_u32_le(mut(sb), ev.key_code)
+    return sb_to_str(sb)
+
+
+def pab_decode_input_event(buf) -> InputEvent:
+    if len(buf) < INPUT_PKT_SIZE or not pab_has_magic(buf):
+        return InputEvent(kind=0, button=0, input_mode=0, x=0, y=0, dx=0, dy=0, key_code=0, seq_id=0)
+    if int(buf[5]) != MSG_INPUT:
+        return InputEvent(kind=0, button=0, input_mode=0, x=0, y=0, dx=0, dy=0, key_code=0, seq_id=0)
+    return InputEvent(
+        kind=int(buf[6]),
+        button=int(buf[7]),
+        input_mode=int(buf[8]),
+        x=pab_buf_i32_at(buf, 12),
+        y=pab_buf_i32_at(buf, 16),
+        dx=pab_buf_i32_at(buf, 20),
+        dy=pab_buf_i32_at(buf, 24),
+        key_code=pab_buf_i32_at(buf, 28),
+        seq_id=bytes_u16_at(buf, 10),
+    )
+
+
+def _invalid_text_action() -> TextAction:
+    return TextAction(valid=0, action_kind=0, flags=0, seq_id=0, target_idx=0, payload=str_empty())
+
+
+def pab_encode_text_action(act) -> String:
+    pstr = act.payload
+    plen = len(pstr)
+    if plen > 65536:
+        plen = 65536
+    sb = sb_new(TEXT_ACTION_HDR_SIZE + plen)
+    _push_magic(mut(sb))
+    sb_push_byte(mut(sb), u8(PAB_VERSION))
+    sb_push_byte(mut(sb), u8(MSG_TEXT_ACTION))
+    sb_push_byte(mut(sb), u8(act.action_kind & 255))
+    sb_push_byte(mut(sb), u8(act.flags & 255))
+    _push_u16_le(mut(sb), act.seq_id)
+    _push_u16_le(mut(sb), 0)
+    _push_u32_le(mut(sb), act.target_idx)
+    _push_u32_le(mut(sb), plen)
+    if plen > 0:
+        psv = pstr[0:plen]
+        sb_push(mut(sb), psv)
+    return sb_to_str(sb)
+
+
+def pab_decode_text_action(buf) -> TextAction:
+    n = len(buf)
+    if n < TEXT_ACTION_HDR_SIZE or not pab_has_magic(buf):
+        return _invalid_text_action()
+    if int(buf[4]) != PAB_VERSION or int(buf[5]) != MSG_TEXT_ACTION:
+        return _invalid_text_action()
+    plen = pab_buf_u32_at(buf, 16)
+    if plen > 65536:
+        plen = 65536
+    if plen < 0 or TEXT_ACTION_HDR_SIZE + plen > n:
+        return _invalid_text_action()
+    pay = str_empty()
+    if plen > 0:
+        sl = buf[TEXT_ACTION_HDR_SIZE : TEXT_ACTION_HDR_SIZE + plen]
+        pay = str_from_view(from_utf8(sl))
+    return TextAction(
+        valid=1,
+        action_kind=int(buf[6]),
+        flags=int(buf[7]),
+        seq_id=bytes_u16_at(buf, 8),
+        target_idx=pab_buf_i32_at(buf, 12),
+        payload=pay,
+    )
+
+
+def _invalid_draw_header() -> DrawHeader:
+    return DrawHeader(
+        valid=0,
+        version=0,
+        breakpoint=0,
+        font_mode=0,
+        frame_flags=0,
+        logical_w=0,
+        logical_h=0,
+        dpi_permille=1000,
+        frame_seq=0,
+        cmd_count=0,
+        str_count=0,
+        str_table_off=0,
+        str_blob_off=0,
+        str_blob_len=0,
+        raw_str_bytes=0,
+        server_solve_us=0,
+        query_us=0,
+        bg_argb=0,
+        checksum_fnv=0,
+    )
+
+
+def pab_decode_draw_header(buf) -> DrawHeader:
+    n = len(buf)
+    if n < DRAW_HDR_SIZE or not pab_has_magic(buf):
+        return _invalid_draw_header()
+    ver = int(buf[4])
+    if ver != PAB_VERSION:
+        return _invalid_draw_header()
+    cmd_cnt = pab_buf_u32_at(buf, 24)
+    str_cnt = pab_buf_u32_at(buf, 28)
+    tbl_off = pab_buf_u32_at(buf, 32)
+    blob_off = pab_buf_u32_at(buf, 36)
+    blob_len = pab_buf_u32_at(buf, 40)
+    if tbl_off < DRAW_HDR_SIZE or tbl_off != DRAW_HDR_SIZE + cmd_cnt * DRAW_CMD_SIZE:
+        return _invalid_draw_header()
+    if blob_off < tbl_off or blob_off != tbl_off + str_cnt * 8:
+        return _invalid_draw_header()
+    if blob_off + blob_len > n:
+        return _invalid_draw_header()
+    return DrawHeader(
+        valid=1,
+        version=ver,
+        breakpoint=int(buf[5]),
+        font_mode=int(buf[6]),
+        frame_flags=int(buf[7]),
+        logical_w=pab_buf_i32_at(buf, 8),
+        logical_h=pab_buf_i32_at(buf, 12),
+        dpi_permille=pab_buf_i32_at(buf, 16),
+        frame_seq=pab_buf_u32_at(buf, 20),
+        cmd_count=cmd_cnt,
+        str_count=str_cnt,
+        str_table_off=tbl_off,
+        str_blob_off=blob_off,
+        str_blob_len=blob_len,
+        raw_str_bytes=pab_buf_u32_at(buf, 44),
+        server_solve_us=pab_buf_u32_at(buf, 48),
+        query_us=pab_buf_u32_at(buf, 52),
+        bg_argb=pab_buf_u32_at(buf, 56),
+        checksum_fnv=pab_buf_u32_at(buf, 60),
+    )
+
+
+def pab_decode_draw_cmd(buf, idx) -> DrawCmd:
+    off = DRAW_HDR_SIZE + idx * DRAW_CMD_SIZE
+    return DrawCmd(
+        op=int(buf[off]),
+        flags=int(buf[off + 1]),
+        x=pab_buf_i32_at(buf, off + 4),
+        y=pab_buf_i32_at(buf, off + 8),
+        w=pab_buf_i32_at(buf, off + 12),
+        h=pab_buf_i32_at(buf, off + 16),
+        color_argb=pab_buf_u32_at(buf, off + 20),
+        arg0=pab_buf_i32_at(buf, off + 24),
+        arg1=pab_buf_i32_at(buf, off + 28),
+    )
+
+
+def pab_draw_blob_slice(buf, hdr, str_id) -> bytes_view:
+    if hdr.valid == 0 or str_id < 0 or str_id >= hdr.str_count:
+        return as_bytes("")
+    ent = hdr.str_table_off + str_id * 8
+    rel_off = pab_buf_u32_at(buf, ent)
+    slen = pab_buf_u32_at(buf, ent + 4)
+    if rel_off < 0 or slen <= 0 or rel_off + slen > hdr.str_blob_len:
+        return as_bytes("")
+    abs_off = hdr.str_blob_off + rel_off
+    return buf[abs_off : abs_off + slen]
+
+
+def pab_draw_str_view(buf, hdr, str_id) -> str_view:
+    sl = pab_draw_blob_slice(buf, hdr, str_id)
+    if len(sl) == 0:
+        return ""
+    return from_utf8(sl)
+
+
+def pab_raw_encode_frame_into(frame_bv, out_sb) -> void:
+    n = len(frame_bv)
+    sb_clear(mut(out_sb))
+    _push_u32_le(mut(out_sb), n)
+    for i in range(n):
+        sb_push_byte(mut(out_sb), u8(int(frame_bv[i]) & 255))
