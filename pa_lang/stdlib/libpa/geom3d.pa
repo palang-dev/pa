@@ -550,6 +550,167 @@ def _fabs(x) -> float:
     return -x if x < 0.0 else x
 
 
+def aabb_point_dist_sq(box, p) -> float:
+    """Squared Euclidean distance from point `p` to AABB `box` (0.0 when inside)."""
+    dx = 0.0
+    if p.x < box.min_pt.x:
+        dx = box.min_pt.x - p.x
+    elif p.x > box.max_pt.x:
+        dx = p.x - box.max_pt.x
+    dy = 0.0
+    if p.y < box.min_pt.y:
+        dy = box.min_pt.y - p.y
+    elif p.y > box.max_pt.y:
+        dy = p.y - box.max_pt.y
+    dz = 0.0
+    if p.z < box.min_pt.z:
+        dz = box.min_pt.z - p.z
+    elif p.z > box.max_pt.z:
+        dz = p.z - box.max_pt.z
+    return fma(dx, dx, fma(dy, dy, dz * dz))
+
+
+def _point_seg_dist_sq(p, a, b) -> float:
+    """Squared distance from point `p` to segment [a, b]."""
+    ab = vec3_sub(b, a)
+    denom = vec3_dot(ab, ab)
+    t = 0.0
+    if denom > 1e-20:
+        t = vec3_dot(vec3_sub(p, a), ab) / denom
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+    dx = p.x - (a.x + ab.x * t)
+    dy = p.y - (a.y + ab.y * t)
+    dz = p.z - (a.z + ab.z * t)
+    return fma(dx, dx, fma(dy, dy, dz * dz))
+
+
+def point_tri_dist_sq(p, tri) -> float:
+    """Exact squared distance from `p` to `tri` (interior projection, else nearest edge)."""
+    a = tri.v0
+    b = tri.v1
+    c = tri.v2
+    ab = vec3_sub(b, a)
+    ac = vec3_sub(c, a)
+    n = vec3_cross(ab, ac)
+    n2 = vec3_dot(n, n)
+    if n2 > 1e-20:
+        ap = vec3_sub(p, a)
+        d00 = vec3_dot(ab, ab)
+        d01 = vec3_dot(ab, ac)
+        d11 = vec3_dot(ac, ac)
+        dp0 = vec3_dot(ap, ab)
+        dp1 = vec3_dot(ap, ac)
+        u = (d11 * dp0 - d01 * dp1) / n2
+        v = (d00 * dp1 - d01 * dp0) / n2
+        if u >= 0.0 and v >= 0.0 and u + v <= 1.0:
+            h = vec3_dot(ap, n)
+            return h * h / n2
+    d = _point_seg_dist_sq(p, a, b)
+    d = min(d, _point_seg_dist_sq(p, b, c))
+    d = min(d, _point_seg_dist_sq(p, c, a))
+    return d
+
+
+def _bvh_closest_leaf(p, tris, indices, nd, best) -> float:
+    out = best
+    for k in range(nd.start, nd.start + nd.count):
+        ti = indices[k]
+        d = point_tri_dist_sq(p=p, tri=tris[ti])
+        if d < out:
+            out = d
+    return out
+
+
+def bvh_closest_dist_sq_with_stack(p, tris, indices, nodes, stack) -> float:
+    """BVH branch-and-bound closest squared distance; caller stack `len >= 64`, zero-alloc."""
+    if len(nodes) == 0 or len(tris) == 0 or len(stack) < 64:
+        return 1e30
+    best = 1e30
+    sp = 0
+    stack[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        nd = nodes[stack[sp]]
+        if aabb_point_dist_sq(box=nd.bounds, p=p) >= best:
+            continue
+        if nd.count > 0:
+            best = _bvh_closest_leaf(p=p, tris=tris, indices=indices, nd=nd, best=best)
+            continue
+        if nd.left < 0 or nd.right < 0 or sp > 61:
+            continue
+        dl = aabb_point_dist_sq(box=nodes[nd.left].bounds, p=p)
+        dr = aabb_point_dist_sq(box=nodes[nd.right].bounds, p=p)
+        if dl <= dr:
+            if dr < best:
+                stack[sp] = nd.right
+                sp += 1
+            if dl < best:
+                stack[sp] = nd.left
+                sp += 1
+        else:
+            if dl < best:
+                stack[sp] = nd.left
+                sp += 1
+            if dr < best:
+                stack[sp] = nd.right
+                sp += 1
+    return best
+
+
+def _count_leaf_ray_hits(ray, tris, indices, nd) -> int:
+    """Count ray-triangle hits across the triangle range of a BVH leaf node."""
+    hits = 0
+    for k in range(nd.start, nd.start + nd.count):
+        ti = indices[k]
+        h = ray_tri_intersect(ray=ray, tri=tris[ti], cull_back=False, t_min=1e-6, t_max=1e30)
+        if h.hit:
+            hits += 1
+    return hits
+
+
+def mesh_point_inside_with_stack(p, tris, indices, nodes, stack) -> bool:
+    """Odd-even parity point-in-closed-mesh test using a fixed non-axis-aligned ray over BVH."""
+    if len(nodes) == 0 or len(tris) == 0 or len(stack) < 64:
+        return False
+    ray = Ray3(origin=p, dir=Vec3(x=0.731055, y=0.517132, z=0.445189))
+    hits = 0
+    sp = 0
+    stack[sp] = 0
+    sp += 1
+    while sp > 0:
+        sp -= 1
+        nd = nodes[stack[sp]]
+        if not ray_aabb_hit(ray=ray, box=nd.bounds, t_min=1e-6, t_max=1e30):
+            continue
+        if nd.count > 0:
+            hits += _count_leaf_ray_hits(ray=ray, tris=tris, indices=indices, nd=nd)
+            continue
+        if nd.right >= 0 and sp < 63:
+            stack[sp] = nd.right
+            sp += 1
+        if nd.left >= 0 and sp < 63:
+            stack[sp] = nd.left
+            sp += 1
+    return (hits % 2) == 1
+
+
+def mesh_point_signed_dist(p, tris, indices, nodes, stack) -> float:
+    """Signed distance to a closed mesh: negative inside, positive outside (1e30 if empty)."""
+    if len(tris) == 0 or len(nodes) == 0:
+        return 1e30
+    d2 = bvh_closest_dist_sq_with_stack(p=p, tris=tris, indices=indices, nodes=nodes, stack=mut(stack))
+    if d2 >= 1e29:
+        return 1e30
+    d = pa_sqrt(d2)
+    if mesh_point_inside_with_stack(p=p, tris=tris, indices=indices, nodes=nodes, stack=mut(stack)):
+        return -d
+    return d
+
+
 def geom3d_selftest() -> int:
     """Verify unit-cube STL parsing, area==6.0, volume==1.0, and center ray hit t==0.5."""
     raw = geom3d_unit_cube_stl()
@@ -583,4 +744,15 @@ def geom3d_selftest() -> int:
         return 8
     if not h_nocull.hit or _fabs(h_nocull.t - 0.5) > 1e-6:
         return 9
+    st = [0] * 64
+    d_in = mesh_point_signed_dist(p=Vec3(x=0.0, y=0.0, z=0.0), tris=tris, indices=indices, nodes=nodes, stack=mut(st))
+    if _fabs(d_in + 0.5) > 1e-4:
+        return 10
+    d_out = mesh_point_signed_dist(p=Vec3(x=1.0, y=0.0, z=0.0), tris=tris, indices=indices, nodes=nodes, stack=mut(st))
+    if _fabs(d_out - 0.5) > 1e-4:
+        return 11
+    p_cor = Vec3(x=1.5, y=1.5, z=1.5)
+    d_cor = mesh_point_signed_dist(p=p_cor, tris=tris, indices=indices, nodes=nodes, stack=mut(st))
+    if _fabs(d_cor - 1.73205) > 1e-3:
+        return 12
     return 0

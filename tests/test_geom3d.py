@@ -7,6 +7,7 @@ Runs on:
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import struct
@@ -444,3 +445,301 @@ def test_bvh_fast_llvm_stdout_parity(tmp_path: Path) -> None:
     assert res_fast.returncode == 0, res_fast.stderr
     assert res_llvm.returncode == 0, res_llvm.stderr
     assert res_fast.stdout == res_llvm.stdout
+
+
+# ---------------------------------------------------------------------------
+# Zero-libc SDF helpers: AABB / point-triangle closest distance, BVH closest
+# distance, parity point-in-mesh test and signed distance (fast backend).
+#
+# Every probe point below uses binary-exact coordinates (multiples of 1/8) and
+# every mesh is axis-aligned with binary-exact extents, so the expected values
+# are exactly representable.  That makes the bit-exact comparison against the
+# Python mirror below a real check (no rounding slack needed).
+# ---------------------------------------------------------------------------
+
+_FMA = getattr(math, "fma", lambda a, b, c: a * b + c)
+
+
+def _py_dot(a: Vec3T, b: Vec3T) -> float:
+    return _FMA(a[0], b[0], _FMA(a[1], b[1], a[2] * b[2]))
+
+
+def _py_sub(a: Vec3T, b: Vec3T) -> Vec3T:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _py_cross(a: Vec3T, b: Vec3T) -> Vec3T:
+    return (
+        _FMA(a[1], b[2], -(a[2] * b[1])),
+        _FMA(a[2], b[0], -(a[0] * b[2])),
+        _FMA(a[0], b[1], -(a[1] * b[0])),
+    )
+
+
+def _py_aabb_point_dist_sq(mn: Vec3T, mx: Vec3T, p: Vec3T) -> float:
+    d = [0.0, 0.0, 0.0]
+    for i in range(3):
+        if p[i] < mn[i]:
+            d[i] = mn[i] - p[i]
+        elif p[i] > mx[i]:
+            d[i] = p[i] - mx[i]
+    return _FMA(d[0], d[0], _FMA(d[1], d[1], d[2] * d[2]))
+
+
+def _py_point_seg_dist_sq(p: Vec3T, a: Vec3T, b: Vec3T) -> float:
+    ab = _py_sub(b, a)
+    denom = _py_dot(ab, ab)
+    t = 0.0
+    if denom > 1e-20:
+        t = _py_dot(_py_sub(p, a), ab) / denom
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+    dx = p[0] - (a[0] + ab[0] * t)
+    dy = p[1] - (a[1] + ab[1] * t)
+    dz = p[2] - (a[2] + ab[2] * t)
+    return _FMA(dx, dx, _FMA(dy, dy, dz * dz))
+
+
+def _py_point_tri_dist_sq(p: Vec3T, tri: TriT) -> float:
+    a, b, c = tri[1], tri[2], tri[3]
+    ab = _py_sub(b, a)
+    ac = _py_sub(c, a)
+    n = _py_cross(ab, ac)
+    n2 = _py_dot(n, n)
+    if n2 > 1e-20:
+        ap = _py_sub(p, a)
+        d00 = _py_dot(ab, ab)
+        d01 = _py_dot(ab, ac)
+        d11 = _py_dot(ac, ac)
+        dp0 = _py_dot(ap, ab)
+        dp1 = _py_dot(ap, ac)
+        u = (d11 * dp0 - d01 * dp1) / n2
+        v = (d00 * dp1 - d01 * dp0) / n2
+        if u >= 0.0 and v >= 0.0 and u + v <= 1.0:
+            h = _py_dot(ap, n)
+            return h * h / n2
+    d = _py_point_seg_dist_sq(p, a, b)
+    d = min(d, _py_point_seg_dist_sq(p, b, c))
+    d = min(d, _py_point_seg_dist_sq(p, c, a))
+    return d
+
+
+def _py_mesh_min_dist_sq(p: Vec3T, tris: list[TriT]) -> float:
+    best = float("inf")
+    for tri in tris:
+        d = _py_point_tri_dist_sq(p, tri)
+        if d < best:
+            best = d
+    return best
+
+
+def _f64_bits(x: float) -> int:
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+# AABB with min (-1, -2, -3) and max (1, 2, 3); expected squared distances.
+SDF_AABB_MIN: Vec3T = (-1.0, -2.0, -3.0)
+SDF_AABB_MAX: Vec3T = (1.0, 2.0, 3.0)
+SDF_AABB_CASES: list[tuple[Vec3T, float]] = [
+    ((0.0, 0.0, 0.0), 0.0),  # strictly inside -> 0.0
+    ((1.0, 2.0, 3.0), 0.0),  # on the max corner -> 0.0
+    ((-0.5, 1.5, -2.5), 0.0),  # inside, off-center -> 0.0
+    ((2.0, 0.0, 0.0), 1.0),  # one axis outside (+x)
+    ((-4.0, -2.0, -3.0), 9.0),  # one axis outside (-x side)
+    ((2.0, 4.0, 6.0), 14.0),  # three axes outside: 1 + 4 + 9
+    ((1.5, -5.0, 0.0), 9.25),  # two axes outside: 0.25 + 9.0
+]
+
+# Triangle (0,0,0)-(1,0,0)-(0,1,0): one probe point per Voronoi region.
+SDF_TRI_N: Vec3T = (0.0, 0.0, 1.0)
+SDF_TRI_V: tuple[Vec3T, Vec3T, Vec3T] = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+SDF_TRI_CASES: list[tuple[Vec3T, float]] = [
+    ((-1.0, -1.0, 0.5), 2.25),  # vertex region (v0)
+    ((0.5, -1.0, 0.0), 1.0),  # edge region (edge v0-v1)
+    ((0.25, 0.25, 2.0), 4.0),  # face interior region
+]
+
+# (probe point, inside?, signed distance) for the unit cube [-0.5, 0.5]^3.
+SDF_CUBE_CASES: list[tuple[Vec3T, bool, float]] = [
+    ((0.0, 0.0, 0.0), True, -0.5),  # center -> -0.5
+    ((-0.25, 0.125, 0.0), True, -0.25),  # off-center interior
+    ((1.0, 0.0, 0.0), False, 0.5),  # outside, one face away
+    ((1.5, 1.5, 1.5), False, math.sqrt(3.0)),  # outside, corner diagonal
+]
+
+# Non-convex double box: box A = [-1,1]^3 plus disjoint box B = [3,5]x[-1,1]x[-1,1].
+SDF_DOUBLE_BOX_CASES: list[tuple[Vec3T, bool, float]] = [
+    ((0.0, 0.0, 0.0), True, -1.0),  # inside box A
+    ((4.0, 0.0, 0.0), True, -1.0),  # inside box B
+    ((2.0, 0.0, 0.0), False, 1.0),  # gap between the boxes
+    ((2.0, 2.0, 0.0), False, math.sqrt(2.0)),  # above the gap
+    ((6.0, 0.0, 0.0), False, 1.0),  # outside box B (+x side)
+]
+
+
+def _sdf_cube_tris() -> list[TriT]:
+    return _box_triangles(-0.5, 0.5, -0.5, 0.5, -0.5, 0.5)
+
+
+def _sdf_double_box_tris() -> list[TriT]:
+    return _box_triangles(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0) + _box_triangles(
+        3.0, 5.0, -1.0, 1.0, -1.0, 1.0
+    )
+
+
+def _pa_fvec(vals: list[float]) -> str:
+    return "[" + ", ".join(repr(float(v)) for v in vals) + "]"
+
+
+def _sdf_axes(cases: list[tuple]) -> tuple[str, str, str]:
+    pts = [c[0] for c in cases]
+    return (
+        _pa_fvec([p[0] for p in pts]),
+        _pa_fvec([p[1] for p in pts]),
+        _pa_fvec([p[2] for p in pts]),
+    )
+
+
+def _mesh_sdf_driver() -> str:
+    dbl_stl = _pack_stl(_sdf_double_box_tris())
+    a_ax, a_ay, a_az = _sdf_axes(SDF_AABB_CASES)
+    t_ax, t_ay, t_az = _sdf_axes(SDF_TRI_CASES)
+    c_ax, c_ay, c_az = _sdf_axes(SDF_CUBE_CASES)
+    d_ax, d_ay, d_az = _sdf_axes(SDF_DOUBLE_BOX_CASES)
+    n_a, n_t = len(SDF_AABB_CASES), len(SDF_TRI_CASES)
+    n_c, n_d = len(SDF_CUBE_CASES), len(SDF_DOUBLE_BOX_CASES)
+    return f"""\
+from libpa.geom3d import Vec3, Tri3, Aabb3, BvhNode, stl_parse_into, bvh_build_into, geom3d_unit_cube_stl, aabb_point_dist_sq, point_tri_dist_sq, bvh_closest_dist_sq_with_stack, mesh_point_inside_with_stack, mesh_point_signed_dist
+
+{_F2B_PA}
+
+
+def _new_stack() -> Vec[int]:
+    st: Vec[int] = []
+    for i in range(64):
+        st.append(0)
+    return st
+
+
+def _dump_aabb(box, px, py, pz, n) -> void:
+    for i in range(n):
+        p = Vec3(x=px[i], y=py[i], z=pz[i])
+        print(f2b(aabb_point_dist_sq(box=box, p=p)))
+
+
+def _dump_tri(tri, px, py, pz, n) -> void:
+    for i in range(n):
+        p = Vec3(x=px[i], y=py[i], z=pz[i])
+        print(f2b(point_tri_dist_sq(p=p, tri=tri)))
+
+
+def _dump_mesh_sdf(tris, indices, nodes, px, py, pz, n) -> void:
+    st = _new_stack()
+    for i in range(n):
+        p = Vec3(x=px[i], y=py[i], z=pz[i])
+        ins = 0
+        if mesh_point_inside_with_stack(p=p, tris=tris, indices=indices, nodes=nodes, stack=mut(st)):
+            ins = 1
+        print(ins)
+        print(f2b(bvh_closest_dist_sq_with_stack(p=p, tris=tris, indices=indices, nodes=nodes, stack=mut(st))))
+        print(f2b(mesh_point_signed_dist(p=p, tris=tris, indices=indices, nodes=nodes, stack=mut(st))))
+
+
+def main() -> int:
+    box = Aabb3(min_pt=Vec3(x=-1.0, y=-2.0, z=-3.0), max_pt=Vec3(x=1.0, y=2.0, z=3.0))
+    _dump_aabb(box=box, px={a_ax}, py={a_ay}, pz={a_az}, n={n_a})
+
+    tri = Tri3(
+        n=Vec3(x=0.0, y=0.0, z=1.0),
+        v0=Vec3(x=0.0, y=0.0, z=0.0),
+        v1=Vec3(x=1.0, y=0.0, z=0.0),
+        v2=Vec3(x=0.0, y=1.0, z=0.0),
+    )
+    _dump_tri(tri=tri, px={t_ax}, py={t_ay}, pz={t_az}, n={n_t})
+
+    ctris: Vec[Tri3] = []
+    if stl_parse_into(geom3d_unit_cube_stl(), mut(ctris)) != 12:
+        return 1
+    cidx: Vec[int] = []
+    cnodes: Vec[BvhNode] = []
+    if bvh_build_into(tris=ctris, indices=mut(cidx), nodes=mut(cnodes)) != 0:
+        return 1
+    _dump_mesh_sdf(tris=ctris, indices=cidx, nodes=cnodes, px={c_ax}, py={c_ay}, pz={c_az}, n={n_c})
+
+    dtris: Vec[Tri3] = []
+    if stl_parse_into({_pa_bytes_literal(dbl_stl)}, mut(dtris)) != 24:
+        return 1
+    didx: Vec[int] = []
+    dnodes: Vec[BvhNode] = []
+    if bvh_build_into(tris=dtris, indices=mut(didx), nodes=mut(dnodes)) != 0:
+        return 1
+    _dump_mesh_sdf(tris=dtris, indices=didx, nodes=dnodes, px={d_ax}, py={d_ay}, pz={d_az}, n={n_d})
+    return 0
+"""
+
+
+@pytest.mark.skipif(PAC is None, reason="pac_mini not available (set PAC_MINI)")
+def test_geom3d_mesh_signed_dist_fast_backend(tmp_path: Path) -> None:
+    cube_tris = _sdf_cube_tris()
+    dbl_tris = _sdf_double_box_tris()
+    assert len(cube_tris) == 12
+    assert len(dbl_tris) == 24
+
+    # The Python mirror must reproduce every analytic expectation exactly,
+    # which also proves all probe values are binary-exact (bit-exact compare ok).
+    for p, want in SDF_AABB_CASES:
+        assert _py_aabb_point_dist_sq(SDF_AABB_MIN, SDF_AABB_MAX, p) == want
+    tri_py: TriT = (SDF_TRI_N, SDF_TRI_V[0], SDF_TRI_V[1], SDF_TRI_V[2])
+    for p, want in SDF_TRI_CASES:
+        assert _py_point_tri_dist_sq(p, tri_py) == want
+    for p, inside, signed in SDF_CUBE_CASES:
+        d_sq = _py_mesh_min_dist_sq(p, cube_tris)
+        assert (-math.sqrt(d_sq) if inside else math.sqrt(d_sq)) == signed
+    for p, inside, signed in SDF_DOUBLE_BOX_CASES:
+        d_sq = _py_mesh_min_dist_sq(p, dbl_tris)
+        assert (-math.sqrt(d_sq) if inside else math.sqrt(d_sq)) == signed
+
+    # Expected bit pattern of every value printed by the driver, in order.
+    expected: list[int] = []
+    for p, _want in SDF_AABB_CASES:
+        expected.append(_f64_bits(_py_aabb_point_dist_sq(SDF_AABB_MIN, SDF_AABB_MAX, p)))
+    for p, _want in SDF_TRI_CASES:
+        expected.append(_f64_bits(_py_point_tri_dist_sq(p, tri_py)))
+    for tris, cases in ((cube_tris, SDF_CUBE_CASES), (dbl_tris, SDF_DOUBLE_BOX_CASES)):
+        for p, inside, signed in cases:
+            d_sq = _py_mesh_min_dist_sq(p, tris)
+            expected.append(1 if inside else 0)
+            expected.append(_f64_bits(d_sq))
+            expected.append(_f64_bits(signed))
+
+    res = _run(_build_fast(tmp_path, _mesh_sdf_driver(), name="mesh_sdf"))
+    assert res.returncode == 0, res.stderr
+    got = [int(tok) & ((1 << 64) - 1) for tok in res.stdout.split()]
+    assert len(got) == len(expected), res.stdout
+    assert got == expected
+
+    # Explicit spot checks on the headline values decoded back to floats.
+    aabb_vals = [_bits_to_float(v) for v in got[: len(SDF_AABB_CASES)]]
+    assert aabb_vals[0] == 0.0  # AABB interior -> 0.0
+    assert aabb_vals[3] == 1.0  # one axis outside -> 1.0
+    assert aabb_vals[5] == 14.0  # 1 + 4 + 9
+    tri_vals = [_bits_to_float(v) for v in got[len(SDF_AABB_CASES) : len(SDF_AABB_CASES) + len(SDF_TRI_CASES)]]
+    assert tri_vals == [2.25, 1.0, 4.0]  # vertex / edge / face Voronoi regions
+
+    off = len(SDF_AABB_CASES) + len(SDF_TRI_CASES)
+    for cases in (SDF_CUBE_CASES, SDF_DOUBLE_BOX_CASES):
+        for _p, inside, signed in cases:
+            flags = got[off]
+            dist_sq = _bits_to_float(got[off + 1])
+            sdist = _bits_to_float(got[off + 2])
+            assert bool(flags) is inside
+            assert sdist == signed
+            assert sdist == (-math.sqrt(dist_sq) if inside else math.sqrt(dist_sq))
+            off += 3
+    assert off == len(got)
+
+    # The cube driver case table must match geom3d_unit_cube_stl() itself.
+    assert SDF_CUBE_CASES[0][2] == -0.5 and SDF_CUBE_CASES[2][2] == 0.5
+    assert SDF_CUBE_CASES[3][2] == math.sqrt(3.0)

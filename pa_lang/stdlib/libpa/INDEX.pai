@@ -1,4 +1,4 @@
-# pa-index v1 | files=43 | symbols=873
+# pa-index v1 | files=43 | symbols=878
 
 @mod __init__.pa (L1-L3)
   consts: LIBPA_VERSION  # L3-L3
@@ -139,7 +139,7 @@
   def env_has(name) -> bool  # L8-L9
   def env_set(name, val) -> int  # L12-L13
 
-@mod geom3d.pa (L1-L586)
+@mod geom3d.pa (L1-L758)
   deps: libpa.bytes
   @struct Vec3 { x: float, y: float, z: float }  # L5-L9
   def pa_sqrt(x) -> float  # L12-L16
@@ -173,7 +173,12 @@
   def bvh_intersect_with_stack(ray, tris, indices, nodes, cull_back, stack) -> RayHit  # L502-L534
   def bvh_intersect(ray, tris, indices, nodes, cull_back) -> RayHit  # L537-L542
   def geom3d_unit_cube_stl() -> bytes_view  # L544-L546
-  def geom3d_selftest() -> int  # L553-L586
+  def aabb_point_dist_sq(box, p) -> float  # L553-L570
+  def point_tri_dist_sq(p, tri) -> float  # L590-L614
+  def bvh_closest_dist_sq_with_stack(p, tris, indices, nodes, stack) -> float  # L627-L661
+  def mesh_point_inside_with_stack(p, tris, indices, nodes, stack) -> bool  # L675-L698
+  def mesh_point_signed_dist(p, tris, indices, nodes, stack) -> float  # L701-L711
+  def geom3d_selftest() -> int  # L714-L758
 
 @mod hash.pa (L1-L413)
   def sha256(data) -> Bytes  # L171-L174
