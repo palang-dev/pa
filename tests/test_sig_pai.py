@@ -101,3 +101,40 @@ def test_pac_sig_pai_single_file_and_json_fields(tmp_path: Path, capsys) -> None
     assert j[0]["deps"] == ["libpa.math"]
     assert j[0]["symbols"][0]["line"] == 6
     assert j[0]["symbols"][0]["end_line"] == 7
+
+
+def _fake_pac_mini(tmp_path: Path, stdout: str) -> Path:
+    out = tmp_path / "out.txt"
+    out.write_text(stdout, encoding="utf-8")
+    exe = tmp_path / "fake_pac_mini"
+    exe.write_text(f"#!/bin/sh\ncat '{out}'\n", encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+def test_native_sig_json_dir_uses_native_and_writes_output(tmp_path: Path, capsys) -> None:
+    from pa_lang.native_backend import native_sig
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "m.pa").write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+    payload = '[{"file":"proj/m.pa","module":"m","kind":"pa","deps":[],"symbols":[]}]\n'
+    exe = _fake_pac_mini(tmp_path, payload)
+    assert native_sig(str(proj), as_json=True, pac_mini_bin=exe) == 0
+    assert capsys.readouterr().out == payload
+    out_file = tmp_path / "o.json"
+    assert native_sig(str(proj), as_json=True, output=str(out_file), pac_mini_bin=exe) == 0
+    assert out_file.read_text(encoding="utf-8") == payload
+
+
+def test_native_sig_json_legacy_binary_falls_back(tmp_path: Path) -> None:
+    from pa_lang.native_backend import native_sig
+
+    f = tmp_path / "m.pa"
+    f.write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+    legacy = _fake_pac_mini(tmp_path, '[{"kind":"func","name":"f","signature":"def f(x: int) -> int"}]\n')
+    assert native_sig(str(f), as_json=True, pac_mini_bin=legacy) is None
+    plain = _fake_pac_mini(tmp_path, "def f(x: int) -> int\n")
+    assert native_sig(str(tmp_path), as_json=True, pac_mini_bin=plain) is None
+    (tmp_path / "w.paw").write_text("def g() -> int:\n    return 0\n", encoding="utf-8")
+    assert native_sig(str(tmp_path), as_json=True, pac_mini_bin=plain) is None

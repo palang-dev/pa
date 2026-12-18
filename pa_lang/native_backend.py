@@ -736,14 +736,17 @@ def native_sig(
     include_dirs: list[str] | None = None,
     pac_mini_bin: Path | None = None,
 ) -> int | None:
-    """Emit compact symbol signatures via self-hosted `pac_mini sig`."""
+    """Emit compact symbol signatures via self-hosted `pac_mini sig`.
+
+    Returns None (caller falls back to Python `sig_cmd`) for `.paw` targets, directories containing
+    `.paw`, multiple `-I` dirs, or a stale `pac_mini` whose `--json` lacks the Python schema.
+    """
     if include_dirs and len(include_dirs) > 1:
         return None
     if target.endswith(".paw"):
         return None
-    if os.path.isdir(target):
-        if as_json or _dir_has_paw(target):
-            return None
+    if os.path.isdir(target) and _dir_has_paw(target):
+        return None
     bin_path = pac_mini_bin or find_or_build_pac_mini()
     if bin_path is None:
         return None
@@ -754,25 +757,33 @@ def native_sig(
         cmd.append("--pai")
     if include_private:
         cmd.append("--include-private")
-    if output:
+    if output and not as_json:
         cmd += ["-o", output]
     if include_dirs:
         cmd += ["-I", include_dirs[0]]
     cmd.append(target)
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode == 0 and as_json and res.stdout.strip() and not output:
-        try:
-            syms = json.loads(res.stdout)
-            mod_name = os.path.splitext(os.path.basename(target))[0] if os.path.exists(target) else target
-            sys.stdout.write(json.dumps([{"module": mod_name, "symbols": syms}], ensure_ascii=False, indent=2) + "\n")
+    if as_json and res.returncode == 0:
+        if not _is_sig_json_schema(res.stdout):
+            return None
+        if output:
+            with open(output, "w", encoding="utf-8") as f:
+                f.write(res.stdout)
             return 0
-        except json.JSONDecodeError:
-            pass
     if res.stdout:
         sys.stdout.write(res.stdout)
     if res.stderr:
         sys.stderr.write(res.stderr)
     return res.returncode
+
+
+def _is_sig_json_schema(text: str) -> bool:
+    """True when `pac_mini sig --json` emitted Python `collect_signatures` objects (not a legacy bare list)."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(data, list) and len(data) > 0 and all(isinstance(m, dict) and "file" in m and "symbols" in m for m in data)
 
 
 def native_init(dir_path: str, *, pac_mini_bin: Path | None = None) -> int | None:
