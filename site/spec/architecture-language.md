@@ -64,6 +64,7 @@ def main() -> int:
 | Annotations | `@struct` fields; `@export` & `.paw` signatures; `-> T` return type on any function | Body or non-export param annotations (`PA_E005`); `Any`/`Union`/`Optional`; return mismatch (`PA_E085`) |
 | Data | Scalars, `str`, `bytes` (`b"..."`), homogeneous lists, `@struct`, balanced parallel assignment (`a, b = b, a`, `xs[i], xs[j] = xs[j], xs[i]`), RAII `libpa` handles (`Map`, `Arena`, `JsonDoc`, `CsvDoc`, `FsDir`, `HttpResponse`, `TcpStream`) | Heterogeneous lists (`PA_E030`), Python `dict` / `set` / standalone `tuple` literals (`PA_E031`) |
 | Control flow | `if/elif/else`, `for … in range/list`, `while`, `break`, `continue`, guard returns | `try/except`, `with`, `yield`, `await`, `global`, `nonlocal`, `del` (`PA_E003`) |
+| Module scope | `NAME = <compile-time constant>`: int/float/bool/`str`/`bytes` literals (incl. triple-quoted, `r"..."`), arithmetic/bitwise over constants, `float(...)`, aliases of earlier or imported constants | Lists, calls, f-strings, `str` concatenation/repetition, `None`, `+=` at module scope (`PA_E003`); build such values inside a function instead |
 | Functions | Top-level functions, keyword calls, LLVM-intrinsic & `libm` math builtins (`sin`, `cos`, `sqrt`, `fma`, `log2`, `hypot`, `isnan`, `isfinite`, …) | Closures, `lambda`, nested functions, `*args/**kwargs`, `eval/exec`, reflection (`PA_E003`) |
 | Views & slicing | `s[i]`, `s[a:b]`, `b[a:b]`, `span(arr, start, len)` | List slices `arr[1:5]`, list `a + b`, `.extend()` (`PA_E071`) |
 
