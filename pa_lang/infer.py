@@ -159,9 +159,15 @@ def eval_const(node, mod) -> object:
             return mod.consts[node.id]
         return mod.fconsts[node.id][0] if node.id in mod.fconsts else None
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)):
         v = eval_const(node.operand, mod)
+        if isinstance(node.op, ast.Invert):
+            return ~v if isinstance(v, int) and not isinstance(v, bool) else None
         return (-v if isinstance(node.op, ast.USub) else v) if num(v) else None
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float"
+            and len(node.args) == 1 and not node.keywords):
+        v = eval_const(node.args[0], mod)
+        return float(v) if num(v) else None
     if isinstance(node, ast.BinOp):
         a, b = eval_const(node.left, mod), eval_const(node.right, mod)
         if not (num(a) and num(b)):
@@ -173,6 +179,12 @@ def eval_const(node, mod) -> object:
             if isinstance(node.op, ast.Div): return a / b
             if isinstance(node.op, ast.FloorDiv): return a // b
             if isinstance(node.op, ast.Mod): return a % b
+            ints = isinstance(a, int) and isinstance(b, int)
+            if isinstance(node.op, ast.BitAnd): return a & b if ints else None
+            if isinstance(node.op, ast.BitOr): return a | b if ints else None
+            if isinstance(node.op, ast.BitXor): return a ^ b if ints else None
+            if isinstance(node.op, ast.LShift): return a << b if ints and 0 <= b < 64 else None
+            if isinstance(node.op, ast.RShift): return a >> b if ints and b >= 0 else None
             if isinstance(node.op, ast.Pow):
                 if isinstance(b, int) and abs(b) > 1000:
                     return None

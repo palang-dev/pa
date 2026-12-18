@@ -181,3 +181,20 @@ def test_paw_call_mismatch_e090(tmp_path):
     sink = DiagnosticSink(src, "main.pa")
     analyze(ast.parse(src), sink, search_dirs=[str(tmp_path)])
     assert [d.code for d in sink.items] == ["PA_E090", "PA_E090"]
+
+
+def test_eval_const_matches_native_folding():
+    """Python `eval_const` folds the same module-constant shapes pac_mini accepts (BUG-032 parity)."""
+    import ast as _ast
+    from pa_lang.infer import ModuleInfo, eval_const
+    mod = ModuleInfo()
+    mod.consts["A"] = 3
+    ev = lambda s: eval_const(_ast.parse(s, mode="eval").body, mod)
+    assert ev("1 << 4 | 3") == 19
+    assert ev("~0") == -1
+    assert ev("A & 1") == 1
+    assert ev("A ^ 1") == 2
+    assert ev("256 >> 4") == 16
+    assert ev("float(A)") == 3.0 and isinstance(ev("float(A)"), float)
+    assert ev('"ab" + "cd"') is None
+    assert ev("1.5 | 1") is None

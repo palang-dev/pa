@@ -328,3 +328,16 @@ def test_disjoint_struct_field_borrow_pa_e041():
     )
     assert "PA_E041" in codes(bad_whole)
 
+
+
+def test_module_level_non_constant_pa_e003():
+    """BUG-032: module-level RHS that cannot be folded at compile time used to become int 0 silently."""
+    ok = ("A = 3\nB = -A + 2 * 4\nC = 1 << 4 | 3\nD = ~0\nE = 1.5 / 2\nF = float(A)\n"
+          "G = True\nS = \"x\"\nS2 = S\nM = b\"PAB1\"\n\ndef main() -> int:\n    return 0\n")
+    assert codes(ok) == []
+    for rhs in ('"ab" + "cd"', "[1, 2, 3]", 'f"{N}"', 'len("x")', "None", "not True",
+                "MISSING", '"a" * 3', "1 if N else 2"):
+        d = check_source(f"N = 1\nX = {rhs}\n\ndef main() -> int:\n    return 0\n", "t.pa")
+        assert [(x.code, x.location["line"]) for x in d] == [("PA_E003", 2)], rhs
+    d = check_source("N = 1\nN += 2\n\ndef main() -> int:\n    return 0\n", "t.pa")
+    assert [(x.code, x.location["line"]) for x in d] == [("PA_E003", 2)]

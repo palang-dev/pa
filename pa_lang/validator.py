@@ -232,6 +232,7 @@ class Validator:
     def run(self) -> None:
         self._native_fn_info = _native_scan_functions(self.sink.source)
         self.check_imports()
+        self.check_module_consts()
         for n in walk_code(self.tree):
             self.check_syntax_node(n)
         for fn in self.funcs.values():
@@ -239,6 +240,62 @@ class Validator:
         for n in self.tree.body:
             if isinstance(n, ast.ClassDef):
                 self.check_class(n)
+
+    # ---- module-level constants ---------------------------------------
+    _CONST_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
+                     ast.LShift, ast.RShift, ast.BitAnd, ast.BitOr, ast.BitXor)
+
+    def _mod_const_kind(self, n, kinds: dict, imported: set, star: bool) -> str:
+        """'num' / 'str' / 'any' (imported; resolved after module merge) or '' if not a compile-time constant.
+
+        Mirrors pac_mini `pa_validate._mod_const_kind` exactly (native/Python parity)."""
+        if isinstance(n, ast.Constant):
+            v = n.value
+            return "num" if isinstance(v, (bool, int, float)) else ("str" if isinstance(v, (str, bytes)) else "")
+        if isinstance(n, ast.Name):
+            if n.id in kinds:
+                return kinds[n.id]
+            return "any" if (star or n.id in imported) else ""
+        num = lambda k: k in ("num", "any")
+        if isinstance(n, ast.UnaryOp):
+            ok = isinstance(n.op, (ast.USub, ast.UAdd, ast.Invert)) and num(self._mod_const_kind(n.operand, kinds, imported, star))
+            return "num" if ok else ""
+        if isinstance(n, ast.BinOp):
+            ok = (isinstance(n.op, self._CONST_BINOPS) and num(self._mod_const_kind(n.left, kinds, imported, star))
+                  and num(self._mod_const_kind(n.right, kinds, imported, star)))
+            return "num" if ok else ""
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "float"
+                and len(n.args) == 1 and not n.keywords):
+            return "num" if num(self._mod_const_kind(n.args[0], kinds, imported, star)) else ""
+        return ""
+
+    def check_module_consts(self) -> None:
+        """PA_E003: module-level `NAME = expr` must be a compile-time int/float/bool/str/bytes constant."""
+        imported: set = set()
+        star = False
+        for n in self.tree.body:
+            if isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    if a.name == "*":
+                        star = True
+                    imported.add(a.asname or a.name)
+        kinds: dict = {}
+        for n in self.tree.body:
+            if isinstance(n, ast.AugAssign):
+                self.sink.report("PA_E003", n.target, "module-level augmented assignment is outside the clean Pa subset",
+                                 inferred_context={"construct": "module-level augmented assignment"},
+                                 causal_chain=["module-level names are compile-time constants, not mutable globals"])
+            elif isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                k = self._mod_const_kind(n.value, kinds, imported, star)
+                if not k:
+                    name = n.targets[0].id
+                    self.sink.report("PA_E003", n.targets[0],
+                                     f"module-level '{name}' is not a compile-time constant (int/float/bool/str/bytes literal or constant arithmetic)",
+                                     inferred_context={"construct": "module-level non-constant assignment", "name": name},
+                                     causal_chain=["module-level names are folded at compile time; anything else would silently become 0",
+                                                   "build the value inside a function (e.g. `def name() -> str:`) instead"])
+                else:
+                    kinds[n.targets[0].id] = k
 
     # ---- imports -----------------------------------------------------
     def collect_paw_aliases(self) -> set:
