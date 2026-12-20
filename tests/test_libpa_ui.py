@@ -2,30 +2,41 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import struct
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 STDLIB = ROOT / "pa_lang" / "stdlib"
 UI_DIR = STDLIB / "libpa"
-PAC = Path("/home/soso/pa-core/dist/pac-standalone/bin/pac_mini")
 
 
-def test_libpa_ui_check_and_pai_index() -> None:
-    """Every `libpa.ui_*` module must pass `pac_mini check` with 0 errors and match `UI_INDEX.pai`."""
-    assert PAC.exists(), f"missing pac_mini at {PAC}"
-    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui_calendar.pa", "ui.pa"):
-        res = subprocess.run(
-            [str(PAC), "check", "--stdlib", str(STDLIB), str(UI_DIR / name)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert res.returncode == 0, f"check failed for {name}: {res.stdout}\n{res.stderr}"
-        assert '"errors":0' in res.stdout, f"errors in {name}: {res.stdout}"
-        assert '"warnings":0' in res.stdout, f"warnings in {name}: {res.stdout}"
+def _find_pac_mini() -> Path | None:
+    """Locate the `pac_mini` (fast backend) driver, or return None when unavailable."""
+    env_bin = os.environ.get("PA_NATIVE_BIN")
+    if env_bin:
+        return Path(env_bin)
+    candidates = (
+        ROOT.parent / "pa-core" / "dist" / "pac-standalone" / "bin" / "pac_mini",
+        ROOT.parent.parent / "pa-core" / "dist" / "pac-standalone" / "bin" / "pac_mini",
+    )
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    found = shutil.which("pac_mini")
+    return Path(found) if found is not None else None
 
+
+PAC = _find_pac_mini()
+_REQUIRES_PAC_MINI = pytest.mark.skipif(PAC is None or not PAC.exists(), reason="pac_mini (fast backend) not found")
+
+
+def test_libpa_ui_pai_index() -> None:
+    """`libpa/UI_INDEX.pai` must exist and declare every public `libpa.ui` symbol (no pac_mini needed)."""
     pai = UI_DIR / "UI_INDEX.pai"
     assert pai.exists(), "missing libpa/UI_INDEX.pai"
     txt = pai.read_text(encoding="utf-8")
@@ -42,9 +53,26 @@ def test_libpa_ui_check_and_pai_index() -> None:
         "ui_tab",
         "ui_calendar",
     ):
-        assert sym in txt, f"missing {sym} in libpa/ui/INDEX.pai"
+        assert sym in txt, f"missing {sym} in libpa/UI_INDEX.pai"
 
 
+@_REQUIRES_PAC_MINI
+def test_libpa_ui_check() -> None:
+    """Every `libpa.ui_*` module must pass `pac_mini check` with 0 errors and 0 warnings."""
+    assert PAC is not None and PAC.exists(), f"missing pac_mini at {PAC}"
+    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui_calendar.pa", "ui.pa"):
+        res = subprocess.run(
+            [str(PAC), "check", "--stdlib", str(STDLIB), str(UI_DIR / name)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"check failed for {name}: {res.stdout}\n{res.stderr}"
+        assert '"errors":0' in res.stdout, f"errors in {name}: {res.stdout}"
+        assert '"warnings":0' in res.stdout, f"warnings in {name}: {res.stdout}"
+
+
+@_REQUIRES_PAC_MINI
 def test_libpa_ui_components_zero_libc_and_latency(tmp_path: Path) -> None:
     """Compile a full showcase frame using every `libpa.ui` component, verify PAB1 binary & latency."""
     src = tmp_path / "ui_showcase.pa"
@@ -205,10 +233,11 @@ def main() -> int:
     )
     assert res.returncode == 0, f"build failed:\n{res.stdout}\n{res.stderr}"
 
-    # Verify zero-libc static binary
-    ldd = subprocess.run(["ldd", str(exe)], capture_output=True, text=True)
-    combined = ldd.stdout + ldd.stderr
-    assert "not a dynamic executable" in combined or "statically linked" in combined, combined
+    # Verify zero-libc static binary (ldd is Linux-only; skip the probe elsewhere)
+    if shutil.which("ldd") is not None:
+        ldd = subprocess.run(["ldd", str(exe)], capture_output=True, text=True)
+        combined = ldd.stdout + ldd.stderr
+        assert "not a dynamic executable" in combined or "statically linked" in combined, combined
 
     # Run benchmark + self-assertions
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
@@ -231,6 +260,7 @@ def main() -> int:
     assert blob_off + blob_len == len(raw)
 
 
+@_REQUIRES_PAC_MINI
 def test_libpa_ui_calendar(tmp_path: Path) -> None:
     """ui_calendar: date helpers, grid layout (Sunday first), hits, month/year nav, range picking."""
     src = tmp_path / "cal.pa"
