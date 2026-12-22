@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
+from pa_lang import native_backend
 from pa_lang.cli import main as pac_main
 
 
@@ -103,38 +105,68 @@ def test_pac_sig_pai_single_file_and_json_fields(tmp_path: Path, capsys) -> None
     assert j[0]["symbols"][0]["end_line"] == 7
 
 
-def _fake_pac_mini(tmp_path: Path, stdout: str) -> Path:
-    out = tmp_path / "out.txt"
-    out.write_text(stdout, encoding="utf-8")
-    exe = tmp_path / "fake_pac_mini"
-    exe.write_text(f"#!/bin/sh\ncat '{out}'\n", encoding="utf-8")
-    exe.chmod(0o755)
-    return exe
+class _FakePacMini:
+    """Canned-stdout stand-in for the `pac_mini` binary (no POSIX shell stub, works on all OSes)."""
+
+    def __init__(self, monkeypatch, tmp_path: Path, stdout: str) -> None:
+        self.stdout = stdout
+        self.calls: list[list[str]] = []
+        self.exe = tmp_path / "fake_pac_mini"
+        self.exe.write_text("", encoding="utf-8")
+        monkeypatch.setattr(native_backend, "subprocess", _SubprocessShim(self))
+
+    def respond(self, stdout: str) -> Path:
+        """Change the canned stdout and return the fake binary path."""
+        self.stdout = stdout
+        return self.exe
+
+    def run(self, cmd, *args, **kwargs) -> subprocess.CompletedProcess:
+        self.calls.append([str(c) for c in cmd])
+        return subprocess.CompletedProcess(cmd, 0, self.stdout, "")
 
 
-def test_native_sig_json_dir_uses_native_and_writes_output(tmp_path: Path, capsys) -> None:
+class _SubprocessShim:
+    """Duck-typed `subprocess` module whose `run` is served by a `_FakePacMini`."""
+
+    def __init__(self, fake: _FakePacMini) -> None:
+        self._fake = fake
+
+    def run(self, cmd, *args, **kwargs):
+        return self._fake.run(cmd, *args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
+
+
+def _fake_pac_mini(monkeypatch, tmp_path: Path, stdout: str) -> _FakePacMini:
+    return _FakePacMini(monkeypatch, tmp_path, stdout)
+
+
+def test_native_sig_json_dir_uses_native_and_writes_output(monkeypatch, tmp_path: Path, capsys) -> None:
     from pa_lang.native_backend import native_sig
 
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "m.pa").write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
     payload = '[{"file":"proj/m.pa","module":"m","kind":"pa","deps":[],"symbols":[]}]\n'
-    exe = _fake_pac_mini(tmp_path, payload)
+    fake = _fake_pac_mini(monkeypatch, tmp_path, payload)
+    exe = fake.exe
     assert native_sig(str(proj), as_json=True, pac_mini_bin=exe) == 0
+    assert fake.calls[-1][:2] == [str(exe), "sig"]
     assert capsys.readouterr().out == payload
     out_file = tmp_path / "o.json"
     assert native_sig(str(proj), as_json=True, output=str(out_file), pac_mini_bin=exe) == 0
     assert out_file.read_text(encoding="utf-8") == payload
 
 
-def test_native_sig_json_legacy_binary_falls_back(tmp_path: Path) -> None:
+def test_native_sig_json_legacy_binary_falls_back(monkeypatch, tmp_path: Path) -> None:
     from pa_lang.native_backend import native_sig
 
     f = tmp_path / "m.pa"
     f.write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
-    legacy = _fake_pac_mini(tmp_path, '[{"kind":"func","name":"f","signature":"def f(x: int) -> int"}]\n')
-    assert native_sig(str(f), as_json=True, pac_mini_bin=legacy) is None
-    plain = _fake_pac_mini(tmp_path, "def f(x: int) -> int\n")
+    fake = _fake_pac_mini(monkeypatch, tmp_path, '[{"kind":"func","name":"f","signature":"def f(x: int) -> int"}]\n')
+    assert native_sig(str(f), as_json=True, pac_mini_bin=fake.exe) is None
+    plain = fake.respond("def f(x: int) -> int\n")
     assert native_sig(str(tmp_path), as_json=True, pac_mini_bin=plain) is None
     (tmp_path / "w.paw").write_text("def g() -> int:\n    return 0\n", encoding="utf-8")
     assert native_sig(str(tmp_path), as_json=True, pac_mini_bin=plain) is None
