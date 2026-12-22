@@ -1,4 +1,4 @@
-# pa-index v1 | files=44 | symbols=894
+# pa-index v1 | files=44 | symbols=892
 
 @mod __init__.pa (L1-L3)
   consts: LIBPA_VERSION  # L3-L3
@@ -190,22 +190,20 @@
   def blake3_keyed_hex(key32, data) -> String  # L396-L404
   def fnv1a_64(data) -> u64  # L407-L413
 
-@mod http.pa (L1-L62)
+@mod http.pa (L1-L56)
   deps: libpa.bytes
-  consts: DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES  # L5-L6
-  def http_get(url) -> HttpResponse  # L9-L10
-  def http_get_with(url, headers, timeout_ms) -> HttpResponse  # L13-L14
-  def http_post(url, body, content_type) -> HttpResponse  # L17-L19
-  def http_post_json(url, body) -> HttpResponse  # L22-L26
-  def http_request(method, url, headers, body, timeout_ms) -> HttpResponse  # L29-L30
-  def http_status(resp) -> int  # L33-L34
-  def http_ok(resp) -> bool  # L37-L38
-  def http_body(resp) -> bytes_view  # L41-L42
-  def http_text(resp) -> str_view  # L45-L46
-  def http_header(resp, name) -> str_view  # L49-L50
-  def http_error(resp) -> str_view  # L53-L54
-  def url_encode(s) -> String  # L57-L58
-  def url_decode(s) -> String  # L61-L62
+  consts: DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES  # L7-L8
+  def http_get(url) -> HttpResponse  # L11-L12
+  def http_get_with(url, headers, timeout_ms) -> HttpResponse  # L15-L16
+  def http_post(url, body, content_type) -> HttpResponse  # L19-L21
+  def http_post_json(url, body) -> HttpResponse  # L24-L28
+  def http_request(method, url, headers, body, timeout_ms) -> HttpResponse  # L31-L32
+  def http_status(resp) -> int  # L35-L36
+  def http_ok(resp) -> bool  # L39-L40
+  def http_body(resp) -> bytes_view  # L43-L44
+  def http_text(resp) -> str_view  # L47-L48
+  def http_header(resp, name) -> str_view  # L51-L52
+  def http_error(resp) -> str_view  # L55-L56
 
 @mod io.pa (L1-L218)
   def io_enable_sandbox() -> void  # L4-L5

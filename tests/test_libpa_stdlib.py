@@ -1134,6 +1134,47 @@ def test_strbuf_json_writer_and_csv_writer(tmp_path):
     assert lines[4] == '2 say "hi", now True'
 
 
+def test_http_reexports_bytes_url_codec(tmp_path):
+    """BUG-193: libpa.http re-exports url_encode/url_decode from libpa.bytes instead of
+    redefining them (two public defs of one name in libpa were a PA_E003 clash)."""
+    _, r = _build_and_run(
+        tmp_path,
+        """
+        from libpa.http import url_encode, url_decode, http_status
+        from libpa.bytes import base64_encode
+
+        def main() -> int:
+            e = url_encode("a b/c?d=1")
+            print(e)
+            d1 = url_decode(e)
+            print(d1)
+            b = base64_encode(d1)
+            print(b)
+            return 0
+        """,
+    )
+    assert r.stdout.splitlines() == ["a%20b%2Fc%3Fd%3D1", "a b/c?d=1", "YSBiL2M/ZD0x"]
+
+    # The clash only showed on the native pac_mini loader, where libpa public names share
+    # one namespace; exercise it when a pac_mini is available.
+    import shutil
+    from pathlib import Path
+
+    pac_mini = os.environ.get("PA_NATIVE_BIN") or shutil.which("pac_mini")
+    if not pac_mini:
+        return
+    stdlib = Path(__file__).resolve().parents[1] / "pa_lang" / "stdlib"
+    exe = tmp_path / "app_fast"
+    built = subprocess.run(
+        [pac_mini, "build", "--backend", "fast", "--stdlib", str(stdlib), "-o", str(exe),
+         str(tmp_path / "app.pa")],
+        capture_output=True, text=True, cwd=tmp_path,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert ran.stdout.splitlines() == ["a%20b%2Fc%3Fd%3D1", "a b/c?d=1", "YSBiL2M/ZD0x"]
+
+
 def test_base64_url_encoding_and_compress(tmp_path):
     import gzip
     import zlib
