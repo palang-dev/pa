@@ -1,4 +1,4 @@
-# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,pab_font8x8,pab_raster,pab_server
+# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,ui_calendar,pab_font8x8,pab_raster,pab_server
 
 @mod ui.pa (L1-L16)
   deps: libpa.ui_tokens, libpa.ui_pab, libpa.ui_layout, libpa.ui_primitives, libpa.ui_components
@@ -149,6 +149,26 @@
   def ui_table_header(b, r, labels, weights, aligns, scratch_sb) -> int  # L371-L387
   def ui_table_row(b, r, cells, weights, aligns, row_idx, scratch_sb) -> int  # L390-L408
   def ui_table(b, r, headers, rows_flat, weights, aligns, scratch_sb) -> int  # L411-L446
+
+@mod ui_calendar.pa (L1-L360)
+  deps: libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens
+  consts: CAL_DAYS, CAL_MONTHS, CAL_NAV_PREV, CAL_NAV_NEXT, CAL_NAV_MODE, CAL_ZH, CAL_JA, CAL_EN, CAL_PAD, CAL_CELL_W, CAL_CELL_H, CAL_HEAD_H (+3 more)  # L46-L61
+  @struct CalView { year: int, month: int, mode: int, sel_a: int, sel_b: int, today: int, week_start: int, lang: int, months_pick: int, act_nav: int, act_pick: int }  # L64-L77
+  def cal_view(year, month, today, act_nav, act_pick) -> CalView  # L80-L82
+  def cal_is_leap(y) -> bool  # L88-L89
+  def cal_days_in_month(y, m) -> int  # L92-L97
+  def cal_weekday(y, m, d) -> int  # L100-L104
+  def cal_ymd(y, m, d) -> int  # L107-L108
+  def cal_ymd_str(v) -> String  # L115-L119
+  def cal_ym_str(v) -> String  # L122-L125
+  def cal_parse_ymd(s) -> int  # L154-L172
+  def cal_shift(cv, months) -> void  # L175-L179
+  def cal_nav(cv, param) -> void  # L185-L191
+  def cal_pick(cv, param) -> int  # L194-L201
+  def cal_range_add(cv, v) -> bool  # L204-L216
+  def ui_calendar_w() -> int  # L344-L345
+  def ui_calendar_h() -> int  # L348-L349
+  def ui_calendar(b, hits, r, cv) -> void  # L352-L360
 
 @mod pab_font8x8.pa (L1-L157)
   def glyph_row_bits(cp, row) -> int  # L139-L157

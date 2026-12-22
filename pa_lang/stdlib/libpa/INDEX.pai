@@ -1,4 +1,4 @@
-# pa-index v1 | files=43 | symbols=878
+# pa-index v1 | files=44 | symbols=894
 
 @mod __init__.pa (L1-L3)
   consts: LIBPA_VERSION  # L3-L3
@@ -826,6 +826,26 @@
 
 @mod ui.pa (L1-L16)
   deps: libpa.ui_tokens, libpa.ui_pab, libpa.ui_layout, libpa.ui_primitives, libpa.ui_components
+
+@mod ui_calendar.pa (L1-L360)
+  deps: libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens
+  consts: CAL_DAYS, CAL_MONTHS, CAL_NAV_PREV, CAL_NAV_NEXT, CAL_NAV_MODE, CAL_ZH, CAL_JA, CAL_EN, CAL_PAD, CAL_CELL_W, CAL_CELL_H, CAL_HEAD_H (+3 more)  # L46-L61
+  @struct CalView { year: int, month: int, mode: int, sel_a: int, sel_b: int, today: int, week_start: int, lang: int, months_pick: int, act_nav: int, act_pick: int }  # L64-L77
+  def cal_view(year, month, today, act_nav, act_pick) -> CalView  # L80-L82
+  def cal_is_leap(y) -> bool  # L88-L89
+  def cal_days_in_month(y, m) -> int  # L92-L97
+  def cal_weekday(y, m, d) -> int  # L100-L104
+  def cal_ymd(y, m, d) -> int  # L107-L108
+  def cal_ymd_str(v) -> String  # L115-L119
+  def cal_ym_str(v) -> String  # L122-L125
+  def cal_parse_ymd(s) -> int  # L154-L172
+  def cal_shift(cv, months) -> void  # L175-L179
+  def cal_nav(cv, param) -> void  # L185-L191
+  def cal_pick(cv, param) -> int  # L194-L201
+  def cal_range_add(cv, v) -> bool  # L204-L216
+  def ui_calendar_w() -> int  # L344-L345
+  def ui_calendar_h() -> int  # L348-L349
+  def ui_calendar(b, hits, r, cv) -> void  # L352-L360
 
 @mod ui_components.pa (L1-L446)
   deps: libpa.string, libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens

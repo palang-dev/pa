@@ -15,7 +15,7 @@ PAC = Path("/home/soso/pa-core/dist/pac-standalone/bin/pac_mini")
 def test_libpa_ui_check_and_pai_index() -> None:
     """Every `libpa.ui_*` module must pass `pac_mini check` with 0 errors and match `UI_INDEX.pai`."""
     assert PAC.exists(), f"missing pac_mini at {PAC}"
-    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui.pa"):
+    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui_calendar.pa", "ui.pa"):
         res = subprocess.run(
             [str(PAC), "check", "--stdlib", str(STDLIB), str(UI_DIR / name)],
             capture_output=True,
@@ -40,6 +40,7 @@ def test_libpa_ui_check_and_pai_index() -> None:
         "ui_modal_frame",
         "ui_banner",
         "ui_tab",
+        "ui_calendar",
     ):
         assert sym in txt, f"missing {sym} in libpa/ui/INDEX.pai"
 
@@ -228,3 +229,104 @@ def main() -> int:
     assert tbl_off == 64 + cmd_cnt * 32
     assert blob_off == tbl_off + str_cnt * 8
     assert blob_off + blob_len == len(raw)
+
+
+def test_libpa_ui_calendar(tmp_path: Path) -> None:
+    """ui_calendar: date helpers, grid layout (Sunday first), hits, month/year nav, range picking."""
+    src = tmp_path / "cal.pa"
+    exe = tmp_path / "cal"
+    src.write_text(
+        """
+from libpa.ui_calendar import (
+    CAL_DAYS, CAL_MONTHS, CAL_NAV_MODE, CAL_NAV_NEXT, CAL_NAV_PREV, CalView,
+    cal_days_in_month, cal_nav, cal_parse_ymd, cal_pick, cal_range_add, cal_view, cal_weekday,
+    cal_ym_str, cal_ymd_str, ui_calendar,
+)
+from libpa.ui_layout import HitRegion, hit_test, rect_make
+from libpa.ui_pab import db_new
+
+
+def check(cond, code) -> int:
+    if not cond:
+        print(f"fail {code}")
+        return 1
+    return 0
+
+
+def t_helpers() -> int:
+    bad = 0
+    bad = bad + check(cal_days_in_month(2024, 2) == 29 and cal_days_in_month(1900, 2) == 28 and cal_days_in_month(2000, 2) == 29, 1)
+    bad = bad + check(cal_weekday(2026, 3, 1) == 0 and cal_weekday(2026, 12, 19) == 6 and cal_weekday(2000, 1, 1) == 6, 2)
+    bad = bad + check(cal_parse_ymd("2026-03-05") == 20260305 and cal_parse_ymd("2026/3/5") == 20260305, 3)
+    bad = bad + check(cal_parse_ymd("2026年3月5日") == 20260305 and cal_parse_ymd("2026.03.05") == 20260305, 4)
+    bad = bad + check(cal_parse_ymd("2026-02-30") == 0 and cal_parse_ymd("26-3-5") == 0 and cal_parse_ymd("2026-03-05x") == 0, 5)
+    s1 = cal_ymd_str(20260305)
+    s2 = cal_ym_str(202603)
+    bad = bad + check(s1 == "2026-03-05" and s2 == "2026-03", 6)
+    return bad
+
+
+def t_grid() -> int:
+    bad = 0
+    cv = cal_view(year=2026, month=3, today=20260310, act_nav=41, act_pick=42)
+    b = db_new(256, 1024)
+    hits: Vec[HitRegion] = []
+    ui_calendar(b=mut(b), hits=mut(hits), r=rect_make(x=100, y=50, w=0, h=0), cv=cv)
+    # 2026-03-01 is a Sunday: first cell (x 113.., y 50+8+34+22) is the 1st
+    h = hit_test(hits, 120, 120)
+    bad = bad + check(h >= 0 and hits[h].action == 42 and hits[h].param == 20260301, 7)
+    # last cell of row 6 spills into April
+    h = hit_test(hits, 113 + 6 * 34 + 5, 114 + 5 * 30 + 5)
+    bad = bad + check(h >= 0 and hits[h].param == 20260411, 8)
+    cv.week_start = 1
+    hits3: Vec[HitRegion] = []
+    ui_calendar(b=mut(b), hits=mut(hits3), r=rect_make(x=0, y=0, w=0, h=0), cv=cv)
+    h = hit_test(hits3, 20, 70)
+    bad = bad + check(h >= 0 and hits3[h].param == 20260223, 18)
+    return bad
+
+
+def t_nav() -> int:
+    bad = 0
+    cv = cal_view(year=2026, month=3, today=20260310, act_nav=41, act_pick=42)
+    b = db_new(256, 1024)
+    cal_nav(cv=mut(cv), param=CAL_NAV_PREV)
+    bad = bad + check(cv.year == 2026 and cv.month == 2, 9)
+    cal_nav(cv=mut(cv), param=CAL_NAV_PREV)
+    cal_nav(cv=mut(cv), param=CAL_NAV_PREV)
+    bad = bad + check(cv.year == 2025 and cv.month == 12, 10)
+    cal_nav(cv=mut(cv), param=CAL_NAV_MODE)
+    cal_nav(cv=mut(cv), param=CAL_NAV_NEXT)
+    bad = bad + check(cv.mode == CAL_MONTHS and cv.year == 2026, 11)
+    hits2: Vec[HitRegion] = []
+    ui_calendar(b=mut(b), hits=mut(hits2), r=rect_make(x=0, y=0, w=0, h=0), cv=cv)
+    h = hit_test(hits2, 20, 60)
+    bad = bad + check(h >= 0 and hits2[h].param == 202601, 12)
+    v = cal_pick(cv=mut(cv), param=202607)
+    bad = bad + check(v == 0 and cv.mode == CAL_DAYS and cv.month == 7, 13)
+    cv.mode = CAL_MONTHS
+    cv.months_pick = 1
+    bad = bad + check(cal_pick(cv=mut(cv), param=202605) == 202605, 14)
+    bad = bad + check(not cal_range_add(cv=mut(cv), v=20260310), 15)
+    bad = bad + check(cal_range_add(cv=mut(cv), v=20260302) and cv.sel_a == 20260302 and cv.sel_b == 20260310, 16)
+    bad = bad + check(not cal_range_add(cv=mut(cv), v=20260401) and cv.sel_a == 20260401 and cv.sel_b == 0, 17)
+    return bad
+
+
+def main() -> int:
+    bad = t_helpers() + t_grid() + t_nav()
+    if bad == 0:
+        print("ok")
+    return bad
+""",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [str(PAC), "build", "--backend", "fast", "--stdlib", str(STDLIB), "-o", str(exe), str(src)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode == 0, f"build failed:\n{res.stdout}\n{res.stderr}"
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0 and run.stdout.strip().endswith("ok"), run.stdout + run.stderr

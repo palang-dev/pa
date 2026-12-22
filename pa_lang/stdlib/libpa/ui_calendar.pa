@@ -1,0 +1,360 @@
+"""Layer 2B: server-rendered date picker for `libpa.ui` (month grid of days + 12-month grid).
+
+The app owns a `CalView` (which month is shown, mode, selection) and draws it with
+`ui_calendar(b, hits, r, cv)`; clicks come back as two actions:
+
+- `cv.act_nav` with `CAL_NAV_PREV` / `CAL_NAV_NEXT` (a month in day mode, a year in month mode) or
+  `CAL_NAV_MODE` (the title: day grid <-> month grid) -> `cal_nav(cv, param)`;
+- `cv.act_pick` with the date as an int: `yyyymmdd` in day mode, `yyyymm` in month mode
+  -> `cal_pick(cv, param)` returns the picked value, or 0 when a month click only jumped to it
+  (month grid opened from the title of a day picker, `cv.months_pick == 0`).
+
+Selections are ints too: `sel_a` alone = single date, `sel_a..sel_b` = range (same unit as the
+mode); `cal_range_add(cv, v)` implements the usual click-start-then-end range picking.
+Weeks start on Sunday by default (`week_start = 1` for Monday); labels in Chinese, Japanese or
+English (`lang` = `CAL_ZH` / `CAL_JA` / `CAL_EN`). The panel is a fixed `CAL_W` x `CAL_H` card.
+
+Pure helpers: `cal_is_leap`, `cal_days_in_month`, `cal_weekday` (0 = Sunday), `cal_ymd`,
+`cal_ymd_str` ("YYYY-MM-DD"), `cal_ym_str` ("YYYY-MM"), `cal_parse_ymd` ("2026-03-05",
+"2026/3/5", "2026.03.05", "2026年3月5日" -> 20260305, 0 if not a real date), `cal_shift`.
+"""
+
+from libpa.ui_layout import rect_make
+from libpa.ui_pab import ALIGN_CENTER, WEIGHT_BOLD, WEIGHT_NORMAL, db_stroke_rect, db_text
+from libpa.ui_primitives import ui_box, ui_fill, ui_hit
+from libpa.ui_tokens import (
+    UI_ACCENT,
+    UI_BG_ELEVATED,
+    UI_BG_HOVER,
+    UI_BORDER_DEFAULT,
+    UI_LH_SM,
+    UI_LH_XS,
+    UI_RADIUS_LG,
+    UI_RADIUS_SM,
+    UI_TEXT_INVERSE,
+    UI_TEXT_MUTED,
+    UI_TEXT_PRIMARY,
+    UI_TEXT_SECONDARY,
+    UI_TIER_SM,
+    UI_TIER_XS,
+    UI_TONE_ACCENT,
+    UI_TONE_DANGER,
+    ui_tone_bg,
+    ui_tone_fg,
+)
+
+CAL_DAYS = 0
+CAL_MONTHS = 1
+CAL_NAV_PREV = 1
+CAL_NAV_NEXT = 2
+CAL_NAV_MODE = 3
+CAL_ZH = 0
+CAL_JA = 1
+CAL_EN = 2
+
+CAL_PAD = 8
+CAL_CELL_W = 34
+CAL_CELL_H = 30
+CAL_HEAD_H = 34
+CAL_WEEK_H = 22
+CAL_W = 254
+CAL_H = 252
+
+
+@struct
+class CalView:
+    """What a calendar shows; the app keeps one per open picker."""
+    year: int
+    month: int
+    mode: int
+    sel_a: int
+    sel_b: int
+    today: int
+    week_start: int
+    lang: int
+    months_pick: int
+    act_nav: int
+    act_pick: int
+
+
+def cal_view(year, month, today, act_nav, act_pick) -> CalView:
+    """Day picker on year-month, no selection, Sunday first, Chinese labels."""
+    return CalView(year=year, month=month, mode=CAL_DAYS, sel_a=0, sel_b=0, today=today, week_start=0, lang=CAL_ZH, months_pick=0, act_nav=act_nav, act_pick=act_pick)
+
+
+# ---------------------------------------------------------------------------
+# Pure date helpers (proleptic Gregorian)
+# ---------------------------------------------------------------------------
+def cal_is_leap(y) -> bool:
+    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+
+
+def cal_days_in_month(y, m) -> int:
+    if m == 2:
+        return 29 if cal_is_leap(y) else 28
+    if m == 4 or m == 6 or m == 9 or m == 11:
+        return 30
+    return 31
+
+
+def cal_weekday(y, m, d) -> int:
+    """0 = Sunday .. 6 = Saturday (Sakamoto)."""
+    t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    yy = y - 1 if m < 3 else y
+    return (yy + yy // 4 - yy // 100 + yy // 400 + t[m - 1] + d) % 7
+
+
+def cal_ymd(y, m, d) -> int:
+    return y * 10000 + m * 100 + d
+
+
+def _two(n) -> String:
+    return f"0{n}" if n < 10 else f"{n}"
+
+
+def cal_ymd_str(v) -> String:
+    """20260305 -> "2026-03-05"."""
+    mm = _two((v // 100) % 100)
+    dd = _two(v % 100)
+    return f"{v // 10000}-{mm}-{dd}"
+
+
+def cal_ym_str(v) -> String:
+    """202603 -> "2026-03"."""
+    mm = _two(v % 100)
+    return f"{v // 100}-{mm}"
+
+
+def _num_at(s, i, out_end) -> int:
+    """Digits starting at i (-1 if none); out_end[0] = index after them."""
+    n = 0
+    k = i
+    while k < len(s):
+        c = int(s[k])
+        if c < 48 or c > 57:
+            break
+        n = n * 10 + (c - 48)
+        k = k + 1
+    out_end[0] = k
+    return n if k > i else -1
+
+
+def _skip_sep(s, i) -> int:
+    """Past one separator: - / . or a CJK 年 / 月 (3 UTF-8 bytes)."""
+    if i >= len(s):
+        return i
+    c = int(s[i])
+    if c == 45 or c == 47 or c == 46:
+        return i + 1
+    if c >= 0xE0:
+        return i + 3
+    return i
+
+
+def cal_parse_ymd(s) -> int:
+    """'2026-03-05' / '2026/3/5' / '2026.03.05' / '2026年3月5日' -> 20260305; 0 if not a real date."""
+    t = s.strip()
+    e = [0]
+    y = _num_at(t, 0, mut(e))
+    if y < 1000 or y > 9999 or e[0] != 4:
+        return 0
+    i = _skip_sep(t, e[0])
+    m = _num_at(t, i, mut(e))
+    if i == 4 or m < 1 or m > 12:
+        return 0
+    i = _skip_sep(t, e[0])
+    d = _num_at(t, i, mut(e))
+    if d < 1 or d > cal_days_in_month(y, m):
+        return 0
+    rest = len(t) - e[0]
+    if rest != 0 and not (rest == 3 and int(t[e[0]]) >= 0xE0):
+        return 0
+    return cal_ymd(y, m, d)
+
+
+def cal_shift(cv, months) -> void:
+    """Move the shown month by +-months."""
+    idx = cv.year * 12 + (cv.month - 1) + months
+    cv.year = idx // 12
+    cv.month = idx % 12 + 1
+
+
+# ---------------------------------------------------------------------------
+# Input
+# ---------------------------------------------------------------------------
+def cal_nav(cv, param) -> void:
+    """Apply an `act_nav` click."""
+    if param == CAL_NAV_MODE:
+        cv.mode = CAL_MONTHS if cv.mode == CAL_DAYS else CAL_DAYS
+        return
+    step = 1 if param == CAL_NAV_NEXT else -1
+    cal_shift(cv=mut(cv), months=step * 12 if cv.mode == CAL_MONTHS else step)
+
+
+def cal_pick(cv, param) -> int:
+    """Apply an `act_pick` click: the picked yyyymmdd / yyyymm, or 0 if it only jumped to a month."""
+    if cv.mode == CAL_MONTHS and cv.months_pick == 0:
+        cv.year = param // 100
+        cv.month = param % 100
+        cv.mode = CAL_DAYS
+        return 0
+    return param
+
+
+def cal_range_add(cv, v) -> bool:
+    """Range picking: the first click starts a range, the second ends it (swapped if earlier).
+    True once both ends are set."""
+    if cv.sel_a == 0 or cv.sel_b != 0:
+        cv.sel_a = v
+        cv.sel_b = 0
+        return False
+    if v < cv.sel_a:
+        cv.sel_b = cv.sel_a
+        cv.sel_a = v
+    else:
+        cv.sel_b = v
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------------
+def _title(cv) -> String:
+    if cv.lang == CAL_EN:
+        names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        if cv.mode == CAL_MONTHS:
+            return f"{cv.year}"
+        return f"{names[cv.month - 1]} {cv.year}"
+    if cv.mode == CAL_MONTHS:
+        return f"{cv.year}年"
+    return f"{cv.year}年{cv.month}月"
+
+
+def _week_labels(lang) -> Vec[String]:
+    if lang == CAL_JA:
+        return ["日", "月", "火", "水", "木", "金", "土"]
+    if lang == CAL_EN:
+        return ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    return ["日", "一", "二", "三", "四", "五", "六"]
+
+
+def _month_label(lang, m) -> String:
+    if lang == CAL_EN:
+        names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return f"{names[m - 1]}"
+    return f"{m}月"
+
+
+def _in_sel(cv, v) -> int:
+    """0 = not selected, 1 = inside a range, 2 = an end point / the single selection."""
+    if cv.sel_a == 0:
+        return 0
+    if v == cv.sel_a or v == cv.sel_b:
+        return 2
+    if cv.sel_b != 0 and v > cv.sel_a and v < cv.sel_b:
+        return 1
+    return 0
+
+
+def _cell(b, hits, cr, sel, ring, fg, cv, v) -> void:
+    """One clickable cell (day number or month name): range tint / solid end point / today ring."""
+    label = f"{v % 100}"
+    if cv.mode == CAL_MONTHS:
+        label = _month_label(cv.lang, v % 100)
+    if sel == 2:
+        ui_fill(b=mut(b), r=cr, bg=UI_ACCENT, radius=UI_RADIUS_SM)
+    elif sel == 1:
+        ui_fill(b=mut(b), r=cr, bg=ui_tone_bg(UI_TONE_ACCENT), radius=0)
+    if ring and sel != 2:
+        db_stroke_rect(b=mut(b), x=cr.x, y=cr.y, w=cr.w, h=cr.h, color_argb=UI_ACCENT, stroke_w=1)
+    col = UI_TEXT_INVERSE if sel == 2 else fg
+    ty = cr.y + (cr.h - UI_LH_SM) // 2
+    db_text(b=mut(b), x=cr.x, y=ty, w=cr.w, h=UI_LH_SM, color_argb=col, text=label, tier=UI_TIER_SM, weight=WEIGHT_BOLD if sel == 2 else WEIGHT_NORMAL, align=ALIGN_CENTER)
+    ui_hit(hits=mut(hits), r=cr, action=cv.act_pick, param=v)
+
+
+def _header(b, hits, x, y, cv) -> void:
+    pr = rect_make(x=x + CAL_PAD, y=y + CAL_PAD, w=30, h=26)
+    nr = rect_make(x=x + CAL_W - CAL_PAD - 30, y=y + CAL_PAD, w=30, h=26)
+    tr = rect_make(x=x + CAL_PAD + 34, y=y + CAL_PAD, w=CAL_W - 2 * CAL_PAD - 68, h=26)
+    ui_box(b=mut(b), r=tr, bg=UI_BG_HOVER, border=0, radius=UI_RADIUS_SM)
+    ty = tr.y + (tr.h - UI_LH_SM) // 2
+    tt = _title(cv)
+    db_text(b=mut(b), x=tr.x, y=ty, w=tr.w, h=UI_LH_SM, color_argb=UI_TEXT_PRIMARY, text=tt, tier=UI_TIER_SM, weight=WEIGHT_BOLD, align=ALIGN_CENTER)
+    ui_hit(hits=mut(hits), r=tr, action=cv.act_nav, param=CAL_NAV_MODE)
+    for k in range(2):
+        ar = pr if k == 0 else nr
+        glyph = "‹" if k == 0 else "›"
+        ay = ar.y + (ar.h - UI_LH_SM) // 2
+        db_text(b=mut(b), x=ar.x, y=ay, w=ar.w, h=UI_LH_SM, color_argb=UI_TEXT_SECONDARY, text=glyph, tier=UI_TIER_SM, weight=WEIGHT_BOLD, align=ALIGN_CENTER)
+        ui_hit(hits=mut(hits), r=ar, action=cv.act_nav, param=CAL_NAV_PREV if k == 0 else CAL_NAV_NEXT)
+
+
+def _day_value(cv, k, offset) -> int:
+    """yyyymmdd of grid cell k (spills into the previous / next month)."""
+    n = k - offset + 1
+    dim = cal_days_in_month(cv.year, cv.month)
+    if n >= 1 and n <= dim:
+        return cal_ymd(cv.year, cv.month, n)
+    idx = cv.year * 12 + (cv.month - 1) + (-1 if n < 1 else 1)
+    yy = idx // 12
+    mm = idx % 12 + 1
+    dd = cal_days_in_month(yy, mm) + n if n < 1 else n - dim
+    return cal_ymd(yy, mm, dd)
+
+
+def _days(b, hits, x, y, cv) -> void:
+    labels = _week_labels(cv.lang)
+    gx = x + CAL_PAD + (CAL_W - 2 * CAL_PAD - 7 * CAL_CELL_W) // 2
+    wy = y + CAL_PAD + CAL_HEAD_H
+    for c in range(7):
+        wd = (c + cv.week_start) % 7
+        lab = labels[wd]
+        db_text(b=mut(b), x=gx + c * CAL_CELL_W, y=wy + 3, w=CAL_CELL_W, h=UI_LH_XS, color_argb=UI_TEXT_MUTED, text=lab, tier=UI_TIER_XS, weight=WEIGHT_NORMAL, align=ALIGN_CENTER)
+    offset = (cal_weekday(cv.year, cv.month, 1) - cv.week_start + 7) % 7
+    gy = wy + CAL_WEEK_H
+    for k in range(42):
+        v = _day_value(cv, k, offset)
+        cr = rect_make(x=gx + (k % 7) * CAL_CELL_W, y=gy + (k // 7) * CAL_CELL_H, w=CAL_CELL_W, h=CAL_CELL_H)
+        inside = (v // 100) % 100 == cv.month
+        wd = (k % 7 + cv.week_start) % 7
+        fg = UI_TEXT_PRIMARY
+        if not inside:
+            fg = UI_TEXT_MUTED
+        elif wd == 0:
+            fg = ui_tone_fg(UI_TONE_DANGER)
+        elif wd == 6:
+            fg = UI_ACCENT
+        _cell(b=mut(b), hits=mut(hits), cr=cr, sel=_in_sel(cv, v), ring=v == cv.today, fg=fg, cv=cv, v=v)
+
+
+def _months(b, hits, x, y, cv) -> void:
+    gy = y + CAL_PAD + CAL_HEAD_H + 4
+    cw = (CAL_W - 2 * CAL_PAD) // 3
+    ch = (CAL_H - CAL_PAD * 2 - CAL_HEAD_H - 8) // 4
+    cur = cv.year * 100 + cv.month
+    tym = cv.today // 100
+    for k in range(12):
+        v = cv.year * 100 + k + 1
+        cr = rect_make(x=x + CAL_PAD + (k % 3) * cw + 2, y=gy + (k // 3) * ch + 2, w=cw - 4, h=ch - 4)
+        sel = _in_sel(cv, v) if cv.months_pick == 1 else (2 if v == cur else 0)
+        _cell(b=mut(b), hits=mut(hits), cr=cr, sel=sel, ring=v == tym, fg=UI_TEXT_PRIMARY, cv=cv, v=v)
+
+
+def ui_calendar_w() -> int:
+    return CAL_W
+
+
+def ui_calendar_h() -> int:
+    return CAL_H
+
+
+def ui_calendar(b, hits, r, cv) -> void:
+    """Draw the picker card with its top-left corner at (r.x, r.y); size CAL_W x CAL_H."""
+    card = rect_make(x=r.x, y=r.y, w=CAL_W, h=CAL_H)
+    ui_box(b=mut(b), r=card, bg=UI_BG_ELEVATED, border=UI_BORDER_DEFAULT, radius=UI_RADIUS_LG)
+    _header(b=mut(b), hits=mut(hits), x=r.x, y=r.y, cv=cv)
+    if cv.mode == CAL_MONTHS:
+        _months(b=mut(b), hits=mut(hits), x=r.x, y=r.y, cv=cv)
+    else:
+        _days(b=mut(b), hits=mut(hits), x=r.x, y=r.y, cv=cv)
