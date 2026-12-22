@@ -59,6 +59,7 @@ FRAME_FLAG_CLEAR_INPUT = 16
 FRAME_FLAG_REQUEST_SUBMIT = 32
 FRAME_FLAG_COPY_READY = 64
 FRAME_FLAG_SET_INPUT = 128
+FRAME_FLAG_DOWNLOAD = 256
 
 DRAW_HDR_SIZE = 64
 DRAW_CMD_SIZE = 32
@@ -78,6 +79,16 @@ STYLE_MONO = 256
 
 INPUT_FLAG_MULTILINE = 256
 INPUT_FLAG_FOCUS = 512
+
+CLIP_FLAG_SCROLL_CHAT = 1
+CLIP_FLAG_SCROLL_SIDEBAR = 2
+CLIP_FLAG_SCROLL_MODAL = 3
+
+CMD_FLAG_INLINE_START = 1
+CMD_FLAG_INLINE_CONT = 2
+CMD_FLAG_INLINE_CODE_CONT = 3
+CMD_FLAG_INLINE_CODE_START = 4
+CMD_FLAG_INLINE_CODE_TEXT = 5
 
 
 @struct
@@ -208,6 +219,11 @@ def pab_unpack_text_weight(style) -> int:
 @inline
 def pab_unpack_text_align(style) -> int:
     return (style >> 6) & 3
+
+
+@inline
+def pab_unpack_text_mono(style) -> bool:
+    return (style & STYLE_MONO) != 0
 
 
 @inline

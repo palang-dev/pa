@@ -207,3 +207,146 @@ def parse_i64_slice(buf, start, end) -> int:
         acc = acc * 10 + d
         i += 1
     return (0 - acc) if neg else acc
+
+
+def str_utf8_byte_len(lead_byte) -> int:
+    b = lead_byte
+    if b < 128:
+        return 1
+    if b >= 240:
+        return 4
+    if b >= 224:
+        return 3
+    if b >= 192:
+        return 2
+    return 1
+
+
+def str_char_count(s) -> int:
+    n = len(s)
+    i = 0
+    cnt = 0
+    while i < n:
+        step = str_utf8_byte_len(int(s[i]))
+        if step < 1:
+            step = 1
+        i += step
+        cnt += 1
+    return cnt
+
+
+def str_codepoints(s) -> Vec[int]:
+    n = len(s)
+    out = [0] * 0
+    i = 0
+    while i < n:
+        b0 = int(s[i])
+        cp = b0
+        adv = 1
+        if b0 >= 192 and b0 < 224 and i + 1 < n:
+            cp = (b0 - 192) * 64 + (int(s[i + 1]) - 128)
+            adv = 2
+        if b0 >= 224 and b0 < 240 and i + 2 < n:
+            cp = (b0 - 224) * 4096 + (int(s[i + 1]) - 128) * 64 + (int(s[i + 2]) - 128)
+            adv = 3
+        if b0 >= 240 and b0 < 248 and i + 3 < n:
+            cp = (b0 - 240) * 262144
+            cp += (int(s[i + 1]) - 128) * 4096
+            cp += (int(s[i + 2]) - 128) * 64
+            cp += int(s[i + 3]) - 128
+            adv = 4
+        out.append(cp)
+        i += adv
+    return out
+
+
+def _str_fold_wide(s, i) -> int:
+    n = len(s)
+    if i + 2 >= n:
+        return 0
+    b0 = int(s[i])
+    b1 = int(s[i + 1])
+    b2 = int(s[i + 2])
+    if b0 == 227 and b1 == 128 and b2 == 128:
+        return 32
+    if b0 != 239:
+        return 0
+    if b1 == 188 and b2 >= 129 and b2 <= 191:
+        return b2 - 96
+    if b1 == 189 and b2 >= 128 and b2 <= 158:
+        return b2 - 32
+    return 0
+
+
+def str_fold_width(s) -> String:
+    n = len(s)
+    sb = sb_new(n + 8)
+    i = 0
+    while i < n:
+        folded = _str_fold_wide(s, i)
+        if folded > 0:
+            sb_push_byte(mut(sb), folded)
+            i += 3
+        else:
+            sb_push_byte(mut(sb), int(s[i]))
+            i += 1
+    return sb_to_str(sb)
+
+
+def str_split_lines(s) -> Vec[String]:
+    _pa_tmp_1 = str_empty()
+    out = [_pa_tmp_1] * 0
+    n = len(s)
+    pos = 0
+    while pos < n:
+        hit = str_find_from(s, "\n", pos)
+        e = n if hit < 0 else hit
+        while e > pos and int(s[e - 1]) == 13:
+            e -= 1
+        ln = str_from_view(span(s, pos, e - pos))
+        out.append(ln)
+        if hit < 0:
+            break
+        pos = hit + 1
+    return out
+
+
+def str_fuzzy_substring_distance(needle, hay) -> int:
+    ns = str_codepoints(needle)
+    hs = str_codepoints(hay)
+    m = len(ns)
+    n = len(hs)
+    if m == 0:
+        return 0
+    prev = [0] * 0
+    cur = [0] * 0
+    j = 0
+    while j <= n:
+        prev.append(0)
+        cur.append(0)
+        j += 1
+    i = 1
+    while i <= m:
+        cur[0] = i
+        j = 1
+        while j <= n:
+            cost = 0 if ns[i - 1] == hs[j - 1] else 1
+            best = prev[j] + 1
+            if cur[j - 1] + 1 < best:
+                best = cur[j - 1] + 1
+            if prev[j - 1] + cost < best:
+                best = prev[j - 1] + cost
+            cur[j] = best
+            j += 1
+        j = 0
+        while j <= n:
+            prev[j] = cur[j]
+            j += 1
+        i += 1
+    res = prev[0]
+    j = 1
+    while j <= n:
+        if prev[j] < res:
+            res = prev[j]
+        j += 1
+    return res

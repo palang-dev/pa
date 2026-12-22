@@ -1,4 +1,4 @@
-# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,ui_calendar,pab_font8x8,pab_raster,pab_server
+# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,ui_calendar,ui_highlight,pab_font8x8,pab_raster,pab_server
 
 @mod ui.pa (L1-L16)
   deps: libpa.ui_tokens, libpa.ui_pab, libpa.ui_layout, libpa.ui_primitives, libpa.ui_components
@@ -16,60 +16,61 @@
   @inline def ui_surface_bg(kind) -> int  # L290-L297
   @inline def ui_surface_border(kind) -> int  # L300-L305
 
-@mod ui_pab.pa (L1-L792)
+@mod ui_pab.pa (L1-L808)
   deps: libpa.bytes, libpa.string
-  consts: PAB_MAGIC_0, PAB_MAGIC_1, PAB_MAGIC_2, PAB_MAGIC_3, PAB_VERSION, MSG_VIEWPORT, MSG_INPUT, MSG_TEXT_ACTION, BP_COMPACT, BP_MEDIUM, BP_EXPANDED, INPUT_POINTER (+46 more)  # L12-L80
-  @struct ViewportContract { logical_w: int, logical_h: int, dpi_permille: int, input_mode: int, font_mode: int, flags: int, seq_id: int }  # L83-L91
-  @struct InputEvent { kind: int, button: int, input_mode: int, x: int, y: int, dx: int, dy: int, key_code: int, seq_id: int }  # L94-L104
-  @struct TextAction { valid: int, action_kind: int, flags: int, seq_id: int, target_idx: int, payload: String }  # L107-L114
-  @struct DrawHeader { valid: int, version: int, breakpoint: int, font_mode: int, frame_flags: int, logical_w: int, logical_h: int, dpi_permille: int, frame_seq: int, cmd_count: int, str_count: int, str_table_off: int, str_blob_off: int, str_blob_len: int, raw_str_bytes: int, server_solve_us: int, query_us: int, bg_argb: int, checksum_fnv: int }  # L117-L137
-  @struct DrawCmd { op: int, flags: int, x: int, y: int, w: int, h: int, color_argb: int, arg0: int, arg1: int }  # L140-L150
-  @struct DrawBufBuilder { cmds_sb: StrBuf, cmd_count: int, str_blob: Bytes, str_offs: Vec[int], str_lens: Vec[int], str_hashes: Vec[int], buckets: Vec[int], raw_str_bytes: int }  # L153-L162
-  @inline def pab_pack_text_style(tier, weight, align) -> int  # L188-L190
-  @inline def pab_pack_text_style_ex(tier, weight, align, mono) -> int  # L193-L195
-  @inline def pab_unpack_text_tier(style) -> int  # L198-L200
-  @inline def pab_unpack_text_weight(style) -> int  # L203-L205
-  @inline def pab_unpack_text_align(style) -> int  # L208-L210
-  @inline def pab_buf_u32_at(buf, off) -> int  # L213-L215
-  @inline def pab_buf_i32_at(buf, off) -> int  # L218-L220
-  def pab_has_magic(buf) -> bool  # L223-L231
-  @inline def pab_pack_input_arg(mode, multiline, focus, submit_action) -> int  # L234-L238
-  def db_new(cap_cmds, cap_str) -> DrawBufBuilder  # L276-L292
-  def db_reset(b) -> void  # L295-L306
-  def db_intern_bytes(b, bv) -> int  # L337-L361
-  def db_intern_str_range(b, s, s_off, s_len) -> int  # L364-L388
-  def db_intern_str(b, s) -> int  # L391-L392
-  def db_clear(b, color_argb) -> void  # L410-L411
-  def db_fill_rect_f(b, flags, x, y, w, h, color_argb, radius) -> void  # L414-L417
-  def db_fill_rect(b, x, y, w, h, color_argb, radius) -> void  # L420-L421
-  def db_stroke_rect(b, x, y, w, h, color_argb, stroke_w) -> void  # L424-L428
-  def db_line_h_f(b, flags, x, y, w, thick, color_argb) -> void  # L431-L435
-  def db_line_h(b, x, y, w, thick, color_argb) -> void  # L438-L439
-  def db_push_clip_scroll(b, x, y, w, h, scroll_id, scroll_y, max_scroll, overscan) -> void  # L442-L448
-  def db_push_clip(b, x, y, w, h) -> void  # L451-L454
-  def db_pop_clip(b) -> void  # L457-L458
-  def db_text(b, x, y, w, h, color_argb, text, tier, weight, align) -> void  # L461-L466
-  def db_text_styled_range_f(b, flags, x, y, w, h, color_argb, text, t_off, t_len, style) -> void  # L469-L473
-  def db_text_styled_f(b, flags, x, y, w, h, color_argb, text, style) -> void  # L476-L477
-  def db_text_styled(b, x, y, w, h, color_argb, text, style) -> void  # L480-L481
-  def db_blit_mono(b, x, y, w, h, color_argb, bitmap_bytes, scale) -> void  # L484-L489
-  def db_input_rect(b, x, y, w, h, bg_argb, placeholder, mode, multiline, focus, submit_action) -> void  # L492-L496
-  def db_link_rect_range_f(b, flags, x, y, w, h, url, u_off, u_len, link_flags) -> void  # L499-L503
-  def db_link_rect_f(b, flags, x, y, w, h, url, link_flags) -> void  # L506-L507
-  def db_link_rect(b, x, y, w, h, url, flags) -> void  # L510-L511
-  def db_finish_into(b, out, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> void  # L514-L548
-  def db_finish(b, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> String  # L551-L568
-  def pab_encode_viewport(vp) -> String  # L571-L583
-  def pab_decode_viewport(buf) -> ViewportContract  # L586-L599
-  def pab_encode_input_event(ev) -> String  # L602-L617
-  def pab_decode_input_event(buf) -> InputEvent  # L620-L635
-  def pab_encode_text_action(act) -> String  # L642-L660
-  def pab_decode_text_action(buf) -> TextAction  # L663-L685
-  def pab_decode_draw_header(buf) -> DrawHeader  # L712-L750
-  def pab_decode_draw_cmd(buf, idx) -> DrawCmd  # L753-L765
-  def pab_draw_blob_slice(buf, hdr, str_id) -> bytes_view  # L768-L777
-  def pab_draw_str_view(buf, hdr, str_id) -> str_view  # L780-L784
-  def pab_raw_encode_frame_into(frame_bv, out_sb) -> void  # L787-L792
+  consts: PAB_MAGIC_0, PAB_MAGIC_1, PAB_MAGIC_2, PAB_MAGIC_3, PAB_VERSION, MSG_VIEWPORT, MSG_INPUT, MSG_TEXT_ACTION, BP_COMPACT, BP_MEDIUM, BP_EXPANDED, INPUT_POINTER (+55 more)  # L12-L91
+  @struct ViewportContract { logical_w: int, logical_h: int, dpi_permille: int, input_mode: int, font_mode: int, flags: int, seq_id: int }  # L94-L102
+  @struct InputEvent { kind: int, button: int, input_mode: int, x: int, y: int, dx: int, dy: int, key_code: int, seq_id: int }  # L105-L115
+  @struct TextAction { valid: int, action_kind: int, flags: int, seq_id: int, target_idx: int, payload: String }  # L118-L125
+  @struct DrawHeader { valid: int, version: int, breakpoint: int, font_mode: int, frame_flags: int, logical_w: int, logical_h: int, dpi_permille: int, frame_seq: int, cmd_count: int, str_count: int, str_table_off: int, str_blob_off: int, str_blob_len: int, raw_str_bytes: int, server_solve_us: int, query_us: int, bg_argb: int, checksum_fnv: int }  # L128-L148
+  @struct DrawCmd { op: int, flags: int, x: int, y: int, w: int, h: int, color_argb: int, arg0: int, arg1: int }  # L151-L161
+  @struct DrawBufBuilder { cmds_sb: StrBuf, cmd_count: int, str_blob: Bytes, str_offs: Vec[int], str_lens: Vec[int], str_hashes: Vec[int], buckets: Vec[int], raw_str_bytes: int }  # L164-L173
+  @inline def pab_pack_text_style(tier, weight, align) -> int  # L199-L201
+  @inline def pab_pack_text_style_ex(tier, weight, align, mono) -> int  # L204-L206
+  @inline def pab_unpack_text_tier(style) -> int  # L209-L211
+  @inline def pab_unpack_text_weight(style) -> int  # L214-L216
+  @inline def pab_unpack_text_align(style) -> int  # L219-L221
+  @inline def pab_unpack_text_mono(style) -> bool  # L224-L226
+  @inline def pab_buf_u32_at(buf, off) -> int  # L229-L231
+  @inline def pab_buf_i32_at(buf, off) -> int  # L234-L236
+  def pab_has_magic(buf) -> bool  # L239-L247
+  @inline def pab_pack_input_arg(mode, multiline, focus, submit_action) -> int  # L250-L254
+  def db_new(cap_cmds, cap_str) -> DrawBufBuilder  # L292-L308
+  def db_reset(b) -> void  # L311-L322
+  def db_intern_bytes(b, bv) -> int  # L353-L377
+  def db_intern_str_range(b, s, s_off, s_len) -> int  # L380-L404
+  def db_intern_str(b, s) -> int  # L407-L408
+  def db_clear(b, color_argb) -> void  # L426-L427
+  def db_fill_rect_f(b, flags, x, y, w, h, color_argb, radius) -> void  # L430-L433
+  def db_fill_rect(b, x, y, w, h, color_argb, radius) -> void  # L436-L437
+  def db_stroke_rect(b, x, y, w, h, color_argb, stroke_w) -> void  # L440-L444
+  def db_line_h_f(b, flags, x, y, w, thick, color_argb) -> void  # L447-L451
+  def db_line_h(b, x, y, w, thick, color_argb) -> void  # L454-L455
+  def db_push_clip_scroll(b, x, y, w, h, scroll_id, scroll_y, max_scroll, overscan) -> void  # L458-L464
+  def db_push_clip(b, x, y, w, h) -> void  # L467-L470
+  def db_pop_clip(b) -> void  # L473-L474
+  def db_text(b, x, y, w, h, color_argb, text, tier, weight, align) -> void  # L477-L482
+  def db_text_styled_range_f(b, flags, x, y, w, h, color_argb, text, t_off, t_len, style) -> void  # L485-L489
+  def db_text_styled_f(b, flags, x, y, w, h, color_argb, text, style) -> void  # L492-L493
+  def db_text_styled(b, x, y, w, h, color_argb, text, style) -> void  # L496-L497
+  def db_blit_mono(b, x, y, w, h, color_argb, bitmap_bytes, scale) -> void  # L500-L505
+  def db_input_rect(b, x, y, w, h, bg_argb, placeholder, mode, multiline, focus, submit_action) -> void  # L508-L512
+  def db_link_rect_range_f(b, flags, x, y, w, h, url, u_off, u_len, link_flags) -> void  # L515-L519
+  def db_link_rect_f(b, flags, x, y, w, h, url, link_flags) -> void  # L522-L523
+  def db_link_rect(b, x, y, w, h, url, flags) -> void  # L526-L527
+  def db_finish_into(b, out, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> void  # L530-L564
+  def db_finish(b, bp, font_mode, frame_flags, lw, lh, dpi, seq, solve_us, query_us, bg_argb) -> String  # L567-L584
+  def pab_encode_viewport(vp) -> String  # L587-L599
+  def pab_decode_viewport(buf) -> ViewportContract  # L602-L615
+  def pab_encode_input_event(ev) -> String  # L618-L633
+  def pab_decode_input_event(buf) -> InputEvent  # L636-L651
+  def pab_encode_text_action(act) -> String  # L658-L676
+  def pab_decode_text_action(buf) -> TextAction  # L679-L701
+  def pab_decode_draw_header(buf) -> DrawHeader  # L728-L766
+  def pab_decode_draw_cmd(buf, idx) -> DrawCmd  # L769-L781
+  def pab_draw_blob_slice(buf, hdr, str_id) -> bytes_view  # L784-L793
+  def pab_draw_str_view(buf, hdr, str_id) -> str_view  # L796-L800
+  def pab_raw_encode_frame_into(frame_bv, out_sb) -> void  # L803-L808
 
 @mod ui_layout.pa (L1-L393)
   deps: libpa.string, libpa.ui_pab
@@ -150,25 +151,36 @@
   def ui_table_row(b, r, cells, weights, aligns, row_idx, scratch_sb) -> int  # L390-L408
   def ui_table(b, r, headers, rows_flat, weights, aligns, scratch_sb) -> int  # L411-L446
 
-@mod ui_calendar.pa (L1-L360)
-  deps: libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens
-  consts: CAL_DAYS, CAL_MONTHS, CAL_NAV_PREV, CAL_NAV_NEXT, CAL_NAV_MODE, CAL_ZH, CAL_JA, CAL_EN, CAL_PAD, CAL_CELL_W, CAL_CELL_H, CAL_HEAD_H (+3 more)  # L46-L61
-  @struct CalView { year: int, month: int, mode: int, sel_a: int, sel_b: int, today: int, week_start: int, lang: int, months_pick: int, act_nav: int, act_pick: int }  # L64-L77
-  def cal_view(year, month, today, act_nav, act_pick) -> CalView  # L80-L82
-  def cal_is_leap(y) -> bool  # L88-L89
-  def cal_days_in_month(y, m) -> int  # L92-L97
-  def cal_weekday(y, m, d) -> int  # L100-L104
-  def cal_ymd(y, m, d) -> int  # L107-L108
-  def cal_ymd_str(v) -> String  # L115-L119
-  def cal_ym_str(v) -> String  # L122-L125
-  def cal_parse_ymd(s) -> int  # L154-L172
-  def cal_shift(cv, months) -> void  # L175-L179
-  def cal_nav(cv, param) -> void  # L185-L191
-  def cal_pick(cv, param) -> int  # L194-L201
-  def cal_range_add(cv, v) -> bool  # L204-L216
-  def ui_calendar_w() -> int  # L344-L345
-  def ui_calendar_h() -> int  # L348-L349
-  def ui_calendar(b, hits, r, cv) -> void  # L352-L360
+@mod ui_calendar.pa (L1-L306)
+  deps: libpa.time, libpa.ui_layout, libpa.ui_pab, libpa.ui_primitives, libpa.ui_tokens
+  consts: CAL_DAYS, CAL_MONTHS, CAL_NAV_PREV, CAL_NAV_NEXT, CAL_NAV_MODE, CAL_ZH, CAL_JA, CAL_EN, CAL_PAD, CAL_CELL_W, CAL_CELL_H, CAL_HEAD_H (+3 more)  # L47-L62
+  @struct CalView { year: int, month: int, mode: int, sel_a: int, sel_b: int, today: int, week_start: int, lang: int, months_pick: int, act_nav: int, act_pick: int }  # L65-L78
+  def cal_view(year, month, today, act_nav, act_pick) -> CalView  # L81-L83
+  def cal_is_leap(y) -> bool  # L89-L90
+  def cal_days_in_month(y, m) -> int  # L93-L94
+  def cal_weekday(y, m, d) -> int  # L97-L99
+  def cal_ymd(y, m, d) -> int  # L102-L103
+  def cal_ymd_str(v) -> String  # L106-L108
+  def cal_ym_str(v) -> String  # L111-L113
+  def cal_parse_ymd(s) -> int  # L116-L118
+  def cal_shift(cv, months) -> void  # L121-L125
+  def cal_nav(cv, param) -> void  # L131-L137
+  def cal_pick(cv, param) -> int  # L140-L147
+  def cal_range_add(cv, v) -> bool  # L150-L162
+  def ui_calendar_w() -> int  # L290-L291
+  def ui_calendar_h() -> int  # L294-L295
+  def ui_calendar(b, hits, r, cv) -> void  # L298-L306
+
+@mod ui_highlight.pa (L1-L366)
+  deps: libpa.string, libpa.time, libpa.ui_tokens
+  consts: DIFF_NONE, DIFF_ADDED, DIFF_MODIFIED  # L19-L21
+  @struct HlSpan { start_col: int, length: int, color: int }  # L24-L28
+  @struct HlLine { text_off: int, text_len: int, line_no: int, diff_kind: int, span_start: int, span_len: int }  # L31-L38
+  @struct HlDoc { text_buf: String, lines: Vec[HlLine], spans: Vec[HlSpan], total_lines: int, lex_us: int }  # L41-L47
+  @struct _LineSlice { starts: Vec[int], lens: Vec[int] }  # L50-L53
+  def hl_empty() -> HlDoc  # L56-L59
+  def code_hl_build_into(src, prev_src, ext, doc) -> void  # L335-L360
+  def code_hl_build(src, prev_src, ext) -> HlDoc  # L363-L366
 
 @mod pab_font8x8.pa (L1-L157)
   def glyph_row_bits(cp, row) -> int  # L139-L157

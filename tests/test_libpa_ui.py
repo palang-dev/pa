@@ -52,6 +52,7 @@ def test_libpa_ui_pai_index() -> None:
         "ui_banner",
         "ui_tab",
         "ui_calendar",
+        "code_hl_build",
     ):
         assert sym in txt, f"missing {sym} in libpa/UI_INDEX.pai"
 
@@ -60,7 +61,7 @@ def test_libpa_ui_pai_index() -> None:
 def test_libpa_ui_check() -> None:
     """Every `libpa.ui_*` module must pass `pac_mini check` with 0 errors and 0 warnings."""
     assert PAC is not None and PAC.exists(), f"missing pac_mini at {PAC}"
-    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui_calendar.pa", "ui.pa"):
+    for name in ("ui_tokens.pa", "ui_pab.pa", "ui_layout.pa", "ui_primitives.pa", "ui_components.pa", "ui_calendar.pa", "ui_highlight.pa", "ui.pa"):
         res = subprocess.run(
             [str(PAC), "check", "--stdlib", str(STDLIB), str(UI_DIR / name)],
             capture_output=True,

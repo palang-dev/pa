@@ -411,3 +411,94 @@ def fnv1a_64(data) -> u64:
     for i in range(n):
         h = (h ^ u64(data[i])) * prime
     return h
+
+
+# ---- SHA-1 (FIPS 180-4) ---------------------------------------------------
+
+def _sha1_rotl32(x, n) -> int:
+    ux = x & _M32
+    return ((ux << n) | (ux >> (32 - n))) & _M32
+
+
+def _sha1_compress(st, blk, off) -> void:
+    w = _vec_int(80)
+    for i in range(16):
+        w[i] = _load32_be(blk, off + i * 4)
+    for i in range(16, 80):
+        w[i] = _sha1_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+    a = st[0]
+    b = st[1]
+    c = st[2]
+    d = st[3]
+    e = st[4]
+    for i in range(80):
+        if i < 20:
+            f = (b & c) | ((_M32 ^ b) & d)
+            k = 1518500249
+        elif i < 40:
+            f = b ^ c ^ d
+            k = 1859775393
+        elif i < 60:
+            f = (b & c) | (b & d) | (c & d)
+            k = 2400959708
+        else:
+            f = b ^ c ^ d
+            k = 3395469782
+        temp = (_sha1_rotl32(a, 5) + f + e + k + w[i]) & _M32
+        e = d
+        d = c
+        c = _sha1_rotl32(b, 30)
+        b = a
+        a = temp
+    st[0] = (st[0] + a) & _M32
+    st[1] = (st[1] + b) & _M32
+    st[2] = (st[2] + c) & _M32
+    st[3] = (st[3] + d) & _M32
+    st[4] = (st[4] + e) & _M32
+
+
+def _sha1_raw_bytes(data) -> Vec[u8]:
+    st = _vec_int(5)
+    st[0] = 0x67452301
+    st[1] = 0xEFCDAB89
+    st[2] = 0x98BADCFE
+    st[3] = 0x10325476
+    st[4] = 0xC3D2E1F0
+    n = len(data)
+    pos = 0
+    blk = [u8(0)] * 64
+    while pos + 64 <= n:
+        for j in range(64):
+            blk[j] = u8(int(data[pos + j]))
+        _sha1_compress(mut(st), blk, 0)
+        pos += 64
+    rem = n - pos
+    for j in range(64):
+        blk[j] = u8(0)
+    for j in range(rem):
+        blk[j] = u8(int(data[pos + j]))
+    blk[rem] = u8(0x80)
+    if rem + 1 > 56:
+        _sha1_compress(mut(st), blk, 0)
+        for j in range(64):
+            blk[j] = u8(0)
+    bits = n * 8
+    for i in range(8):
+        blk[56 + i] = u8((bits >> (56 - i * 8)) & 255)
+    _sha1_compress(mut(st), blk, 0)
+    out = _vec_u8(20)
+    for i in range(5):
+        _store32_be(mut(out), i * 4, st[i])
+    return out
+
+
+def sha1(data) -> Bytes:
+    bv = __pa_as_bytes(data)
+    d = _sha1_raw_bytes(bv)
+    return __pa_bytes_from_view(d)
+
+
+def sha1_hex(data) -> String:
+    bv = __pa_as_bytes(data)
+    d = _sha1_raw_bytes(bv)
+    return _digest_to_hex(d)

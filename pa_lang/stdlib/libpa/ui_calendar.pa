@@ -19,6 +19,7 @@ Pure helpers: `cal_is_leap`, `cal_days_in_month`, `cal_weekday` (0 = Sunday), `c
 "2026/3/5", "2026.03.05", "2026年3月5日" -> 20260305, 0 if not a real date), `cal_shift`.
 """
 
+from libpa.time import date_days_in_month, date_is_leap, date_parse_ymd, date_weekday, date_ym_str, date_ymd, date_ymd_str
 from libpa.ui_layout import rect_make
 from libpa.ui_pab import ALIGN_CENTER, WEIGHT_BOLD, WEIGHT_NORMAL, db_stroke_rect, db_text
 from libpa.ui_primitives import ui_box, ui_fill, ui_hit
@@ -86,90 +87,35 @@ def cal_view(year, month, today, act_nav, act_pick) -> CalView:
 # Pure date helpers (proleptic Gregorian)
 # ---------------------------------------------------------------------------
 def cal_is_leap(y) -> bool:
-    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+    return date_is_leap(y)
 
 
 def cal_days_in_month(y, m) -> int:
-    if m == 2:
-        return 29 if cal_is_leap(y) else 28
-    if m == 4 or m == 6 or m == 9 or m == 11:
-        return 30
-    return 31
+    return date_days_in_month(y, m)
 
 
 def cal_weekday(y, m, d) -> int:
-    """0 = Sunday .. 6 = Saturday (Sakamoto)."""
-    t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
-    yy = y - 1 if m < 3 else y
-    return (yy + yy // 4 - yy // 100 + yy // 400 + t[m - 1] + d) % 7
+    """0 = Sunday .. 6 = Saturday (Sakamoto); delegates to `libpa.time.date_weekday`."""
+    return date_weekday(y, m, d)
 
 
 def cal_ymd(y, m, d) -> int:
-    return y * 10000 + m * 100 + d
-
-
-def _two(n) -> String:
-    return f"0{n}" if n < 10 else f"{n}"
+    return date_ymd(y, m, d)
 
 
 def cal_ymd_str(v) -> String:
-    """20260305 -> "2026-03-05"."""
-    mm = _two((v // 100) % 100)
-    dd = _two(v % 100)
-    return f"{v // 10000}-{mm}-{dd}"
+    """20260305 -> "2026-03-05"; delegates to `libpa.time.date_ymd_str`."""
+    return date_ymd_str(v)
 
 
 def cal_ym_str(v) -> String:
-    """202603 -> "2026-03"."""
-    mm = _two(v % 100)
-    return f"{v // 100}-{mm}"
-
-
-def _num_at(s, i, out_end) -> int:
-    """Digits starting at i (-1 if none); out_end[0] = index after them."""
-    n = 0
-    k = i
-    while k < len(s):
-        c = int(s[k])
-        if c < 48 or c > 57:
-            break
-        n = n * 10 + (c - 48)
-        k = k + 1
-    out_end[0] = k
-    return n if k > i else -1
-
-
-def _skip_sep(s, i) -> int:
-    """Past one separator: - / . or a CJK 年 / 月 (3 UTF-8 bytes)."""
-    if i >= len(s):
-        return i
-    c = int(s[i])
-    if c == 45 or c == 47 or c == 46:
-        return i + 1
-    if c >= 0xE0:
-        return i + 3
-    return i
+    """202603 -> "2026-03"; delegates to `libpa.time.date_ym_str`."""
+    return date_ym_str(v)
 
 
 def cal_parse_ymd(s) -> int:
     """'2026-03-05' / '2026/3/5' / '2026.03.05' / '2026年3月5日' -> 20260305; 0 if not a real date."""
-    t = s.strip()
-    e = [0]
-    y = _num_at(t, 0, mut(e))
-    if y < 1000 or y > 9999 or e[0] != 4:
-        return 0
-    i = _skip_sep(t, e[0])
-    m = _num_at(t, i, mut(e))
-    if i == 4 or m < 1 or m > 12:
-        return 0
-    i = _skip_sep(t, e[0])
-    d = _num_at(t, i, mut(e))
-    if d < 1 or d > cal_days_in_month(y, m):
-        return 0
-    rest = len(t) - e[0]
-    if rest != 0 and not (rest == 3 and int(t[e[0]]) >= 0xE0):
-        return 0
-    return cal_ymd(y, m, d)
+    return date_parse_ymd(s)
 
 
 def cal_shift(cv, months) -> void:

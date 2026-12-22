@@ -405,6 +405,48 @@ def fhypot(x, y) -> float:
     return hi * sqrt(1.0 + t * t)
 
 
+def ftanh(x) -> float:
+    """Hyperbolic tangent via (1 - e^-2|x|) / (1 + e^-2|x|) (zero libm)."""
+    if x != x:
+        return x
+    if x >= 20.0:
+        return 1.0
+    if x <= -20.0:
+        return -1.0
+    if fabs_(x) < 1e-8:
+        return x
+    ax = fabs_(x)
+    e2 = fexp(-2.0 * ax)
+    r = (1.0 - e2) / (1.0 + e2)
+    if x < 0.0:
+        return -r
+    return r
+
+
+def flog2(x) -> float:
+    """Base-2 logarithm: log(x) * log2(e) (zero libm)."""
+    if x != x:
+        return x
+    if x < 0.0:
+        return _trig_nan()
+    if x == 0.0:
+        return -_trig_inf()
+    if _is_nonfinite(x):
+        return _trig_inf()
+    return flog(x) * 1.4426950408889634
+
+
+def fexp2(x) -> float:
+    """Base-2 exponential: exp(x * ln2) (zero libm)."""
+    if x != x:
+        return x
+    if _is_nonfinite(x):
+        if x > 0.0:
+            return _trig_inf()
+        return 0.0
+    return fexp(x * 0.6931471805599453)
+
+
 def _near(a, b, tol) -> bool:
     """|a - b| <= tol * max(1, |b|)."""
     s = fabs_(b)
@@ -523,6 +565,25 @@ def _st_explog() -> int:
     return 0
 
 
+def _st_tanh_log2_exp2() -> int:
+    if not (ftanh(0.0) == 0.0 and _near(ftanh(1.0), 0.7615941559557649, 5e-16) and _near(ftanh(-1.0), -0.7615941559557649, 5e-16)):
+        return 60
+    inf = _trig_inf()
+    n = ftanh(inf - inf)
+    if not (ftanh(30.0) == 1.0 and ftanh(-30.0) == -1.0 and n != n):
+        return 61
+    if not (_near(flog2(8.0), 3.0, 1e-15) and _near(flog2(0.5), -1.0, 1e-15) and flog2(0.0) == -inf):
+        return 62
+    m = flog2(-1.0)
+    if not (m != m and _near(flog2(1024.0), 10.0, 1e-14) and flog2(inf) == inf):
+        return 63
+    if not (_near(fexp2(10.0), 1024.0, 1e-12) and _near(fexp2(-1.0), 0.5, 1e-15) and fexp2(0.0) == 1.0):
+        return 64
+    if not (fexp2(-inf) == 0.0 and fexp2(inf) == inf and _near(fexp2(0.5), 1.4142135623730951, 1e-15)):
+        return 65
+    return 0
+
+
 def trig_selftest() -> int:
     """0 on success; nonzero code identifies the failing check."""
     r = _st_sincos()
@@ -537,4 +598,7 @@ def trig_selftest() -> int:
     r = _st_atan2()
     if r != 0:
         return r
-    return _st_explog()
+    r = _st_explog()
+    if r != 0:
+        return r
+    return _st_tanh_log2_exp2()

@@ -1,0 +1,366 @@
+"""Layer 2B: zero-libc single-pass syntax highlighter & line-diff slicer for libpa.ui.
+
+Self-contained single-pass tokenizer for .pa/.py source and lightweight Markdown
+tinting using `libpa.ui_tokens` ARGB colors, with line-level diff markers.
+"""
+
+from libpa.string import str_empty, str_from_view
+from libpa.time import now_ns
+from libpa.ui_tokens import (
+    UI_ACCENT,
+    UI_SUCCESS,
+    UI_TEXT_MUTED,
+    UI_TEXT_PRIMARY,
+    UI_TEXT_SECONDARY,
+    UI_VIOLET,
+    UI_WARNING,
+)
+
+DIFF_NONE = 0
+DIFF_ADDED = 1
+DIFF_MODIFIED = 2
+
+
+@struct
+class HlSpan:
+    start_col: int
+    length: int
+    color: int
+
+
+@struct
+class HlLine:
+    text_off: int
+    text_len: int
+    line_no: int
+    diff_kind: int
+    span_start: int
+    span_len: int
+
+
+@struct
+class HlDoc:
+    text_buf: String
+    lines: Vec[HlLine]
+    spans: Vec[HlSpan]
+    total_lines: int
+    lex_us: int
+
+
+@struct
+class _LineSlice:
+    starts: Vec[int]
+    lens: Vec[int]
+
+
+def hl_empty() -> HlDoc:
+    hl0 = HlLine(text_off=0, text_len=0, line_no=0, diff_kind=0, span_start=0, span_len=0)
+    sp0 = HlSpan(start_col=0, length=0, color=0)
+    return HlDoc(text_buf=str_empty(), lines=[hl0] * 0, spans=[sp0] * 0, total_lines=0, lex_us=0)
+
+
+def _split_lines(src) -> _LineSlice:
+    out = _LineSlice(starts=[0] * 0, lens=[0] * 0)
+    n = len(src)
+    pos = 0
+    while pos < n:
+        ls = pos
+        while pos < n and int(src[pos]) != 10:
+            pos = pos + 1
+        le = pos
+        if le > ls and int(src[le - 1]) == 13:
+            le = le - 1
+        out.starts.append(ls)
+        out.lens.append(le - ls)
+        if pos < n and int(src[pos]) == 10:
+            pos = pos + 1
+    if n > 0 and int(src[n - 1]) == 10:
+        out.starts.append(n)
+        out.lens.append(0)
+    return out
+
+
+def _line_eq(a, a_s, a_n, b, b_s, b_n) -> bool:
+    if a_n != b_n:
+        return False
+    return span(a, a_s, a_n) == span(b, b_s, b_n)
+
+
+def _find_del_match(src, cur_s, cur_n, prev_src, p_sl, pi) -> int:
+    pc = len(p_sl.starts)
+    k = 1
+    while k <= 8 and pi + k < pc:
+        if _line_eq(a=src, a_s=cur_s, a_n=cur_n, b=prev_src, b_s=p_sl.starts[pi + k], b_n=p_sl.lens[pi + k]):
+            return k
+        k = k + 1
+    return -1
+
+
+def _has_ins_match(src, l_sl, idx, prev_src, p_s, p_n) -> bool:
+    lc = len(l_sl.starts)
+    k = 1
+    while k <= 8 and idx + k < lc:
+        if _line_eq(a=src, a_s=l_sl.starts[idx + k], a_n=l_sl.lens[idx + k], b=prev_src, b_s=p_s, b_n=p_n):
+            return True
+        k = k + 1
+    return False
+
+
+def _compute_diffs(src, l_sl, prev_src, out_diffs) -> void:
+    lc = len(l_sl.starts)
+    for _ in range(lc):
+        out_diffs.append(DIFF_NONE)
+    if len(prev_src) == 0 or lc == 0:
+        return
+    p_sl = _split_lines(prev_src)
+    pc = len(p_sl.starts)
+    pi = 0
+    i = 0
+    while i < lc:
+        ls = l_sl.starts[i]
+        ln = l_sl.lens[i]
+        if pi < pc and _line_eq(a=src, a_s=ls, a_n=ln, b=prev_src, b_s=p_sl.starts[pi], b_n=p_sl.lens[pi]):
+            pi = pi + 1
+            i = i + 1
+            continue
+        md = _find_del_match(src=src, cur_s=ls, cur_n=ln, prev_src=prev_src, p_sl=p_sl, pi=pi)
+        if md > 0:
+            pi = pi + md + 1
+            i = i + 1
+            continue
+        if pi >= pc or _has_ins_match(src=src, l_sl=l_sl, idx=i, prev_src=prev_src, p_s=p_sl.starts[pi], p_n=p_sl.lens[pi]):
+            out_diffs[i] = DIFF_ADDED
+            i = i + 1
+            continue
+        out_diffs[i] = DIFF_MODIFIED
+        pi = pi + 1
+        i = i + 1
+
+
+def _push_span(spans, start_col, length, color) -> void:
+    if length <= 0:
+        return
+    sp = HlSpan(start_col=start_col, length=length, color=color)
+    spans.append(sp)
+
+
+def _is_digit(c) -> bool:
+    return c >= 48 and c <= 57
+
+
+def _is_ident_start(c) -> bool:
+    if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95:
+        return True
+    return False
+
+
+def _is_ident_char(c) -> bool:
+    return _is_ident_start(c) or _is_digit(c)
+
+
+def _is_kw(word) -> bool:
+    if word == "def" or word == "class" or word == "return" or word == "if" or word == "elif" or word == "else":
+        return True
+    if word == "for" or word == "while" or word == "in" or word == "import" or word == "from" or word == "as":
+        return True
+    if word == "and" or word == "or" or word == "not" or word == "True" or word == "False" or word == "None":
+        return True
+    if word == "break" or word == "continue" or word == "pass" or word == "mut" or word == "void" or word == "int":
+        return True
+    if word == "float" or word == "bool" or word == "str_view" or word == "String" or word == "Vec" or word == "raise":
+        return True
+    if word == "with" or word == "yield" or word == "async" or word == "await" or word == "assert" or word == "lambda":
+        return True
+    if word == "struct":
+        return True
+    return False
+
+
+def _scan_quoted_end(src, p, le) -> int:
+    q = int(src[p]) & 255
+    if p + 2 < le and (int(src[p + 1]) & 255) == q and (int(src[p + 2]) & 255) == q:
+        cur = p + 3
+        while cur + 2 < le:
+            if (int(src[cur]) & 255) == q and (int(src[cur + 1]) & 255) == q and (int(src[cur + 2]) & 255) == q:
+                return cur + 3
+            cur = cur + 1
+        return le
+    cur = p + 1
+    while cur < le:
+        ch = int(src[cur]) & 255
+        if ch == 92 and cur + 1 < le:
+            cur = cur + 2
+            continue
+        cur = cur + 1
+        if ch == q:
+            break
+    return cur
+
+
+def _scan_num_end(src, p, le) -> int:
+    cur = p + 1
+    while cur < le:
+        ch = int(src[cur]) & 255
+        if _is_digit(ch) or ch == 46 or ch == 95 or ch == 120 or ch == 88:
+            cur = cur + 1
+            continue
+        if (ch >= 97 and ch <= 102) or (ch >= 65 and ch <= 70):
+            cur = cur + 1
+            continue
+        break
+    return cur
+
+
+def _next_non_ws_is_lparen(src, p, le) -> bool:
+    cur = p
+    while cur < le and ((int(src[cur]) & 255) == 32 or (int(src[cur]) & 255) == 9):
+        cur = cur + 1
+    return cur < le and (int(src[cur]) & 255) == 40
+
+
+def _lex_at(src, p, le, ls, spans) -> int:
+    cur = p + 1
+    while cur < le and (_is_ident_char(int(src[cur]) & 255) or (int(src[cur]) & 255) == 46):
+        cur = cur + 1
+    _push_span(spans=mut(spans), start_col=p - ls, length=cur - p, color=UI_WARNING)
+    return cur
+
+
+def _lex_ident(src, p, le, ls, spans) -> int:
+    cur = p + 1
+    while cur < le and _is_ident_char(int(src[cur]) & 255):
+        cur = cur + 1
+    word = span(src, p, cur - p)
+    clr = UI_TEXT_PRIMARY
+    if _is_kw(word):
+        clr = UI_VIOLET
+    elif _next_non_ws_is_lparen(src, cur, le):
+        clr = UI_ACCENT
+    _push_span(spans=mut(spans), start_col=p - ls, length=cur - p, color=clr)
+    return cur
+
+
+def _is_op_stop(ch) -> bool:
+    if ch == 32 or ch == 9 or ch == 35 or ch == 34 or ch == 39 or ch == 64:
+        return True
+    return _is_digit(ch) or _is_ident_start(ch)
+
+
+def _lex_op(src, p, le, ls, spans) -> int:
+    op_s = p
+    p = p + 1
+    while p < le and not _is_op_stop(int(src[p]) & 255):
+        p = p + 1
+    _push_span(spans=mut(spans), start_col=op_s - ls, length=p - op_s, color=UI_TEXT_SECONDARY)
+    return p
+
+
+def _lex_line_code(src, ls, le, spans) -> void:
+    p = ls
+    while p < le:
+        c = int(src[p]) & 255
+        if c == 32 or c == 9:
+            p = p + 1
+            continue
+        if c == 35:
+            _push_span(spans=mut(spans), start_col=p - ls, length=le - p, color=UI_TEXT_MUTED)
+            return
+        if c == 34 or c == 39:
+            qe = _scan_quoted_end(src, p, le)
+            _push_span(spans=mut(spans), start_col=p - ls, length=qe - p, color=UI_SUCCESS)
+            p = qe
+            continue
+        if c == 64:
+            p = _lex_at(src=src, p=p, le=le, ls=ls, spans=mut(spans))
+            continue
+        if _is_digit(c):
+            ne = _scan_num_end(src, p, le)
+            _push_span(spans=mut(spans), start_col=p - ls, length=ne - p, color=UI_WARNING)
+            p = ne
+            continue
+        if _is_ident_start(c):
+            p = _lex_ident(src=src, p=p, le=le, ls=ls, spans=mut(spans))
+            continue
+        p = _lex_op(src=src, p=p, le=le, ls=ls, spans=mut(spans))
+
+
+def _md_prefix(src, p, le, ls, spans) -> int:
+    c = int(src[p]) & 255
+    if c == 35:
+        _push_span(spans=mut(spans), start_col=p - ls, length=le - p, color=UI_ACCENT)
+        return -1
+    if c == 96 and p + 2 < le and (int(src[p + 1]) & 255) == 96 and (int(src[p + 2]) & 255) == 96:
+        _push_span(spans=mut(spans), start_col=p - ls, length=le - p, color=UI_SUCCESS)
+        return -1
+    if c == 62:
+        _push_span(spans=mut(spans), start_col=p - ls, length=le - p, color=UI_TEXT_MUTED)
+        return -1
+    if (c == 45 or c == 42) and p + 1 < le and (int(src[p + 1]) & 255) == 32:
+        _push_span(spans=mut(spans), start_col=p - ls, length=2, color=UI_VIOLET)
+        return p + 2
+    return p
+
+
+def _lex_md_inline(src, p, le, ls, spans) -> void:
+    while p < le:
+        if (int(src[p]) & 255) == 96:
+            q = p + 1
+            while q < le and (int(src[q]) & 255) != 96:
+                q = q + 1
+            if q < le:
+                q = q + 1
+            _push_span(spans=mut(spans), start_col=p - ls, length=q - p, color=UI_SUCCESS)
+            p = q
+            continue
+        seg_s = p
+        while p < le and (int(src[p]) & 255) != 96:
+            p = p + 1
+        _push_span(spans=mut(spans), start_col=seg_s - ls, length=p - seg_s, color=UI_TEXT_PRIMARY)
+
+
+def _lex_line_md(src, ls, le, spans) -> void:
+    if ls >= le:
+        return
+    p = ls
+    while p < le and ((int(src[p]) & 255) == 32 or (int(src[p]) & 255) == 9):
+        p = p + 1
+    if p >= le:
+        return
+    np = _md_prefix(src=src, p=p, le=le, ls=ls, spans=mut(spans))
+    if np < 0 or np >= le:
+        return
+    _lex_md_inline(src=src, p=np, le=le, ls=ls, spans=mut(spans))
+
+
+def code_hl_build_into(src, prev_src, ext, doc) -> void:
+    t0 = now_ns()
+    doc.text_buf = str_from_view(src)
+    doc.lines.clear()
+    doc.spans.clear()
+    sl = _split_lines(src)
+    nlines = len(sl.starts)
+    diffs = [0] * 0
+    _compute_diffs(src=src, l_sl=sl, prev_src=prev_src, out_diffs=mut(diffs))
+    is_code = 1 if (ext == ".pa" or ext == ".py" or ext == "pa" or ext == "py") else 0
+
+    for i in range(nlines):
+        ls = sl.starts[i]
+        ln = sl.lens[i]
+        sp_s = len(doc.spans)
+        if ln > 0:
+            if is_code != 0:
+                _lex_line_code(src=src, ls=ls, le=ls + ln, spans=mut(doc.spans))
+            else:
+                _lex_line_md(src=src, ls=ls, le=ls + ln, spans=mut(doc.spans))
+        sp_n = len(doc.spans) - sp_s
+        hitem = HlLine(text_off=ls, text_len=ln, line_no=i + 1, diff_kind=diffs[i], span_start=sp_s, span_len=sp_n)
+        doc.lines.append(hitem)
+
+    doc.total_lines = nlines
+    doc.lex_us = (now_ns() - t0) // 1000
+
+
+def code_hl_build(src, prev_src, ext) -> HlDoc:
+    doc = hl_empty()
+    code_hl_build_into(src=src, prev_src=prev_src, ext=ext, doc=mut(doc))
+    return doc

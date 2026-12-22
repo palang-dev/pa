@@ -146,3 +146,134 @@ def datetime_to_unix_ns(dt) -> int:
     days = era * 146097 + doe - 719468
     total_sec = days * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
     return total_sec * 1000000000 + dt.nanos
+
+
+def date_is_leap(year) -> bool:
+    return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+
+def date_days_in_month(year, month) -> int:
+    if month < 1 or month > 12:
+        return 0
+    if month == 2:
+        return 29 if date_is_leap(year) else 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+
+def date_weekday(year, month, day) -> int:
+    """0 = Sunday .. 6 = Saturday (Sakamoto)."""
+    by_month = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    yy = year - 1 if month < 3 else year
+    return (yy + yy // 4 - yy // 100 + yy // 400 + by_month[month - 1] + day) % 7
+
+
+def date_to_civil_days(year, month, day) -> int:
+    """Signed day count since 1970-01-01 (proleptic Gregorian)."""
+    y = year
+    if month <= 2:
+        y -= 1
+    era = _floor_div(y, 400)
+    yoe = y - era * 400
+    mp = month - 3 if month > 2 else month + 9
+    doy = (153 * mp + 2) // 5 + day - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
+def date_ymd(year, month, day) -> int:
+    return year * 10000 + month * 100 + day
+
+
+def date_ymd_str(ymd) -> String:
+    sb = __pa_sb_new(10)
+    _push_digits(mut(sb), ymd // 10000, 4)
+    __pa_sb_push_byte(mut(sb), u8(45))
+    _push_digits(mut(sb), (ymd // 100) % 100, 2)
+    __pa_sb_push_byte(mut(sb), u8(45))
+    _push_digits(mut(sb), ymd % 100, 2)
+    return __pa_sb_to_str(sb)
+
+
+def date_ym_str(ym) -> String:
+    sb = __pa_sb_new(7)
+    _push_digits(mut(sb), ym // 100, 4)
+    __pa_sb_push_byte(mut(sb), u8(45))
+    _push_digits(mut(sb), ym % 100, 2)
+    return __pa_sb_to_str(sb)
+
+
+def _date_skip_ws(s, i, end) -> int:
+    k = i
+    while k < end:
+        c = int(s[k])
+        if c != 32 and c != 9 and c != 10 and c != 13:
+            break
+        k += 1
+    return k
+
+
+def _date_trim_end(s, start, end) -> int:
+    k = end
+    while k > start:
+        c = int(s[k - 1])
+        if c != 32 and c != 9 and c != 10 and c != 13:
+            break
+        k -= 1
+    return k
+
+
+def _date_num_at(s, i, end, out_end) -> int:
+    n = 0
+    k = i
+    while k < end:
+        c = int(s[k])
+        if c < 48 or c > 57:
+            break
+        n = n * 10 + (c - 48)
+        k += 1
+    out_end[0] = k
+    return n if k > i else -1
+
+
+def _date_skip_sep(s, i, end) -> int:
+    if i >= end:
+        return i
+    c = int(s[i])
+    if c == 45 or c == 47 or c == 46:
+        return i + 1
+    if c >= 0xE0:
+        return i + 3
+    return i
+
+
+def date_parse_ymd(s) -> int:
+    """Parse '2026-03-05' / '2026/3/5' / '2026.03.05' / '2026年3月5日' -> 20260305; 0 if invalid."""
+    end = _date_trim_end(s, 0, len(s))
+    start = _date_skip_ws(s, 0, end)
+    e = [0]
+    y = _date_num_at(s=s, i=start, end=end, out_end=mut(e))
+    if y < 1000 or y > 9999 or e[0] - start != 4:
+        return 0
+    i = _date_skip_sep(s, e[0], end)
+    if i == e[0]:
+        return 0
+    m = _date_num_at(s=s, i=i, end=end, out_end=mut(e))
+    if m < 1 or m > 12:
+        return 0
+    j = _date_skip_sep(s, e[0], end)
+    if j == e[0]:
+        return 0
+    d = _date_num_at(s=s, i=j, end=end, out_end=mut(e))
+    if d < 1 or d > date_days_in_month(y, m):
+        return 0
+    rest = end - e[0]
+    if rest != 0 and not (rest == 3 and int(s[e[0]]) >= 0xE0):
+        return 0
+    return date_ymd(y, m, d)
+
+
+def unix_to_ymd(unix_t_ns, tz_offset_sec) -> int:
+    dt = unix_to_datetime(unix_t_ns + tz_offset_sec * 1000000000)
+    return date_ymd(dt.year, dt.month, dt.day)
