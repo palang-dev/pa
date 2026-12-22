@@ -1,0 +1,235 @@
+"""Zero-libc HTTP/1.1 server-side plumbing: request parsing, query params, response building.
+
+All slicing goes through span(view, off, len) so both backends agree. Response bodies are
+assembled into StrBuf / Bytes and handed back to the caller, never written to a socket here.
+"""
+
+from libpa.bytes import as_bytes, bytes_append, bytes_new, url_decode
+from libpa.json import json_escape
+from libpa.string import sb_new, sb_push, sb_push_byte, sb_push_int, sb_to_str, sb_view, str_empty, str_find_from, str_from_view, str_trim, str_try_parse_i64
+
+
+@struct
+class HttpReq:
+    method: String
+    path: String
+    query: String
+    headers: String
+    body: String
+    header_end: int
+
+
+def http_reason_phrase(status) -> str_view:
+    if status == 200:
+        return "OK"
+    if status == 201:
+        return "Created"
+    if status == 204:
+        return "No Content"
+    if status == 302:
+        return "Found"
+    if status == 304:
+        return "Not Modified"
+    if status == 400:
+        return "Bad Request"
+    if status == 401:
+        return "Unauthorized"
+    if status == 403:
+        return "Forbidden"
+    if status == 404:
+        return "Not Found"
+    if status == 405:
+        return "Method Not Allowed"
+    if status == 409:
+        return "Conflict"
+    if status == 413:
+        return "Payload Too Large"
+    if status == 429:
+        return "Too Many Requests"
+    if status == 500:
+        return "Internal Server Error"
+    if status == 502:
+        return "Bad Gateway"
+    if status == 503:
+        return "Service Unavailable"
+    return "Internal Server Error"
+
+
+def _lower_byte(c) -> int:
+    if c >= 65 and c <= 90:
+        return c + 32
+    return c
+
+
+def _name_eq(a, b) -> bool:
+    """Case-insensitive ASCII compare of two string views."""
+    n = len(a)
+    if n != len(b):
+        return False
+    i = 0
+    while i < n:
+        if _lower_byte(int(a[i])) != _lower_byte(int(b[i])):
+            return False
+        i = i + 1
+    return True
+
+
+def _ends_crlf(s) -> bool:
+    n = len(s)
+    if n < 2:
+        return False
+    t = span(s, n - 2, 2)
+    return int(t[0]) == 13 and int(t[1]) == 10
+
+
+def http_parse_request(raw) -> HttpReq:
+    """Split a raw HTTP/1.1 request into method / path / query / headers / body.
+
+    header_end is the offset of the CRLFCRLF terminator, or -1 when the head is incomplete.
+    """
+    r = HttpReq(method=str_empty(), path=str_empty(), query=str_empty(), headers=str_empty(), body=str_empty(), header_end=-1)
+    he = str_find_from(raw, "\r\n\r\n", 0)
+    if he < 0:
+        return r
+    r.header_end = he
+    hdrs = str_from_view(span(raw, 0, he))
+    r.headers = hdrs
+    blen = len(raw) - he - 4
+    if blen > 0:
+        r.body = str_from_view(span(raw, he + 4, blen))
+    eol = str_find_from(hdrs, "\r\n", 0)
+    if eol < 0:
+        eol = len(hdrs)
+    line = str_from_view(span(hdrs, 0, eol))
+    sp1 = str_find_from(line, " ", 0)
+    if sp1 <= 0:
+        return r
+    sp2 = str_find_from(line, " ", sp1 + 1)
+    if sp2 <= sp1:
+        sp2 = eol
+    r.method = str_from_view(span(line, 0, sp1))
+    target = str_from_view(span(line, sp1 + 1, sp2 - sp1 - 1))
+    q = str_find_from(target, "?", 0)
+    if q < 0:
+        r.path = target
+    else:
+        r.path = str_from_view(span(target, 0, q))
+        r.query = str_from_view(span(target, q + 1, len(target) - q - 1))
+    return r
+
+
+def http_header_value(headers, name) -> String:
+    """Value of header `name` (case-insensitive), trimmed; empty String when absent."""
+    n = len(headers)
+    pos = 0
+    while pos < n:
+        nl = str_find_from(headers, "\r\n", pos)
+        e = nl if nl >= 0 else n
+        seg = span(headers, pos, e - pos)
+        colon = str_find_from(seg, ":", 0)
+        if colon > 0:
+            k = span(seg, 0, colon)
+            if _name_eq(k, name):
+                v = str_trim(span(seg, colon + 1, e - pos - colon - 1))
+                return str_from_view(v)
+        if nl < 0:
+            return str_empty()
+        pos = e + 2
+    return str_empty()
+
+
+def http_content_length(raw) -> int:
+    """Content-Length of the request head as a non-negative int (0 when absent/invalid)."""
+    he = str_find_from(raw, "\r\n\r\n", 0)
+    if he < 0:
+        return 0
+    hdrs = str_from_view(span(raw, 0, he))
+    v = http_header_value(hdrs, "content-length")
+    if len(v) == 0:
+        return 0
+    cl = str_try_parse_i64(v, 0)
+    if cl < 0:
+        return 0
+    return cl
+
+
+def http_query_param(query, key) -> String:
+    """Look up `key` in a k1=v1&k2=v2 query string; value is percent-decoded."""
+    n = len(query)
+    pos = 0
+    while pos < n:
+        amp = str_find_from(query, "&", pos)
+        e = amp if amp >= 0 else n
+        seg = span(query, pos, e - pos)
+        eq = str_find_from(seg, "=", 0)
+        if eq >= 0:
+            k = span(seg, 0, eq)
+            if _name_eq(k, key):
+                raw = str_from_view(span(seg, eq + 1, e - pos - eq - 1))
+                return url_decode(raw)
+        if amp < 0:
+            return str_empty()
+        pos = e + 1
+    return str_empty()
+
+
+def _head_str(status, content_type, body_len, extra_headers) -> String:
+    sb = sb_new(256)
+    sb_push(mut(sb), "HTTP/1.1 ")
+    sb_push_int(mut(sb), status)
+    sb_push_byte(mut(sb), 32)
+    sb_push(mut(sb), http_reason_phrase(status))
+    sb_push(mut(sb), "\r\nContent-Type: ")
+    sb_push(mut(sb), content_type)
+    sb_push(mut(sb), "\r\nContent-Length: ")
+    sb_push_int(mut(sb), body_len)
+    sb_push(mut(sb), "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n")
+    _push_extra(mut(sb), extra_headers)
+    sb_push(mut(sb), "Connection: close\r\n\r\n")
+    return sb_to_str(sb)
+
+
+def _push_extra(sb, extra_headers) -> void:
+    if len(extra_headers) == 0:
+        return
+    sb_push(mut(sb), extra_headers)
+    if not _ends_crlf(extra_headers):
+        sb_push(mut(sb), "\r\n")
+
+
+def http_resp_build(status, content_type, extra_headers, body) -> String:
+    """Full response as a String: status line, headers, blank line, body."""
+    head = _head_str(status=status, content_type=content_type, body_len=len(body), extra_headers=extra_headers)
+    sb = sb_new(len(head) + len(body))
+    sb_push(mut(sb), head)
+    sb_push(mut(sb), body)
+    return sb_to_str(sb)
+
+
+def http_resp_bytes(status, content_type, extra_headers, body_bv) -> Bytes:
+    """Full response as Bytes, for non-UTF-8 bodies (views are appended verbatim)."""
+    head = _head_str(status=status, content_type=content_type, body_len=len(body_bv), extra_headers=extra_headers)
+    out = bytes_new(len(head) + len(body_bv))
+    bytes_append(mut(out), as_bytes(head))
+    bytes_append(mut(out), body_bv)
+    return out
+
+
+def http_resp_text(status, body) -> String:
+    none_hdr = str_empty()
+    return http_resp_build(status=status, content_type="text/plain; charset=utf-8", extra_headers=none_hdr, body=body)
+
+
+def http_resp_json(status, json_body) -> String:
+    none_hdr = str_empty()
+    return http_resp_build(status=status, content_type="application/json; charset=utf-8", extra_headers=none_hdr, body=json_body)
+
+
+def http_resp_err_json(status, msg) -> String:
+    sb = sb_new(len(msg) + 64)
+    esc = json_escape(msg)
+    sb_push(mut(sb), "{\"ok\":false,\"error\":")
+    sb_push(mut(sb), esc)
+    sb_push(mut(sb), "}")
+    payload = sb_to_str(sb)
+    return http_resp_json(status, payload)

@@ -1,0 +1,172 @@
+"""RFC6455 WebSocket server handshake and frame codec.
+
+Pure Pa, dual-backend safe: no slicing syntax, all sub-views use span().
+"""
+
+from libpa.bytes import as_bytes, base64_encode, bytes_from_view, bytes_new
+from libpa.hash import sha1
+from libpa.net import tcp_write
+from libpa.string import sb_new, sb_push, sb_push_byte, sb_to_str, sb_view
+
+WS_OP_CONT = 0
+WS_OP_TEXT = 1
+WS_OP_BINARY = 2
+WS_OP_CLOSE = 8
+WS_OP_PING = 9
+WS_OP_PONG = 10
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_WS_MAX_PAYLOAD = 67108864
+
+
+@struct
+class WsFrame:
+    valid: int
+    opcode: int
+    fin: int
+    consumed: int
+    payload: Bytes
+
+
+def _ws_incomplete() -> WsFrame:
+    return WsFrame(valid=0, opcode=0, fin=0, consumed=0, payload=bytes_new(0))
+
+
+def _ws_fail() -> WsFrame:
+    return WsFrame(valid=-1, opcode=0, fin=0, consumed=0, payload=bytes_new(0))
+
+
+def _ws_opcode_ok(op) -> bool:
+    if op == WS_OP_CONT or op == WS_OP_TEXT or op == WS_OP_BINARY:
+        return True
+    if op == WS_OP_CLOSE or op == WS_OP_PING or op == WS_OP_PONG:
+        return True
+    return False
+
+
+def ws_accept_key(client_key) -> String:
+    sb = sb_new(96)
+    sb_push(mut(sb), client_key)
+    sb_push(mut(sb), _WS_GUID)
+    joined = sb_to_str(sb)
+    digest = sha1(joined)
+    return base64_encode(span(as_bytes(digest), 0, 20))
+
+
+def ws_handshake_response(client_key) -> String:
+    key = ws_accept_key(client_key)
+    sb = sb_new(192)
+    sb_push(mut(sb), "HTTP/1.1 101 Switching Protocols\r\n")
+    sb_push(mut(sb), "Upgrade: websocket\r\n")
+    sb_push(mut(sb), "Connection: Upgrade\r\n")
+    sb_push(mut(sb), "Sec-WebSocket-Accept: ")
+    sb_push(mut(sb), key)
+    sb_push(mut(sb), "\r\n\r\n")
+    return sb_to_str(sb)
+
+
+def _ws_push_be(sb, v, nbytes) -> void:
+    i = nbytes - 1
+    while i >= 0:
+        sb_push_byte(mut(sb), int((v >> (i * 8)) & 255))
+        i -= 1
+
+
+def ws_encode_frame_into(opcode, payload_bv, out_sb) -> void:
+    plen = len(payload_bv)
+    b0 = 128 | (int(opcode) & 15)
+    sb_push_byte(mut(out_sb), b0)
+    if plen < 126:
+        sb_push_byte(mut(out_sb), plen)
+    elif plen <= 65535:
+        sb_push_byte(mut(out_sb), 126)
+        _ws_push_be(mut(out_sb), plen, 2)
+    else:
+        sb_push_byte(mut(out_sb), 127)
+        _ws_push_be(mut(out_sb), plen, 8)
+    if plen > 0:
+        sb_push(mut(out_sb), span(payload_bv, 0, plen))
+
+
+def ws_encode_frame(opcode, payload_bv) -> Bytes:
+    sb = sb_new(len(payload_bv) + 16)
+    ws_encode_frame_into(opcode, payload_bv, mut(sb))
+    return bytes_from_view(as_bytes(sb_view(sb)))
+
+
+def _ws_hdr_len(p7) -> int:
+    if p7 < 126:
+        return 2
+    if p7 == 126:
+        return 4
+    return 10
+
+
+def _ws_plen_of(bv, n, p7) -> int:
+    if p7 < 126:
+        return p7
+    if p7 == 126:
+        if n < 4:
+            return -2
+        return (int(bv[2]) << 8) | int(bv[3])
+    if n < 10:
+        return -2
+    if (int(bv[2]) & 128) != 0:
+        return -1
+    v = 0
+    for i in range(8):
+        v = (v << 8) | int(bv[2 + i])
+    return v
+
+
+def _ws_extract(bv, pay_off, plen, masked) -> Bytes:
+    out = bytes_new(plen)
+    for i in range(plen):
+        v = int(bv[pay_off + i])
+        if masked != 0:
+            v = (v ^ int(bv[pay_off - 4 + (i & 3)])) & 255
+        out.append(u8(v & 255))
+    return out
+
+
+def ws_decode_frame(buf) -> WsFrame:
+    bv = as_bytes(buf)
+    n = len(bv)
+    if n < 2:
+        return _ws_incomplete()
+    b0 = int(bv[0])
+    b1 = int(bv[1])
+    if ((b0 >> 4) & 7) != 0:
+        return _ws_fail()
+    fin = (b0 >> 7) & 1
+    op = b0 & 15
+    if not _ws_opcode_ok(op):
+        return _ws_fail()
+    masked = (b1 >> 7) & 1
+    p7 = b1 & 127
+    if op >= 8 and (fin == 0 or p7 > 125):
+        return _ws_fail()
+    plen = _ws_plen_of(bv, n, p7)
+    if plen == -2:
+        return _ws_incomplete()
+    if plen < 0 or plen > _WS_MAX_PAYLOAD:
+        return _ws_fail()
+    hdr_len = _ws_hdr_len(p7)
+    mask_len = 4 if masked != 0 else 0
+    total = hdr_len + mask_len + plen
+    if n < total:
+        return _ws_incomplete()
+    payload = _ws_extract(bv=bv, pay_off=hdr_len + mask_len, plen=plen, masked=masked)
+    return WsFrame(valid=1, opcode=op, fin=fin, consumed=total, payload=payload)
+
+
+def ws_send_frame(fd, opcode, payload_bv) -> int:
+    frame = ws_encode_frame(opcode, payload_bv)
+    total = len(frame)
+    off = 0
+    while off < total:
+        w = tcp_write(mut(fd), span(as_bytes(frame), off, total - off))
+        if w <= 0:
+            return -1
+        off += w
+    return 0

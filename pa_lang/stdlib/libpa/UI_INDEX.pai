@@ -1,4 +1,4 @@
-# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,ui_calendar,ui_highlight,pab_font8x8,pab_raster,pab_server
+# pa-index v1 | scope=libpa.ui | modules=ui,ui_tokens,ui_pab,ui_layout,ui_primitives,ui_components,ui_calendar,ui_highlight,ui_markdown,pab_font8x8,pab_raster,pab_icon,pab_server
 
 @mod ui.pa (L1-L16)
   deps: libpa.ui_tokens, libpa.ui_pab, libpa.ui_layout, libpa.ui_primitives, libpa.ui_components
@@ -182,6 +182,33 @@
   def code_hl_build_into(src, prev_src, ext, doc) -> void  # L335-L360
   def code_hl_build(src, prev_src, ext) -> HlDoc  # L363-L366
 
+@mod ui_markdown.pa (L1-L1958)
+  deps: libpa.string, libpa.ui_layout, libpa.ui_pab, libpa.ui_tokens
+  consts: SPAN_PLAIN, SPAN_BOLD, SPAN_ITALIC, SPAN_CODE, SPAN_LINK, SPAN_STRIKE, SPAN_BOLD_ITALIC, SPAN_FILE  # L58-L65
+  @struct MdTheme { text: int, muted: int, heading: int, accent: int, code_fg: int, code_bg: int, code_border: int, inline_code_bg: int, quote_bar: int, quote_bg: int, rule: int, table_hdr_bg: int, table_border: int, link: int, green: int, amber: int }  # L68-L85
+  @struct MdBox { x: int, y: int, w: int, clip_y: int, clip_h: int, do_draw: int }  # L88-L95
+  @struct MdCodeCopyBtn { x: int, y: int, w: int, h: int, code: String, _pad: int }  # L98-L105
+  @struct MdCodeHit { x: int, y: int, w: int, h: int, code_off: int, code_len: int }  # L108-L115
+  @struct MdFileHit { x: int, y: int, w: int, h: int, path_off: int, path_len: int, line_no: int }  # L118-L126
+  @struct _MdFlowCfg { x: int, y: int, w: int, font_px: int, tier: int, line_h: int, base_color: int, base_weight: int, clip_y: int, clip_h: int, do_draw: int }  # L129-L141
+  @struct _MdFlowState { cur_x: int, cur_y: int, wrapped: int }  # L144-L148
+  @struct _MdTblBox { x: int, y: int, w: int, clip_y: int, clip_h: int, do_draw: int, num_cols: int }  # L151-L159
+  @struct MdScratch { theme: MdTheme, sub_box: MdBox, flow_cfg: _MdFlowCfg, flow_st: _MdFlowState, tbl_box: _MdTblBox, line_starts: Vec[int], line_ends: Vec[int], sp_kind: Vec[int], sp_toff: Vec[int], sp_tlen: Vec[int], sp_uoff: Vec[int], sp_ulen: Vec[int], sp_line: Vec[int], file_hits: Vec[MdFileHit], file_pool_sb: StrBuf, part_starts: Vec[int], part_ends: Vec[int], col_x: Vec[int], col_w: Vec[int], cur_idx: int, pstart: int, lm0: int, lm1: int }  # L162-L186
+  def md_theme_dark() -> MdTheme  # L189-L207
+  def md_hits_empty() -> Vec[MdCodeHit]  # L210-L212
+  def md_file_hits_empty() -> Vec[MdFileHit]  # L215-L217
+  def md_scratch_new() -> MdScratch  # L220-L248
+  def md_set_box(ms, x, y, w, clip_y, clip_h, do_draw) -> void  # L251-L257
+  def md_is_navigable_url(url) -> bool  # L361-L362
+  def md_render_ms_ex(b, src, out_hits, code_pool_sb, out_file_hits, file_pool_sb, pool_sb, para_sb, ms) -> int  # L1836-L1854
+  def md_render_ms(b, src, out_hits, code_pool_sb, pool_sb, para_sb, ms) -> int  # L1857-L1898
+  def md_render_pooled(b, src, box, theme, out_hits, code_pool_sb, pool_sb, para_sb) -> int  # L1901-L1908
+  def md_measure_pooled(b, src, w, theme, pool_sb, para_sb, code_pool_sb) -> int  # L1911-L1919
+  def md_render_with_scratch(b, src, box, theme, out_codes, pool_sb, para_sb) -> int  # L1922-L1936
+  def md_render_with_codes(b, src, box, theme, out_codes) -> int  # L1939-L1945
+  def md_render(b, src, box, theme) -> int  # L1948-L1952
+  def md_measure_height(src, w, theme) -> int  # L1955-L1958
+
 @mod pab_font8x8.pa (L1-L157)
   def glyph_row_bits(cp, row) -> int  # L139-L157
 
@@ -195,6 +222,22 @@
   def surface_write_ppm(s, path) -> int  # L80-L94
   def scale_px(v, dpi_permille) -> int  # L97-L98
   def raster_draw_frame(frame_bv, s) -> int  # L312-L347
+
+@mod pab_icon.pa (L1-L558)
+  deps: libpa.bytes, libpa.string, libpa.ui_pab
+  consts: PAIC_MAGIC_0, PAIC_MAGIC_1, PAIC_MAGIC_2, PAIC_MAGIC_3, PAIC_VERSION, PAIC_HDR_SIZE, PAIC_ENTRY_SIZE, ICON_STYLE_STROKE, ICON_STYLE_FILL, ICON_STYLE_EVENODD, PATH_OP_MOVE, PATH_OP_LINE (+7 more)  # L7-L37
+  @struct IconPack { valid: int, buf: bytes_view, icon_count: int, hash_buckets: int, entries_off: int, hash_off: int, names_off: int, names_len: int, paths_off: int, paths_len: int, default_style: int, default_stroke: int, name: String, license: String }  # L40-L55
+  def iconpack_empty() -> IconPack  # L58-L74
+  def iconpack_open(buf) -> IconPack  # L98-L142
+  def iconpack_name_at(pack, idx) -> str_view  # L145-L154
+  def iconpack_path_at(pack, idx) -> bytes_view  # L157-L166
+  def iconpack_find(pack, name) -> int  # L169-L183
+  def iconpack_path_by_name(pack, name) -> bytes_view  # L186-L190
+  @struct VecClip { x0: int, y0: int, x1: int, y1: int }  # L193-L198
+  @struct VecEdges { x0: Vec[int], y0: Vec[int], x1: Vec[int], y1: Vec[int] }  # L201-L206
+  @struct PathCursor { bx_fp: int, by_fp: int, bw_fp: int, bh_fp: int, cur_x: int, cur_y: int, sub_x: int, sub_y: int }  # L209-L218
+  @struct AaBrush { x0: int, y0: int, x1: int, y1: int, inner2: int, outer: int, outer2: int, color_argb: int }  # L221-L230
+  def raster_draw_icon_path(s, clip, dpi, cmd, blob) -> void  # L519-L558
 
 @mod pab_server.pa (L1-L374)
   deps: libpa.bytes, libpa.net, libpa.string, libpa.ui_pab

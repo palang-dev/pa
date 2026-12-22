@@ -1,0 +1,558 @@
+"""Binary .paic v1 vector icon pack reader plus pure-integer fixed-point (_ICON_FP=16) vector path rasterizer."""
+
+from libpa.bytes import as_bytes, bytes_u16_at, from_utf8
+from libpa.string import str_empty, str_from_view
+from libpa.ui_pab import pab_buf_u32_at
+
+PAIC_MAGIC_0 = 80   # 'P'
+PAIC_MAGIC_1 = 65   # 'A'
+PAIC_MAGIC_2 = 73   # 'I'
+PAIC_MAGIC_3 = 67   # 'C'
+PAIC_VERSION = 1
+PAIC_HDR_SIZE = 64
+PAIC_ENTRY_SIZE = 16
+
+ICON_STYLE_STROKE = 1
+ICON_STYLE_FILL = 2
+ICON_STYLE_EVENODD = 4
+PATH_OP_MOVE = 1
+PATH_OP_LINE = 2
+PATH_OP_QUAD = 3
+PATH_OP_CUBIC = 4
+PATH_OP_CLOSE = 5
+
+_ICON_FP = 16
+_ICON_M32 = 4294967295
+
+
+def _icon_i16_at(buf, off) -> int:
+    v = bytes_u16_at(buf, off)
+    if v >= 32768:
+        return v - 65536
+    return v
+
+PAIC_MAGIC_0 = 80   # 'P'
+PAIC_MAGIC_1 = 65   # 'A'
+PAIC_MAGIC_2 = 73   # 'I'
+PAIC_MAGIC_3 = 67   # 'C'
+
+
+@struct
+class IconPack:
+    valid: int
+    buf: bytes_view
+    icon_count: int
+    hash_buckets: int
+    entries_off: int
+    hash_off: int
+    names_off: int
+    names_len: int
+    paths_off: int
+    paths_len: int
+    default_style: int
+    default_stroke: int
+    name: String
+    license: String
+
+
+def iconpack_empty() -> IconPack:
+    return IconPack(
+        valid=0,
+        buf=as_bytes(""),
+        icon_count=0,
+        hash_buckets=0,
+        entries_off=0,
+        hash_off=0,
+        names_off=0,
+        names_len=0,
+        paths_off=0,
+        paths_len=0,
+        default_style=0,
+        default_stroke=0,
+        name=str_empty(),
+        license=str_empty(),
+    )
+
+
+def _trim_nul_str(buf, off, max_len) -> String:
+    end = off
+    lim = off + max_len
+    if lim > len(buf):
+        lim = len(buf)
+    while end < lim and int(buf[end]) != 0:
+        end = end + 1
+    if end <= off:
+        return str_empty()
+    sv = from_utf8(buf[off:end])
+    return str_from_view(sv)
+
+
+def _fnv1a_32(bv) -> int:
+    h = 2166136261
+    n = len(bv)
+    for i in range(n):
+        h = ((h ^ (int(bv[i]) & 255)) * 16777619) & 4294967295
+    return h
+
+
+def iconpack_open(buf) -> IconPack:
+    n = len(buf)
+    if n < PAIC_HDR_SIZE:
+        return iconpack_empty()
+    if int(buf[0]) != PAIC_MAGIC_0 or int(buf[1]) != PAIC_MAGIC_1 or int(buf[2]) != PAIC_MAGIC_2 or int(buf[3]) != PAIC_MAGIC_3:
+        return iconpack_empty()
+    if int(buf[4]) != PAIC_VERSION:
+        return iconpack_empty()
+
+    cnt = pab_buf_u32_at(buf, 8)
+    buckets = pab_buf_u32_at(buf, 12)
+    ent_off = pab_buf_u32_at(buf, 16)
+    hash_off = pab_buf_u32_at(buf, 20)
+    names_off = pab_buf_u32_at(buf, 24)
+    names_len = pab_buf_u32_at(buf, 28)
+    paths_off = pab_buf_u32_at(buf, 32)
+    paths_len = pab_buf_u32_at(buf, 36)
+
+    if ent_off < PAIC_HDR_SIZE or buckets <= 0 or (buckets & (buckets - 1)) != 0:
+        return iconpack_empty()
+    if ent_off + cnt * PAIC_ENTRY_SIZE > hash_off:
+        return iconpack_empty()
+    if hash_off + buckets * 4 > names_off:
+        return iconpack_empty()
+    if names_off + names_len > paths_off:
+        return iconpack_empty()
+    if paths_off + paths_len > n:
+        return iconpack_empty()
+
+    return IconPack(
+        valid=1,
+        buf=buf,
+        icon_count=cnt,
+        hash_buckets=buckets,
+        entries_off=ent_off,
+        hash_off=hash_off,
+        names_off=names_off,
+        names_len=names_len,
+        paths_off=paths_off,
+        paths_len=paths_len,
+        default_style=int(buf[5]) & 255,
+        default_stroke=int(buf[6]) & 255,
+        name=_trim_nul_str(buf, 40, 16),
+        license=_trim_nul_str(buf, 56, 8),
+    )
+
+
+def iconpack_name_at(pack, idx) -> str_view:
+    if pack.valid == 0 or idx < 0 or idx >= pack.icon_count:
+        return ""
+    ent = pack.entries_off + idx * PAIC_ENTRY_SIZE
+    noff = pab_buf_u32_at(pack.buf, ent)
+    nlen = bytes_u16_at(pack.buf, ent + 4)
+    if noff + nlen > pack.names_len:
+        return ""
+    abs_off = pack.names_off + noff
+    return from_utf8(pack.buf[abs_off : abs_off + nlen])
+
+
+def iconpack_path_at(pack, idx) -> bytes_view:
+    if pack.valid == 0 or idx < 0 or idx >= pack.icon_count:
+        return as_bytes("")
+    ent = pack.entries_off + idx * PAIC_ENTRY_SIZE
+    poff = pab_buf_u32_at(pack.buf, ent + 8)
+    plen = pab_buf_u32_at(pack.buf, ent + 12)
+    if poff + plen > pack.paths_len:
+        return as_bytes("")
+    abs_off = pack.paths_off + poff
+    return pack.buf[abs_off : abs_off + plen]
+
+
+def iconpack_find(pack, name) -> int:
+    if pack.valid == 0 or pack.icon_count <= 0 or len(name) == 0:
+        return -1
+    mask = pack.hash_buckets - 1
+    slot = _fnv1a_32(as_bytes(name)) & mask
+    for _ in range(pack.hash_buckets):
+        val = pab_buf_u32_at(pack.buf, pack.hash_off + slot * 4)
+        if val == 0:
+            return -1
+        idx = val - 1
+        if idx >= 0 and idx < pack.icon_count:
+            if iconpack_name_at(pack, idx) == name:
+                return idx
+        slot = (slot + 1) & mask
+    return -1
+
+
+def iconpack_path_by_name(pack, name) -> bytes_view:
+    idx = iconpack_find(pack, name)
+    if idx < 0:
+        return as_bytes("")
+    return iconpack_path_at(pack, idx)
+
+
+@struct
+class VecClip:
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
+@struct
+class VecEdges:
+    x0: Vec[int]
+    y0: Vec[int]
+    x1: Vec[int]
+    y1: Vec[int]
+
+
+@struct
+class PathCursor:
+    bx_fp: int
+    by_fp: int
+    bw_fp: int
+    bh_fp: int
+    cur_x: int
+    cur_y: int
+    sub_x: int
+    sub_y: int
+
+
+@struct
+class AaBrush:
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    inner2: int
+    outer: int
+    outer2: int
+    color_argb: int
+
+
+def _isqrt(n) -> int:
+    if n <= 0:
+        return 0
+    x = n
+    y = (x + 1) // 2
+    while y < x:
+        x = y
+        y = (x + n // x) // 2
+    return x
+
+
+def _blend_cov_px(s, px, py, color_argb, cov255) -> void:
+    if cov255 <= 0:
+        return
+    base_a = (color_argb >> 24) & 255
+    sa = (base_a * cov255) // 255
+    if sa <= 0:
+        return
+    idx = py * s.w + px
+    if sa >= 255:
+        s.back[idx] = int32(color_argb & _ICON_M32)
+        return
+    inv = 255 - sa
+    dp = int(s.back[idx]) & _ICON_M32
+    sr = (color_argb >> 16) & 255
+    sg = (color_argb >> 8) & 255
+    sb = color_argb & 255
+    dr = (dp >> 16) & 255
+    dg = (dp >> 8) & 255
+    db = dp & 255
+    rr = (sr * sa + dr * inv) // 255
+    rg = (sg * sa + dg * inv) // 255
+    rb = (sb * sa + db * inv) // 255
+    s.back[idx] = int32((255 << 24) | (rr << 16) | (rg << 8) | rb)
+
+
+def _dist2_pt_seg_fp(px, py, br) -> int:
+    vx = br.x1 - br.x0
+    vy = br.y1 - br.y0
+    wx = px - br.x0
+    wy = py - br.y0
+    len2 = vx * vx + vy * vy
+    if len2 <= 0:
+        return wx * wx + wy * wy
+    dot = wx * vx + wy * vy
+    if dot <= 0:
+        return wx * wx + wy * wy
+    if dot >= len2:
+        dx = px - br.x1
+        dy = py - br.y1
+        return dx * dx + dy * dy
+    num = wx * vy - wy * vx
+    return (num * num) // len2
+
+
+def _shade_aa_pixel(s, px, py, br) -> void:
+    d2 = _dist2_pt_seg_fp(px=px * _ICON_FP + 8, py=py * _ICON_FP + 8, br=br)
+    if d2 >= br.outer2:
+        return
+    if br.inner2 >= 0 and d2 <= br.inner2:
+        _blend_cov_px(s=mut(s), px=px, py=py, color_argb=br.color_argb, cov255=255)
+        return
+    d = _isqrt(d2)
+    cov = ((br.outer - d) * 255) // 16
+    if cov > 255:
+        cov = 255
+    if cov > 0:
+        _blend_cov_px(s=mut(s), px=px, py=py, color_argb=br.color_argb, cov255=cov)
+
+
+def _clamp_lo(v, lo) -> int:
+    return lo if v < lo else v
+
+
+def _clamp_hi(v, hi) -> int:
+    return hi if v > hi else v
+
+
+def _draw_aa_segment(s, clip, br, r_fp) -> void:
+    pad = r_fp + _ICON_FP
+    lo_x = br.x0 if br.x0 < br.x1 else br.x1
+    hi_x = br.x0 if br.x0 > br.x1 else br.x1
+    lo_y = br.y0 if br.y0 < br.y1 else br.y1
+    hi_y = br.y0 if br.y0 > br.y1 else br.y1
+    min_x = _clamp_lo((lo_x - pad) // _ICON_FP, clip.x0)
+    min_y = _clamp_lo((lo_y - pad) // _ICON_FP, clip.y0)
+    max_x = _clamp_hi((hi_x + pad) // _ICON_FP, clip.x1 - 1)
+    max_y = _clamp_hi((hi_y + pad) // _ICON_FP, clip.y1 - 1)
+    if max_x < min_x or max_y < min_y:
+        return
+    for py in range(min_y, max_y + 1):
+        for px in range(min_x, max_x + 1):
+            _shade_aa_pixel(s=mut(s), px=px, py=py, br=br)
+
+
+def _edge_push(edges, x0, y0, x1, y1) -> void:
+    edges.x0.append(x0)
+    edges.y0.append(y0)
+    edges.x1.append(x1)
+    edges.y1.append(y1)
+
+
+def _flatten_quad(edges, pc, qx, qy, x1, y1) -> void:
+    px = pc.cur_x
+    py = pc.cur_y
+    for i in range(1, 7):
+        t = i
+        u = 6 - i
+        w0 = u * u
+        w1 = 2 * u * t
+        w2 = t * t
+        nx = (w0 * pc.cur_x + w1 * qx + w2 * x1 + 18) // 36
+        ny = (w0 * pc.cur_y + w1 * qy + w2 * y1 + 18) // 36
+        _edge_push(edges=mut(edges), x0=px, y0=py, x1=nx, y1=ny)
+        px = nx
+        py = ny
+
+
+def _flatten_cubic_blob(edges, pc, blob, pos) -> void:
+    c1x = pc.bx_fp + (_icon_i16_at(blob, pos + 1) * pc.bw_fp) // 1024
+    c1y = pc.by_fp + (_icon_i16_at(blob, pos + 3) * pc.bh_fp) // 1024
+    c2x = pc.bx_fp + (_icon_i16_at(blob, pos + 5) * pc.bw_fp) // 1024
+    c2y = pc.by_fp + (_icon_i16_at(blob, pos + 7) * pc.bh_fp) // 1024
+    x1 = pc.bx_fp + (_icon_i16_at(blob, pos + 9) * pc.bw_fp) // 1024
+    y1 = pc.by_fp + (_icon_i16_at(blob, pos + 11) * pc.bh_fp) // 1024
+    px = pc.cur_x
+    py = pc.cur_y
+    for i in range(1, 9):
+        t = i
+        u = 8 - i
+        w0 = u * u * u
+        w1 = 3 * u * u * t
+        w2 = 3 * u * t * t
+        w3 = t * t * t
+        nx = (w0 * pc.cur_x + w1 * c1x + w2 * c2x + w3 * x1 + 256) // 512
+        ny = (w0 * pc.cur_y + w1 * c1y + w2 * c2y + w3 * y1 + 256) // 512
+        _edge_push(edges=mut(edges), x0=px, y0=py, x1=nx, y1=ny)
+        px = nx
+        py = ny
+    pc.cur_x = x1
+    pc.cur_y = y1
+
+
+def _step_path_op(blob, pos, blen, edges, pc) -> int:
+    op = int(blob[pos]) & 255
+    if op == PATH_OP_MOVE and pos + 5 <= blen:
+        pc.cur_x = pc.bx_fp + (_icon_i16_at(blob, pos + 1) * pc.bw_fp) // 1024
+        pc.cur_y = pc.by_fp + (_icon_i16_at(blob, pos + 3) * pc.bh_fp) // 1024
+        pc.sub_x = pc.cur_x
+        pc.sub_y = pc.cur_y
+        return 5
+    if op == PATH_OP_LINE and pos + 5 <= blen:
+        nx = pc.bx_fp + (_icon_i16_at(blob, pos + 1) * pc.bw_fp) // 1024
+        ny = pc.by_fp + (_icon_i16_at(blob, pos + 3) * pc.bh_fp) // 1024
+        _edge_push(edges=mut(edges), x0=pc.cur_x, y0=pc.cur_y, x1=nx, y1=ny)
+        pc.cur_x = nx
+        pc.cur_y = ny
+        return 5
+    if op == PATH_OP_QUAD and pos + 9 <= blen:
+        qx = pc.bx_fp + (_icon_i16_at(blob, pos + 1) * pc.bw_fp) // 1024
+        qy = pc.by_fp + (_icon_i16_at(blob, pos + 3) * pc.bh_fp) // 1024
+        nx = pc.bx_fp + (_icon_i16_at(blob, pos + 5) * pc.bw_fp) // 1024
+        ny = pc.by_fp + (_icon_i16_at(blob, pos + 7) * pc.bh_fp) // 1024
+        _flatten_quad(edges=mut(edges), pc=pc, qx=qx, qy=qy, x1=nx, y1=ny)
+        pc.cur_x = nx
+        pc.cur_y = ny
+        return 9
+    if op == PATH_OP_CUBIC and pos + 13 <= blen:
+        _flatten_cubic_blob(edges=mut(edges), pc=mut(pc), blob=blob, pos=pos)
+        return 13
+    if op == PATH_OP_CLOSE:
+        if pc.cur_x != pc.sub_x or pc.cur_y != pc.sub_y:
+            _edge_push(edges=mut(edges), x0=pc.cur_x, y0=pc.cur_y, x1=pc.sub_x, y1=pc.sub_y)
+        pc.cur_x = pc.sub_x
+        pc.cur_y = pc.sub_y
+        return 1
+    return 0
+
+
+def _decode_path_edges(blob, bx_fp, by_fp, bw_fp, bh_fp) -> VecEdges:
+    edges = VecEdges(x0=[0] * 0, y0=[0] * 0, x1=[0] * 0, y1=[0] * 0)
+    pc = PathCursor(bx_fp=bx_fp, by_fp=by_fp, bw_fp=bw_fp, bh_fp=bh_fp, cur_x=bx_fp, cur_y=by_fp, sub_x=bx_fp, sub_y=by_fp)
+    blen = len(blob)
+    pos = 4
+    while pos < blen:
+        adv = _step_path_op(blob=blob, pos=pos, blen=blen, edges=mut(edges), pc=mut(pc))
+        if adv <= 0:
+            break
+        pos = pos + adv
+    return edges
+
+
+def _sort_crossings(xs, ws) -> void:
+    n = len(xs)
+    for i in range(1, n):
+        kx = xs[i]
+        kw = ws[i]
+        j = i - 1
+        while j >= 0 and xs[j] > kx:
+            xs[j + 1] = xs[j]
+            ws[j + 1] = ws[j]
+            j = j - 1
+        xs[j + 1] = kx
+        ws[j + 1] = kw
+
+
+def _fill_span_row(s, clip, py, x_start_fp, x_end_fp, color_argb) -> void:
+    x0 = (x_start_fp + 8) // _ICON_FP
+    x1 = (x_end_fp + 8) // _ICON_FP
+    if x0 < clip.x0:
+        x0 = clip.x0
+    if x1 > clip.x1:
+        x1 = clip.x1
+    for px in range(x0, x1):
+        _blend_cov_px(s=mut(s), px=px, py=py, color_argb=color_argb, cov255=255)
+
+
+def _collect_scan_crossings(edges, ne, ys, xs, ws) -> void:
+    xs.clear()
+    ws.clear()
+    for i in range(ne):
+        y0 = edges.y0[i]
+        y1 = edges.y1[i]
+        if y0 == y1:
+            continue
+        if (y0 <= ys and y1 > ys) or (y1 <= ys and y0 > ys):
+            x0 = edges.x0[i]
+            x1 = edges.x1[i]
+            ix = x0 + ((ys - y0) * (x1 - x0)) // (y1 - y0)
+            xs.append(ix)
+            ws.append(1 if y1 > y0 else -1)
+
+
+def _emit_scanline_spans(s, clip, py, xs, ws, evenodd, color_argb) -> void:
+    nc = len(xs)
+    if nc < 2:
+        return
+    _sort_crossings(xs=mut(xs), ws=mut(ws))
+    if evenodd != 0:
+        k = 0
+        while k + 1 < nc:
+            _fill_span_row(s=mut(s), clip=clip, py=py, x_start_fp=xs[k], x_end_fp=xs[k + 1], color_argb=color_argb)
+            k = k + 2
+        return
+    wind = 0
+    span_x = 0
+    for k in range(nc):
+        prev_w = wind
+        wind = wind + ws[k]
+        if prev_w == 0 and wind != 0:
+            span_x = xs[k]
+        elif prev_w != 0 and wind == 0:
+            _fill_span_row(s=mut(s), clip=clip, py=py, x_start_fp=span_x, x_end_fp=xs[k], color_argb=color_argb)
+
+
+def _edges_y_bounds(edges, ne) -> Vec[int]:
+    lo_fp = edges.y0[0]
+    hi_fp = edges.y0[0]
+    for i in range(ne):
+        ya = edges.y0[i]
+        yb = edges.y1[i]
+        lo = ya if ya < yb else yb
+        hi = ya if ya > yb else yb
+        if lo < lo_fp:
+            lo_fp = lo
+        if hi > hi_fp:
+            hi_fp = hi
+    return [lo_fp // _ICON_FP, hi_fp // _ICON_FP]
+
+
+def _fill_edges_scanline(s, clip, edges, evenodd, color_argb) -> void:
+    ne = len(edges.x0)
+    if ne <= 0:
+        return
+    yb = _edges_y_bounds(edges, ne)
+    py0 = clip.y0 if yb[0] < clip.y0 else yb[0]
+    py1 = (clip.y1 - 1) if yb[1] >= clip.y1 else yb[1]
+    if py1 < py0:
+        return
+    xs = [0] * 0
+    ws = [0] * 0
+    for py in range(py0, py1 + 1):
+        _collect_scan_crossings(edges=edges, ne=ne, ys=py * _ICON_FP + 8, xs=mut(xs), ws=mut(ws))
+        _emit_scanline_spans(s=mut(s), clip=clip, py=py, xs=mut(xs), ws=mut(ws), evenodd=evenodd, color_argb=color_argb)
+
+
+def raster_draw_icon_path(s, clip, dpi, cmd, blob) -> void:
+    if len(blob) < 4 or cmd.w <= 0 or cmd.h <= 0:
+        return
+    if clip.x1 <= clip.x0 or clip.y1 <= clip.y0:
+        return
+    bx = ((cmd.x * dpi + 500) // 1000) * _ICON_FP
+    by = ((cmd.y * dpi + 500) // 1000) * _ICON_FP
+    bw_px = (cmd.w * dpi + 500) // 1000
+    bh_px = (cmd.h * dpi + 500) // 1000
+    if bw_px <= 0 or bh_px <= 0:
+        return
+    edges = _decode_path_edges(blob=blob, bx_fp=bx, by_fp=by, bw_fp=bw_px * _ICON_FP, bh_fp=bh_px * _ICON_FP)
+    style_flags = int(blob[0]) & 255
+    stroke_perm = int(blob[1]) & 255
+    if (style_flags & ICON_STYLE_FILL) != 0:
+        eo = 1 if (style_flags & ICON_STYLE_EVENODD) != 0 else 0
+        _fill_edges_scanline(s=mut(s), clip=clip, edges=edges, evenodd=eo, color_argb=cmd.color_argb)
+    if (style_flags & ICON_STYLE_STROKE) != 0:
+        sp = cmd.arg1 if cmd.arg1 > 0 else (stroke_perm if stroke_perm > 0 else 83)
+        m_px = bw_px if bw_px < bh_px else bh_px
+        r_fp = (m_px * sp * _ICON_FP) // 2000
+        if r_fp < 8:
+            r_fp = 8
+        inner = r_fp - 8
+        outer = r_fp + 8
+        inner2 = inner * inner if inner > 0 else -1
+        outer2 = outer * outer
+        ne = len(edges.x0)
+        for i in range(ne):
+            br = AaBrush(
+                x0=edges.x0[i],
+                y0=edges.y0[i],
+                x1=edges.x1[i],
+                y1=edges.y1[i],
+                inner2=inner2,
+                outer=outer,
+                outer2=outer2,
+                color_argb=cmd.color_argb,
+            )
+            _draw_aa_segment(s=mut(s), clip=clip, br=br, r_fp=r_fp)

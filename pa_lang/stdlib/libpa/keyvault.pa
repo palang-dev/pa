@@ -1,0 +1,163 @@
+"""Parameterized local key vault: secrets encrypted at rest with ChaCha20-Poly1305.
+
+Layout under the caller-supplied `vault_dir`:
+- master.key   32 random bytes, generated on the first write
+- <name>.enc   nonce(12) || ciphertext || tag(16); the entry name is bound as AAD so a
+               renamed or swapped file fails authentication
+
+Entry names are limited to 1..64 bytes of ASCII letters, digits, '_' and '-', and every
+path is derived from the caller's directory argument, so nothing is hardcoded here.
+"""
+
+from libpa.bytes import as_bytes, bytes_append, bytes_from_view, bytes_new, from_utf8
+from libpa.crypto import aead_open, aead_seal, random_bytes, secure_zero
+from libpa.io import fs_exists, fs_mkdir_all, fs_read_bytes, fs_remove, fs_write_bytes_atomic
+from libpa.string import sb_new, sb_push, sb_to_str, str_empty, str_from_view
+
+
+def vault_is_safe_name(name) -> bool:
+    """True when `name` is 1..64 bytes of ASCII letters, digits, '_' or '-'."""
+    n = len(name)
+    if n < 1 or n > 64:
+        return False
+    for i in range(n):
+        b = int(name[i]) & 255
+        alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+        digit = b >= 48 and b <= 57
+        extra = b == 95 or b == 45
+        if not (alpha or digit or extra):
+            return False
+    return True
+
+
+def _vault_master_path(vault_dir) -> String:
+    sb = sb_new(len(vault_dir) + 12)
+    sb_push(mut(sb), vault_dir)
+    sb_push(mut(sb), "/master.key")
+    return sb_to_str(sb)
+
+
+def _vault_entry_path(vault_dir, name) -> String:
+    sb = sb_new(len(vault_dir) + len(name) + 6)
+    sb_push(mut(sb), vault_dir)
+    sb_push(mut(sb), "/")
+    sb_push(mut(sb), name)
+    sb_push(mut(sb), ".enc")
+    return sb_to_str(sb)
+
+
+def _vault_create_master_key(vault_dir) -> Bytes:
+    rk = random_bytes(32)
+    if len(rk) != 32:
+        return bytes_new(0)
+    key = bytes_from_view(as_bytes(rk))
+    secure_zero(mut(rk))
+    _pa_tmp_1 = _vault_master_path(vault_dir)
+    if fs_write_bytes_atomic(_pa_tmp_1, key) < 0:
+        secure_zero(mut(key))
+        return bytes_new(0)
+    return key
+
+
+def _vault_load_master_key(vault_dir) -> Bytes:
+    p = _vault_master_path(vault_dir)
+    if not fs_exists(p):
+        return bytes_new(0)
+    key = fs_read_bytes(p)
+    if len(key) != 32:
+        secure_zero(mut(key))
+        return bytes_new(0)
+    return key
+
+
+def _vault_master_key(vault_dir) -> Bytes:
+    key = _vault_load_master_key(vault_dir)
+    if len(key) == 32:
+        return key
+    return _vault_create_master_key(vault_dir)
+
+
+def _vault_seal_blob(key, name, secret) -> Bytes:
+    nonce = random_bytes(12)
+    if len(nonce) != 12:
+        return bytes_new(0)
+    sealed = aead_seal(key=key, nonce=nonce, aad=as_bytes(name), plaintext=as_bytes(secret))
+    if len(sealed) < 16:
+        secure_zero(mut(nonce))
+        return bytes_new(0)
+    blob = bytes_new(12 + len(sealed))
+    bytes_append(mut(blob), as_bytes(nonce))
+    bytes_append(mut(blob), as_bytes(sealed))
+    secure_zero(mut(nonce))
+    secure_zero(mut(sealed))
+    return blob
+
+
+def _vault_open_blob(key, name, blob) -> String:
+    lb = len(blob)
+    if lb < 28:
+        return str_empty()
+    bv = as_bytes(blob)
+    nonce = span(bv, 0, 12)
+    ct = span(bv, 12, lb - 12)
+    pt = aead_open(key=key, nonce=nonce, aad=as_bytes(name), sealed=ct)
+    if len(pt) == 0:
+        return str_empty()
+    out = str_from_view(from_utf8(as_bytes(pt)))
+    secure_zero(mut(pt))
+    return out
+
+
+def vault_put(vault_dir, name, secret) -> int:
+    """Seal `secret` into `<vault_dir>/<name>.enc`; 0 on success, -1 on failure."""
+    if not vault_is_safe_name(name):
+        return -1
+    if fs_mkdir_all(vault_dir) < 0:
+        return -1
+    key = _vault_master_key(vault_dir)
+    if len(key) != 32:
+        return -1
+    blob = _vault_seal_blob(key=key, name=name, secret=secret)
+    secure_zero(mut(key))
+    if len(blob) < 28:
+        return -1
+    _pa_tmp_1 = _vault_entry_path(vault_dir, name)
+    if fs_write_bytes_atomic(_pa_tmp_1, blob) < 0:
+        return -1
+    return 0
+
+
+def vault_get(vault_dir, name) -> String:
+    """Plaintext for `name`, or an empty String when missing, unreadable or tampered."""
+    if not vault_is_safe_name(name):
+        return str_empty()
+    p = _vault_entry_path(vault_dir, name)
+    if not fs_exists(p):
+        return str_empty()
+    key = _vault_load_master_key(vault_dir)
+    if len(key) != 32:
+        return str_empty()
+    _pa_tmp_1 = fs_read_bytes(p)
+    out = _vault_open_blob(key=key, name=name, blob=_pa_tmp_1)
+    secure_zero(mut(key))
+    return out
+
+
+def vault_has(vault_dir, name) -> bool:
+    """True when `name` is a safe name and its encrypted entry exists."""
+    if not vault_is_safe_name(name):
+        return False
+    _pa_tmp_1 = _vault_entry_path(vault_dir, name)
+    return fs_exists(_pa_tmp_1)
+
+
+def vault_delete(vault_dir, name) -> int:
+    """Remove the entry; 0 when removed or already absent, -1 on an unsafe name."""
+    if not vault_is_safe_name(name):
+        return -1
+    p = _vault_entry_path(vault_dir, name)
+    if not fs_exists(p):
+        return 0
+    if fs_remove(p) < 0:
+        return -1
+    return 0

@@ -502,3 +502,20 @@ def sha1_hex(data) -> String:
     bv = __pa_as_bytes(data)
     d = _sha1_raw_bytes(bv)
     return _digest_to_hex(d)
+
+
+def crc32(data) -> int:
+    """IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320), unsigned 32-bit result."""
+    bv = __pa_as_bytes(data)
+    crc = 4294967295
+    n = len(bv)
+    for i in range(n):
+        crc = crc ^ int(bv[i])
+        b = 0
+        while b < 8:
+            if (crc & 1) == 1:
+                crc = (crc >> 1) ^ 3988292384
+            else:
+                crc = crc >> 1
+            b += 1
+    return crc ^ 4294967295

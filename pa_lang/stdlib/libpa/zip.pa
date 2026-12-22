@@ -1,0 +1,234 @@
+"""Zero-libc STORE ZIP archiver: no compression (method 0), IEEE 802.3 CRC-32, UTF-8 file names
+(general purpose flag bit 11), no ZIP64 (refuses members or archives beyond 4 GiB).
+"""
+
+from libpa.bytes import as_bytes, bytes_new
+from libpa.hash import crc32
+from libpa.io import fs_append_bytes, fs_exists, fs_read_bytes, fs_remove, fs_write_bytes
+from libpa.time import unix_ns, unix_to_datetime
+
+ZIP_MAX_SIZE = 4294967295
+
+_SIG_LOCAL = 67324752
+_SIG_CENTRAL = 33639248
+_SIG_EOCD = 101010256
+_ZIP_VERSION = 20
+_ZIP_FLAG_UTF8 = 2048
+
+
+@struct
+class ZipEntry:
+    name_len: int
+    size: int
+    crc: int
+    offset: int
+    dtime: int
+    ddate: int
+
+
+@struct
+class ZipStamp:
+    dtime: int
+    ddate: int
+
+
+def _put_u16(dst, v) -> void:
+    dst.append(u8(v & 255))
+    dst.append(u8((v >> 8) & 255))
+
+
+def _put_u32(dst, v) -> void:
+    dst.append(u8(v & 255))
+    dst.append(u8((v >> 8) & 255))
+    dst.append(u8((v >> 16) & 255))
+    dst.append(u8((v >> 24) & 255))
+
+
+def _append_view(dst, bv, n) -> void:
+    k = 0
+    while k < n:
+        dst.append(u8(bv[k]))
+        k += 1
+
+
+def _dos_time_of(dt) -> int:
+    return (dt.hour << 11) | (dt.minute << 5) | (dt.second // 2)
+
+
+def _dos_date_of(dt) -> int:
+    y = dt.year - 1980
+    if y < 0:
+        y = 0
+    if y > 127:
+        y = 127
+    return (y << 9) | (dt.month << 5) | dt.day
+
+
+def _stamp_now() -> ZipStamp:
+    dt = unix_to_datetime(unix_ns())
+    return ZipStamp(dtime=_dos_time_of(dt), ddate=_dos_date_of(dt))
+
+
+def _entry_of(name_len, size, checksum, offset, stamp) -> ZipEntry:
+    return ZipEntry(
+        name_len=name_len,
+        size=size,
+        crc=checksum,
+        offset=offset,
+        dtime=stamp.dtime,
+        ddate=stamp.ddate,
+    )
+
+
+def _central_record_size(nlen) -> int:
+    return 46 + nlen
+
+
+def _put_local_header(dst, e, nb) -> void:
+    _put_u32(mut(dst), _SIG_LOCAL)
+    _put_u16(mut(dst), _ZIP_VERSION)
+    _put_u16(mut(dst), _ZIP_FLAG_UTF8)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), e.dtime)
+    _put_u16(mut(dst), e.ddate)
+    _put_u32(mut(dst), e.crc)
+    _put_u32(mut(dst), e.size)
+    _put_u32(mut(dst), e.size)
+    _put_u16(mut(dst), e.name_len)
+    _put_u16(mut(dst), 0)
+    _append_view(mut(dst), nb, e.name_len)
+
+
+def _put_central_header(dst, e, nb) -> void:
+    _put_u32(mut(dst), _SIG_CENTRAL)
+    _put_u16(mut(dst), _ZIP_VERSION)
+    _put_u16(mut(dst), _ZIP_VERSION)
+    _put_u16(mut(dst), _ZIP_FLAG_UTF8)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), e.dtime)
+    _put_u16(mut(dst), e.ddate)
+    _put_u32(mut(dst), e.crc)
+    _put_u32(mut(dst), e.size)
+    _put_u32(mut(dst), e.size)
+    _put_u16(mut(dst), e.name_len)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), 0)
+    _put_u32(mut(dst), 0)
+    _put_u32(mut(dst), e.offset)
+    _append_view(mut(dst), nb, e.name_len)
+
+
+def _put_eocd(dst, count, cd_size, cd_offset) -> void:
+    _put_u32(mut(dst), _SIG_EOCD)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), 0)
+    _put_u16(mut(dst), count)
+    _put_u16(mut(dst), count)
+    _put_u32(mut(dst), cd_size)
+    _put_u32(mut(dst), cd_offset)
+    _put_u16(mut(dst), 0)
+
+
+def _emit_part(out_path, data, first) -> int:
+    if first:
+        return fs_write_bytes(out_path, data)
+    return fs_append_bytes(out_path, data)
+
+
+def _drop_archive(path) -> int:
+    _ = fs_remove(path)
+    return -1
+
+
+def zip_dos_time_now() -> int:
+    st = _stamp_now()
+    return st.dtime
+
+
+def zip_write_entries(out_path, names, payloads) -> int:
+    if len(names) != len(payloads):
+        return -1
+    stamp = _stamp_now()
+    out = bytes_new(1024)
+    cd = bytes_new(1024)
+    count = len(names)
+    offset = 0
+    cd_size = 0
+    i = 0
+    while i < count:
+        nm = names[i]
+        nb = as_bytes(nm)
+        pl = payloads[i]
+        pb = as_bytes(pl)
+        nlen = len(nb)
+        size = len(pb)
+        if nlen > 65535:
+            return -1
+        if size > ZIP_MAX_SIZE - offset - 30 - nlen:
+            return -1
+        e = _entry_of(name_len=nlen, size=size, checksum=crc32(pl), offset=offset, stamp=stamp)
+        _put_local_header(mut(out), e, nb)
+        _append_view(mut(out), pb, size)
+        csz = _central_record_size(nlen)
+        if cd_size + csz > ZIP_MAX_SIZE:
+            return -1
+        _put_central_header(mut(cd), e, nb)
+        offset = offset + 30 + nlen + size
+        cd_size = cd_size + csz
+        i += 1
+    _put_eocd(mut(cd), count, cd_size=cd_size, cd_offset=offset)
+    rc = fs_write_bytes(out_path, out)
+    if rc < 0:
+        return _drop_archive(out_path)
+    rc = fs_append_bytes(out_path, cd)
+    if rc < 0:
+        return _drop_archive(out_path)
+    return 0
+
+
+def zip_write_files(out_path, src_paths, arc_names) -> int:
+    if len(src_paths) != len(arc_names):
+        return -1
+    stamp = _stamp_now()
+    cd = bytes_new(1024)
+    count = len(src_paths)
+    offset = 0
+    cd_size = 0
+    first = True
+    i = 0
+    while i < count:
+        src = src_paths[i]
+        an = arc_names[i]
+        ab = as_bytes(an)
+        nlen = len(ab)
+        if nlen > 65535:
+            return _drop_archive(out_path)
+        if not fs_exists(src):
+            return _drop_archive(out_path)
+        data = fs_read_bytes(src)
+        db = as_bytes(data)
+        size = len(db)
+        if size > ZIP_MAX_SIZE - offset - 30 - nlen:
+            return _drop_archive(out_path)
+        e = _entry_of(name_len=nlen, size=size, checksum=crc32(data), offset=offset, stamp=stamp)
+        rec = bytes_new(64 + nlen)
+        _put_local_header(mut(rec), e, ab)
+        _append_view(mut(rec), db, size)
+        rc = _emit_part(out_path, rec, first)
+        first = False
+        if rc < 0:
+            return _drop_archive(out_path)
+        csz = _central_record_size(nlen)
+        if cd_size + csz > ZIP_MAX_SIZE:
+            return _drop_archive(out_path)
+        _put_central_header(mut(cd), e, ab)
+        offset = offset + 30 + nlen + size
+        cd_size = cd_size + csz
+        i += 1
+    _put_eocd(mut(cd), count, cd_size=cd_size, cd_offset=offset)
+    rc = _emit_part(out_path, cd, first)
+    if rc < 0:
+        return _drop_archive(out_path)
+    return 0

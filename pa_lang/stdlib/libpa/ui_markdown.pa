@@ -1,0 +1,1958 @@
+"""Pure-i64 Markdown parser and viewport-culled DrawBuf renderer."""
+
+from libpa.string import (
+    sb_clear,
+    sb_len,
+    sb_new,
+    sb_push_byte,
+    sb_view,
+    str_empty,
+    str_from_view,
+    str_starts_with,
+)
+from libpa.ui_layout import (
+    char_width_mono_mpx,
+    char_width_mpx,
+    utf8_char_bytes,
+)
+from libpa.ui_pab import (
+    ALIGN_CENTER,
+    ALIGN_LEFT,
+    CMD_FLAG_INLINE_CODE_CONT,
+    CMD_FLAG_INLINE_CODE_START,
+    CMD_FLAG_INLINE_CODE_TEXT,
+    CMD_FLAG_INLINE_CONT,
+    CMD_FLAG_INLINE_START,
+    WEIGHT_BOLD,
+    WEIGHT_BOLD_ITALIC,
+    WEIGHT_ITALIC,
+    WEIGHT_NORMAL,
+    db_fill_rect,
+    db_fill_rect_f,
+    db_line_h,
+    db_line_h_f,
+    db_link_rect_range_f,
+    db_new,
+    db_stroke_rect,
+    db_text_styled,
+    db_text_styled_range_f,
+    pab_pack_text_style_ex,
+)
+from libpa.ui_tokens import (
+    UI_ACCENT,
+    UI_ACCENT_BG,
+    UI_BG_ELEVATED,
+    UI_BG_SURFACE,
+    UI_BG_WELL,
+    UI_BORDER_DEFAULT,
+    UI_BORDER_STRONG,
+    UI_BORDER_SUBTLE,
+    UI_SUCCESS,
+    UI_TEXT_HEADING,
+    UI_TEXT_MUTED,
+    UI_TEXT_PRIMARY,
+    UI_TEXT_SECONDARY,
+    UI_WARNING,
+)
+
+SPAN_PLAIN = 0
+SPAN_BOLD = 1
+SPAN_ITALIC = 2
+SPAN_CODE = 3
+SPAN_LINK = 4
+SPAN_STRIKE = 5
+SPAN_BOLD_ITALIC = 6
+SPAN_FILE = 7
+
+
+@struct
+class MdTheme:
+    text: int
+    muted: int
+    heading: int
+    accent: int
+    code_fg: int
+    code_bg: int
+    code_border: int
+    inline_code_bg: int
+    quote_bar: int
+    quote_bg: int
+    rule: int
+    table_hdr_bg: int
+    table_border: int
+    link: int
+    green: int
+    amber: int
+
+
+@struct
+class MdBox:
+    x: int
+    y: int
+    w: int
+    clip_y: int
+    clip_h: int
+    do_draw: int
+
+
+@struct
+class MdCodeCopyBtn:
+    x: int
+    y: int
+    w: int
+    h: int
+    code: String
+    _pad: int
+
+
+@struct
+class MdCodeHit:
+    x: int
+    y: int
+    w: int
+    h: int
+    code_off: int
+    code_len: int
+
+
+@struct
+class MdFileHit:
+    x: int
+    y: int
+    w: int
+    h: int
+    path_off: int
+    path_len: int
+    line_no: int
+
+
+@struct
+class _MdFlowCfg:
+    x: int
+    y: int
+    w: int
+    font_px: int
+    tier: int
+    line_h: int
+    base_color: int
+    base_weight: int
+    clip_y: int
+    clip_h: int
+    do_draw: int
+
+
+@struct
+class _MdFlowState:
+    cur_x: int
+    cur_y: int
+    wrapped: int
+
+
+@struct
+class _MdTblBox:
+    x: int
+    y: int
+    w: int
+    clip_y: int
+    clip_h: int
+    do_draw: int
+    num_cols: int
+
+
+@struct
+class MdScratch:
+    theme: MdTheme
+    sub_box: MdBox
+    flow_cfg: _MdFlowCfg
+    flow_st: _MdFlowState
+    tbl_box: _MdTblBox
+    line_starts: Vec[int]
+    line_ends: Vec[int]
+    sp_kind: Vec[int]
+    sp_toff: Vec[int]
+    sp_tlen: Vec[int]
+    sp_uoff: Vec[int]
+    sp_ulen: Vec[int]
+    sp_line: Vec[int]
+    file_hits: Vec[MdFileHit]
+    file_pool_sb: StrBuf
+    part_starts: Vec[int]
+    part_ends: Vec[int]
+    col_x: Vec[int]
+    col_w: Vec[int]
+    cur_idx: int
+    pstart: int
+    lm0: int
+    lm1: int
+
+
+def md_theme_dark() -> MdTheme:
+    return MdTheme(
+        text=UI_TEXT_PRIMARY,
+        muted=UI_TEXT_MUTED,
+        heading=UI_TEXT_HEADING,
+        accent=UI_ACCENT,
+        code_fg=UI_TEXT_SECONDARY,
+        code_bg=UI_BG_WELL,
+        code_border=UI_BORDER_SUBTLE,
+        inline_code_bg=UI_BG_ELEVATED,
+        quote_bar=UI_BORDER_STRONG,
+        quote_bg=UI_BG_SURFACE,
+        rule=UI_BORDER_SUBTLE,
+        table_hdr_bg=UI_BG_SURFACE,
+        table_border=UI_BORDER_DEFAULT,
+        link=UI_ACCENT,
+        green=UI_SUCCESS,
+        amber=UI_WARNING,
+    )
+
+
+def md_hits_empty() -> Vec[MdCodeHit]:
+    eh = MdCodeHit(x=0, y=0, w=0, h=0, code_off=0, code_len=0)
+    return [eh] * 0
+
+
+def md_file_hits_empty() -> Vec[MdFileHit]:
+    fh = MdFileHit(x=0, y=0, w=0, h=0, path_off=0, path_len=0, line_no=0)
+    return [fh] * 0
+
+
+def md_scratch_new() -> MdScratch:
+    return MdScratch(
+        theme=md_theme_dark(),
+        sub_box=MdBox(x=0, y=0, w=0, clip_y=0, clip_h=0, do_draw=0),
+        flow_cfg=_MdFlowCfg(
+            x=0, y=0, w=0, font_px=14, tier=1, line_h=21,
+            base_color=0, base_weight=WEIGHT_NORMAL, clip_y=0, clip_h=0, do_draw=0,
+        ),
+        flow_st=_MdFlowState(cur_x=0, cur_y=0, wrapped=0),
+        tbl_box=_MdTblBox(x=0, y=0, w=0, clip_y=0, clip_h=0, do_draw=0, num_cols=0),
+        line_starts=[0] * 0,
+        line_ends=[0] * 0,
+        sp_kind=[0] * 0,
+        sp_toff=[0] * 0,
+        sp_tlen=[0] * 0,
+        sp_uoff=[0] * 0,
+        sp_ulen=[0] * 0,
+        sp_line=[0] * 0,
+        file_hits=md_file_hits_empty(),
+        file_pool_sb=sb_new(512),
+        part_starts=[0] * 0,
+        part_ends=[0] * 0,
+        col_x=[0] * 0,
+        col_w=[0] * 0,
+        cur_idx=0,
+        pstart=0,
+        lm0=-1,
+        lm1=-1,
+    )
+
+
+def md_set_box(ms, x, y, w, clip_y, clip_h, do_draw) -> void:
+    ms.sub_box.x = x
+    ms.sub_box.y = y
+    ms.sub_box.w = w
+    ms.sub_box.clip_y = clip_y
+    ms.sub_box.clip_h = clip_h
+    ms.sub_box.do_draw = do_draw
+
+
+def _is_visible(y0, y1, clip_y, clip_h) -> bool:
+    if clip_h <= 0:
+        return False
+    return y1 > clip_y and y0 < clip_y + clip_h
+
+
+def _is_ws_byte(b) -> bool:
+    return b == 32 or b == 9 or b == 10 or b == 13
+
+
+def _skip_ws_left(s, ls, le) -> int:
+    p = ls
+    while p < le and _is_ws_byte(int(s[p]) & 255):
+        p = p + 1
+    return p
+
+
+def _skip_ws_right(s, ls, le) -> int:
+    p = le
+    while p > ls and _is_ws_byte(int(s[p - 1]) & 255):
+        p = p - 1
+    return p
+
+
+def _eq2(s, i, b0, b1) -> bool:
+    return (int(s[i]) & 255) == b0 and (int(s[i + 1]) & 255) == b1
+
+
+def _eq3(s, i, b0, b1, b2) -> bool:
+    return (int(s[i]) & 255) == b0 and (int(s[i + 1]) & 255) == b1 and (int(s[i + 2]) & 255) == b2
+
+
+def _find_byte(s, i, end, b) -> int:
+    p = i
+    while p < end:
+        if (int(s[p]) & 255) == b:
+            return p
+        p = p + 1
+    return -1
+
+
+def _find_delim2(s, i, end, b0, b1) -> int:
+    p = i
+    while p + 1 < end:
+        if _eq2(s=s, i=p, b0=b0, b1=b1):
+            return p
+        p = p + 1
+    return -1
+
+
+def _find_delim3(s, i, end, b0, b1, b2) -> int:
+    p = i
+    while p + 2 < end:
+        if _eq3(s=s, i=p, b0=b0, b1=b1, b2=b2):
+            return p
+        p = p + 1
+    return -1
+
+
+def _ascii_lower_byte(b) -> int:
+    if b >= 65 and b <= 90:
+        return b + 32
+    return b
+
+
+def _starts_with_http(s, pos, n) -> int:
+    if pos + 7 > n:
+        return 0
+    if _ascii_lower_byte(int(s[pos]) & 255) != 104:
+        return 0
+    if _ascii_lower_byte(int(s[pos + 1]) & 255) != 116:
+        return 0
+    if _ascii_lower_byte(int(s[pos + 2]) & 255) != 116:
+        return 0
+    if _ascii_lower_byte(int(s[pos + 3]) & 255) != 112:
+        return 0
+    b4 = int(s[pos + 4]) & 255
+    if b4 == 58:
+        if (int(s[pos + 5]) & 255) == 47 and (int(s[pos + 6]) & 255) == 47:
+            return 7
+        return 0
+    if _ascii_lower_byte(b4) == 115:
+        if pos + 8 > n:
+            return 0
+        if (int(s[pos + 5]) & 255) == 58 and (int(s[pos + 6]) & 255) == 47 and (int(s[pos + 7]) & 255) == 47:
+            return 8
+    return 0
+
+
+def _url_is_navigable_range(s, u0, u1) -> bool:
+    p = _skip_ws_left(s, u0, u1)
+    e = _skip_ws_right(s, p, u1)
+    scheme_len = _starts_with_http(s=s, pos=p, n=e)
+    if scheme_len <= 0 or e <= p + scheme_len:
+        return False
+    c = int(s[p + scheme_len]) & 255
+    if c <= 32 or c == 47 or c == 63 or c == 35:
+        return False
+    return True
+
+
+def md_is_navigable_url(url) -> bool:
+    return _url_is_navigable_range(url, 0, len(url))
+
+
+def _is_alnum_byte(b) -> bool:
+    if b >= 48 and b <= 57:
+        return True
+    if b >= 65 and b <= 90:
+        return True
+    if b >= 97 and b <= 122:
+        return True
+    return False
+
+
+def _is_bare_url_stop(s, j, n) -> bool:
+    b = int(s[j]) & 255
+    if b <= 32:
+        return True
+    if b == 60 or b == 62 or b == 34 or b == 39 or b == 41 or b == 93:
+        return True
+    if j + 2 < n:
+        b1 = int(s[j + 1]) & 255
+        b2 = int(s[j + 2]) & 255
+        if b == 0xE3 and b1 == 0x80 and b2 == 0x82:
+            return True
+        if b == 0xEF and b1 == 0xBC and b2 == 0x8C:
+            return True
+    return False
+
+
+def _push_range_bytes(sb, src, r0, r1) -> void:
+    for k in range(r0, r1):
+        sb_push_byte(mut(sb), u8(int(src[k]) & 255))
+
+
+def _append_span_ints(ms, kind, toff, tlen, uoff, ulen, line_no) -> void:
+    ms.sp_kind.append(kind)
+    ms.sp_toff.append(toff)
+    ms.sp_tlen.append(tlen)
+    ms.sp_uoff.append(uoff)
+    ms.sp_ulen.append(ulen)
+    ms.sp_line.append(line_no)
+
+
+def _flush_plain_ms(pool_sb, ms) -> void:
+    ps = ms.pstart
+    cur = sb_len(pool_sb)
+    if cur <= ps:
+        return
+    _append_span_ints(ms=mut(ms), kind=SPAN_PLAIN, toff=ps, tlen=cur - ps, uoff=0, ulen=0, line_no=0)
+    ms.pstart = cur
+
+
+def _push_span_range_ex(src, t0, t1, u0, u1, kind, line_no, pool_sb, ms) -> void:
+    _flush_plain_ms(pool_sb=mut(pool_sb), ms=mut(ms))
+    toff = sb_len(pool_sb)
+    _push_range_bytes(sb=mut(pool_sb), src=src, r0=t0, r1=t1)
+    tlen = sb_len(pool_sb) - toff
+    uoff = 0
+    ulen = 0
+    if u1 > u0:
+        uoff = sb_len(pool_sb)
+        _push_range_bytes(sb=mut(pool_sb), src=src, r0=u0, r1=u1)
+        ulen = sb_len(pool_sb) - uoff
+    _append_span_ints(ms=mut(ms), kind=kind, toff=toff, tlen=tlen, uoff=uoff, ulen=ulen, line_no=line_no)
+    ms.pstart = sb_len(pool_sb)
+
+
+def _push_span_range(src, t0, t1, u0, u1, kind, pool_sb, ms) -> void:
+    _push_span_range_ex(src=src, t0=t0, t1=t1, u0=u0, u1=u1, kind=kind, line_no=0, pool_sb=mut(pool_sb), ms=mut(ms))
+
+
+def _is_path_byte(b) -> bool:
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57):
+        return True
+    return b == 95 or b == 46 or b == 47 or b == 45 or b == 126
+
+
+def _is_stem_byte(b) -> bool:
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57):
+        return True
+    return b == 95 or b == 45
+
+
+def _parse_digits_range(s, p0, p1) -> int:
+    if p1 <= p0:
+        return -1
+    v = 0
+    for k in range(p0, p1):
+        c = int(s[k]) & 255
+        if c < 48 or c > 57:
+            return -1
+        v = v * 10 + (c - 48)
+    return v
+
+
+def _parse_line_suffix(s, k, p1) -> int:
+    c = int(s[k]) & 255
+    if c == 58:
+        return _parse_digits_range(s, k + 1, p1)
+    if c == 35 and k + 2 < p1:
+        ch1 = int(s[k + 1]) & 255
+        if ch1 == 76 or ch1 == 108:
+            dash = _find_byte(s=s, i=k + 2, end=p1, b=45)
+            end_d = dash if dash >= 0 else p1
+            return _parse_digits_range(s, k + 2, end_d)
+    return -1
+
+
+def _is_known_file_ext(ext) -> bool:
+    exts = [
+        ".pa", ".py", ".md", ".txt", ".json", ".jsonl", ".html", ".css",
+        ".js", ".ts", ".tsx", ".jsx", ".sh", ".c", ".h", ".cpp", ".hpp",
+        ".rs", ".go", ".yaml", ".yml", ".toml", ".sql", ".tsv", ".csv",
+        ".log", ".pai", ".xml", ".ini", ".conf", ".env", ".cfg", ".lock",
+        ".service", ".timer", ".socket", ".desktop", ".rules", ".cheat",
+        ".mk", ".cmake", ".properties", ".ndjson",
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ppm", ".bmp",
+        ".pdf", ".zip", ".tar", ".gz", ".tgz", ".7z", ".xz", ".rar",
+        ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".mp3", ".mp4", ".wav",
+        ".bin", ".so", ".o", ".a", ".wasm", ".deb", ".pagg", ".palora",
+        ".paknn", ".pt", ".pth", ".gguf", ".safetensors", ".db", ".sqlite",
+    ]
+    for i in range(len(exts)):
+        if ext == exts[i]:
+            return True
+    return False
+
+
+def _find_ext_dot(s, p0, ce) -> int:
+    k = ce - 1
+    while k > p0:
+        c = int(s[k]) & 255
+        if c == 46:
+            return k
+        if c == 47:
+            return -1
+        k = k - 1
+    return -1
+
+
+def _has_root_prefix(v) -> bool:
+    if str_starts_with(v, "/home/"):
+        return True
+    if str_starts_with(v, "/tmp/"):
+        return True
+    if str_starts_with(v, "/opt/"):
+        return True
+    if str_starts_with(v, "/var/"):
+        return True
+    return str_starts_with(v, "/mnt/")
+
+
+def _is_alpha_mark(b) -> bool:
+    if b >= 65 and b <= 90:
+        return True
+    return b >= 97 and b <= 122
+
+
+def _all_path_bytes(s, p0, ce) -> bool:
+    for j in range(p0, ce):
+        if not _is_path_byte(int(s[j]) & 255):
+            return False
+    return True
+
+
+def _is_dir_path_range(s, p0, ce) -> bool:
+    n = ce - p0
+    if n < 3:
+        return False
+    if not _all_path_bytes(s=s, p0=p0, ce=ce):
+        return False
+    b0 = int(s[p0]) & 255
+    b_last = int(s[ce - 1]) & 255
+    # Explicit absolute/home roots: /home/..., /tmp/..., /opt/..., /var/..., /mnt/..., ~/...
+    if b0 == 126 and n >= 2 and (int(s[p0 + 1]) & 255) == 47:
+        return True
+    if b0 == 47 and n >= 5 and _has_root_prefix(span(s, p0, n)):
+        return True
+    # Trailing slash directory path (e.g. server/, dist/, ./build/)
+    if b_last != 47 or n < 3:
+        return False
+    return _is_alpha_mark(b0) or b0 == 46 or b0 == 47
+
+
+def _path_prefix_ok(s, p0, p1) -> bool:
+    if p1 - p0 < 3:
+        return False
+    if _starts_with_http(s=s, pos=p0, n=p1) > 0:
+        return False
+    if p0 + 1 < p1 and (int(s[p0]) & 255) == 47 and (int(s[p0 + 1]) & 255) == 47:
+        return False
+    return True
+
+
+def _line_suffix_cut(s, p0, p1) -> int:
+    for k in range(p0, p1):
+        ch = int(s[k]) & 255
+        if ch == 58 or ch == 35:
+            return k
+    return -1
+
+
+def _try_known_file_ext(s, p0, clean_end, line_no, out_clean_end) -> int:
+    dot = _find_ext_dot(s, p0, clean_end)
+    if dot <= p0:
+        return -2
+    if clean_end - dot < 2 or clean_end - dot > 14:
+        return -2
+    if not _is_known_file_ext(span(s, dot, clean_end - dot)):
+        return -2
+    if not _is_stem_byte(int(s[dot - 1]) & 255):
+        return -2
+    if not _all_path_bytes(s=s, p0=p0, ce=clean_end):
+        return -1
+    out_clean_end[0] = clean_end
+    return line_no
+
+
+def _try_special_filename(s, p0, clean_end, line_no, out_clean_end) -> int:
+    sl = _find_last_slash(s, p0, clean_end)
+    b0 = sl + 1 if sl >= 0 else p0
+    if clean_end - b0 < 2:
+        return -2
+    if not _is_known_special_filename(span(s, b0, clean_end - b0)):
+        return -2
+    if not _all_path_bytes(s=s, p0=p0, ce=clean_end):
+        return -1
+    out_clean_end[0] = clean_end
+    return line_no
+
+
+def _parse_editable_path(s, p0, p1, out_clean_end) -> int:
+    if not _path_prefix_ok(s=s, p0=p0, p1=p1):
+        return -1
+    clean_end = p1
+    line_no = 0
+    cut = _line_suffix_cut(s=s, p0=p0, p1=p1)
+    if cut >= 0:
+        line_no = _parse_line_suffix(s, cut, p1)
+        if line_no < 0:
+            return -1
+        clean_end = cut
+    r1 = _try_known_file_ext(s=s, p0=p0, clean_end=clean_end, line_no=line_no, out_clean_end=mut(out_clean_end))
+    if r1 != -2:
+        return r1
+    r2 = _try_special_filename(s=s, p0=p0, clean_end=clean_end, line_no=line_no, out_clean_end=mut(out_clean_end))
+    if r2 != -2:
+        return r2
+    if line_no == 0 and _is_dir_path_range(s, p0, clean_end):
+        out_clean_end[0] = clean_end
+        return 0
+    return -1
+
+
+def _find_last_slash(s, p0, ce) -> int:
+    k = ce - 1
+    while k >= p0:
+        if (int(s[k]) & 255) == 47:
+            return k
+        k = k - 1
+    return -1
+
+
+def _is_known_special_filename(base) -> bool:
+    if len(base) < 2:
+        return False
+    if str_starts_with(base, ".env.") or str_starts_with(base, ".gitconfig.") or str_starts_with(base, ".eslintrc.") or str_starts_with(base, ".prettierrc."):
+        return True
+    names = [
+        ".env", ".gitignore", ".gitattributes", ".gitmodules", ".gitconfig",
+        ".dockerignore", ".editorconfig", ".bashrc", ".bash_profile",
+        ".zshrc", ".zprofile", ".profile", ".vimrc", ".tmux.conf",
+        ".npmrc", ".yarnrc", ".nvmrc", ".python-version", ".node-version",
+        ".prettierrc", ".eslintrc", ".flake8", ".pylintrc", ".htaccess",
+        ".netrc", ".envrc", "Makefile", "Dockerfile", "Containerfile",
+        "Jenkinsfile", "Vagrantfile", "Procfile", "justfile", "Taskfile",
+        "LICENSE", "README", "CHANGELOG", "CODEOWNERS",
+    ]
+    for i in range(len(names)):
+        if base == names[i]:
+            return True
+    return False
+
+
+def _strip_file_scheme(s, u0, u1) -> int:
+    if u1 - u0 > 7 and (int(s[u0]) & 255) == 102 and (int(s[u0 + 1]) & 255) == 105 and (int(s[u0 + 2]) & 255) == 108 and (int(s[u0 + 3]) & 255) == 101:
+        if (int(s[u0 + 4]) & 255) == 58 and (int(s[u0 + 5]) & 255) == 47 and (int(s[u0 + 6]) & 255) == 47:
+            return u0 + 7
+    return u0
+
+
+def _match_link_range(s, i, end, ms) -> bool:
+    rb = _find_byte(s=s, i=i + 1, end=end, b=93)
+    if rb <= i or rb + 1 >= end:
+        return False
+    if (int(s[rb + 1]) & 255) != 40:
+        return False
+    rp = _find_byte(s=s, i=rb + 2, end=end, b=41)
+    if rp < rb + 2:
+        return False
+    ms.lm0 = rb
+    ms.lm1 = rp
+    return True
+
+
+def _try_inline_link_r(s, i, end, pool_sb, ms) -> int:
+    if not _match_link_range(s=s, i=i, end=end, ms=mut(ms)):
+        return -1
+    rb = ms.lm0
+    rp = ms.lm1
+    u0 = _skip_ws_left(s, rb + 2, rp)
+    u1 = _skip_ws_right(s, u0, rp)
+    if _url_is_navigable_range(s, u0, u1):
+        _push_span_range(src=s, t0=i + 1, t1=rb, u0=u0, u1=u1, kind=SPAN_LINK, pool_sb=mut(pool_sb), ms=mut(ms))
+        return rp + 1
+    fp0 = _strip_file_scheme(s, u0, u1)
+    ce_box = [0]
+    ln = _parse_editable_path(s=s, p0=fp0, p1=u1, out_clean_end=mut(ce_box))
+    if ln >= 0:
+        l0 = i + 1
+        t0 = l0 + 1 if (rb - l0 >= 3 and (int(s[l0]) & 255) == 96 and (int(s[rb - 1]) & 255) == 96) else l0
+        t1 = rb - 1 if t0 > l0 else rb
+        _push_span_range_ex(src=s, t0=t0, t1=t1, u0=fp0, u1=ce_box[0], kind=SPAN_FILE, line_no=ln, pool_sb=mut(pool_sb), ms=mut(ms))
+        return rp + 1
+    l0 = i + 1
+    if rb - l0 >= 3 and (int(s[l0]) & 255) == 96 and (int(s[rb - 1]) & 255) == 96:
+        _push_span_range(src=s, t0=l0 + 1, t1=rb - 1, u0=0, u1=0, kind=SPAN_CODE, pool_sb=mut(pool_sb), ms=mut(ms))
+        return rp + 1
+    _push_span_range(src=s, t0=l0, t1=rb, u0=0, u1=0, kind=SPAN_PLAIN, pool_sb=mut(pool_sb), ms=mut(ms))
+    return rp + 1
+
+
+def _try_bare_url_r(s, i, end, pool_sb, ms) -> int:
+    if i > 0 and _is_alnum_byte(int(s[i - 1]) & 255):
+        return -1
+    scheme_len = _starts_with_http(s=s, pos=i, n=end)
+    if scheme_len <= 0:
+        return -1
+    j = i + scheme_len
+    while j < end and not _is_bare_url_stop(s=s, j=j, n=end):
+        j = j + 1
+    end_pos = j
+    while end_pos > i:
+        tb = int(s[end_pos - 1]) & 255
+        if tb == 46 or tb == 44 or tb == 59 or tb == 58:
+            end_pos = end_pos - 1
+        else:
+            break
+    if not _url_is_navigable_range(s, i, end_pos):
+        return -1
+    _flush_plain_ms(pool_sb=mut(pool_sb), ms=mut(ms))
+    toff = sb_len(pool_sb)
+    _push_range_bytes(sb=mut(pool_sb), src=s, r0=i, r1=end_pos)
+    ulen = sb_len(pool_sb) - toff
+    _append_span_ints(ms=mut(ms), kind=SPAN_LINK, toff=toff, tlen=ulen, uoff=toff, ulen=ulen, line_no=0)
+    ms.pstart = sb_len(pool_sb)
+    return end_pos
+
+
+def _file_prefix_blocked(s, i) -> bool:
+    if i <= 0:
+        return False
+    pb = int(s[i - 1]) & 255
+    if _is_path_byte(pb):
+        return True
+    return pb == 58 or pb == 64
+
+
+def _is_file_byte(b) -> bool:
+    if _is_path_byte(b):
+        return True
+    return b == 58 or b == 35
+
+
+def _is_file_tail_byte(b) -> bool:
+    if b == 46 or b == 58:
+        return True
+    return b == 45 or b == 35
+
+
+def _scan_file_end(s, i, end) -> int:
+    j = i
+    while j < end:
+        b = int(s[j]) & 255
+        if _is_file_byte(b):
+            j = j + 1
+        elif b == 76 and j > i and (int(s[j - 1]) & 255) == 35:
+            j = j + 1
+        else:
+            break
+    return j
+
+
+def _trim_file_tail(s, i, end_pos) -> int:
+    while end_pos > i:
+        if _is_file_tail_byte(int(s[end_pos - 1]) & 255):
+            end_pos = end_pos - 1
+        else:
+            break
+    return end_pos
+
+
+def _try_bare_file_r(s, i, end, pool_sb, ms) -> int:
+    if _file_prefix_blocked(s=s, i=i):
+        return -1
+    end_pos = _trim_file_tail(s=s, i=i, end_pos=_scan_file_end(s=s, i=i, end=end))
+    ce_box = [0]
+    ln = _parse_editable_path(s=s, p0=i, p1=end_pos, out_clean_end=mut(ce_box))
+    if ln < 0:
+        return -1
+    _push_span_range_ex(src=s, t0=i, t1=end_pos, u0=i, u1=ce_box[0], kind=SPAN_FILE, line_no=ln, pool_sb=mut(pool_sb), ms=mut(ms))
+    return end_pos
+
+
+def _emit_delim_r(s, i, end, end_idx, dlen, kind, pool_sb, ms) -> int:
+    if end_idx <= i + dlen:
+        return -1
+    _push_span_range(src=s, t0=i + dlen, t1=end_idx, u0=0, u1=0, kind=kind, pool_sb=mut(pool_sb), ms=mut(ms))
+    return end_idx + dlen
+
+
+def _try_code_tick_r(s, i, end, pool_sb, ms) -> int:
+    e1 = _find_byte(s=s, i=i + 1, end=end, b=96)
+    if e1 > i + 1:
+        ce_box = [0]
+        ln = _parse_editable_path(s=s, p0=i + 1, p1=e1, out_clean_end=mut(ce_box))
+        if ln >= 0:
+            _push_span_range_ex(src=s, t0=i + 1, t1=e1, u0=i + 1, u1=ce_box[0], kind=SPAN_FILE, line_no=ln, pool_sb=mut(pool_sb), ms=mut(ms))
+            return e1 + 1
+    return _emit_delim_r(s=s, i=i, end=end, end_idx=e1, dlen=1, kind=SPAN_CODE, pool_sb=mut(pool_sb), ms=mut(ms))
+
+
+def _try_emphasis_r(s, i, end, c, pool_sb, ms) -> int:
+    if c == 42:
+        if i + 3 < end and _eq3(s=s, i=i, b0=42, b1=42, b2=42):
+            e3 = _find_delim3(s=s, i=i + 3, end=end, b0=42, b1=42, b2=42)
+            return _emit_delim_r(s=s, i=i, end=end, end_idx=e3, dlen=3, kind=SPAN_BOLD_ITALIC, pool_sb=mut(pool_sb), ms=mut(ms))
+    if i + 2 >= end:
+        return -1
+    if not _eq2(s=s, i=i, b0=c, b1=c):
+        return -1
+    kind = SPAN_BOLD
+    if c == 126:
+        kind = SPAN_STRIKE
+    e2 = _find_delim2(s=s, i=i + 2, end=end, b0=c, b1=c)
+    return _emit_delim_r(s=s, i=i, end=end, end_idx=e2, dlen=2, kind=kind, pool_sb=mut(pool_sb), ms=mut(ms))
+
+
+def _try_inline_token_r(s, i, end, pool_sb, ms) -> int:
+    c = int(s[i]) & 255
+    if c == 96:
+        return _try_code_tick_r(s=s, i=i, end=end, pool_sb=mut(pool_sb), ms=mut(ms))
+    if c == 42 or c == 95 or c == 126:
+        return _try_emphasis_r(s=s, i=i, end=end, c=c, pool_sb=mut(pool_sb), ms=mut(ms))
+    return -1
+
+
+def _try_inline_secondary_r(s, i, end, pool_sb, ms) -> int:
+    c = int(s[i]) & 255
+    if c == 42 and i + 1 < end and (int(s[i + 1]) & 255) != 32:
+        ea = _find_byte(s=s, i=i + 1, end=end, b=42)
+        return _emit_delim_r(s=s, i=i, end=end, end_idx=ea, dlen=1, kind=SPAN_ITALIC, pool_sb=mut(pool_sb), ms=mut(ms))
+    if c == 91:
+        return _try_inline_link_r(s=s, i=i, end=end, pool_sb=mut(pool_sb), ms=mut(ms))
+    if c == 104 or c == 72:
+        u_res = _try_bare_url_r(s=s, i=i, end=end, pool_sb=mut(pool_sb), ms=mut(ms))
+        if u_res >= 0:
+            return u_res
+    if _is_path_byte(c):
+        return _try_bare_file_r(s=s, i=i, end=end, pool_sb=mut(pool_sb), ms=mut(ms))
+    return -1
+
+
+def _parse_inline_range(src, s_off, s_end, pool_sb, ms) -> void:
+    ms.sp_kind.clear()
+    ms.sp_toff.clear()
+    ms.sp_tlen.clear()
+    ms.sp_uoff.clear()
+    ms.sp_ulen.clear()
+    ms.sp_line.clear()
+    if s_end <= s_off:
+        return
+    sb_clear(mut(pool_sb))
+    ms.pstart = 0
+    i = s_off
+    while i < s_end:
+        c = int(src[i]) & 255
+        if c == 92 and i + 1 < s_end:
+            sb_push_byte(mut(pool_sb), u8(int(src[i + 1]) & 255))
+            i = i + 2
+            continue
+        next_i = _try_inline_token_r(s=src, i=i, end=s_end, pool_sb=mut(pool_sb), ms=mut(ms))
+        if next_i >= 0:
+            i = next_i
+            continue
+        sec_i = _try_inline_secondary_r(s=src, i=i, end=s_end, pool_sb=mut(pool_sb), ms=mut(ms))
+        if sec_i >= 0:
+            i = sec_i
+            continue
+        sb_push_byte(mut(pool_sb), u8(c))
+        i = i + 1
+    _flush_plain_ms(pool_sb=mut(pool_sb), ms=mut(ms))
+
+
+def _measure_range_px(s, start, end, font_px) -> int:
+    i = start
+    total_mpx = 0
+    while i < end:
+        c = int(s[i]) & 255
+        if c == 10:
+            break
+        clen = utf8_char_bytes(c)
+        if i + clen > end:
+            clen = 1
+        total_mpx = total_mpx + char_width_mpx(s=s, byte_pos=i, char_len=clen, font_px=font_px)
+        i = i + clen
+    return (total_mpx + 999) // 1000
+
+
+def _measure_range_mono_px(s, start, end, font_px) -> int:
+    i = start
+    total_mpx = 0
+    while i < end:
+        c = int(s[i]) & 255
+        if c == 10:
+            break
+        clen = utf8_char_bytes(c)
+        if i + clen > end:
+            clen = 1
+        total_mpx = total_mpx + char_width_mono_mpx(clen, font_px)
+        i = i + clen
+    return (total_mpx + 999) // 1000
+
+
+def _find_fit_end(s, pos, n, font_px, avail_w, at_line_start) -> int:
+    cur_mpx = 0
+    last_space_end = -1
+    i = pos
+    while i < n:
+        c = int(s[i]) & 255
+        if c == 10:
+            return i
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        cw = char_width_mpx(s=s, byte_pos=i, char_len=clen, font_px=font_px)
+        next_mpx = cur_mpx + cw
+        next_px = (next_mpx * 102 + 99999) // 100000
+        if next_px > avail_w:
+            if c == 32:
+                return i
+            if last_space_end > pos:
+                return last_space_end
+            if at_line_start == 0:
+                return pos
+            return i if i > pos else pos + clen
+        cur_mpx = next_mpx
+        i = i + clen
+        if c == 32:
+            last_space_end = i
+    return n
+
+
+def _find_fit_end_mono(s, pos, n, font_px, avail_w, at_line_start) -> int:
+    cur_mpx = 0
+    last_space_end = -1
+    i = pos
+    while i < n:
+        c = int(s[i]) & 255
+        if c == 10:
+            return i
+        clen = utf8_char_bytes(c)
+        if i + clen > n:
+            clen = 1
+        cw = char_width_mono_mpx(clen, font_px)
+        next_mpx = cur_mpx + cw
+        next_px = (next_mpx * 102 + 99999) // 100000
+        if next_px > avail_w:
+            if c == 32:
+                return i
+            if last_space_end > pos:
+                return last_space_end
+            if at_line_start == 0:
+                return pos
+            return i if i > pos else pos + clen
+        cur_mpx = next_mpx
+        i = i + clen
+        if c == 32:
+            last_space_end = i
+    return n
+
+
+def _span_color(kind, cfg, theme) -> int:
+    if kind == SPAN_LINK:
+        return theme.link
+    if kind == SPAN_STRIKE:
+        return theme.muted
+    return cfg.base_color
+
+
+def _span_weight(kind, cfg) -> int:
+    if kind == SPAN_BOLD:
+        return WEIGHT_BOLD
+    if kind == SPAN_ITALIC:
+        return WEIGHT_ITALIC
+    if kind == SPAN_BOLD_ITALIC:
+        return WEIGHT_BOLD_ITALIC
+    return cfg.base_weight
+
+
+def _draw_text_seg_r(b, pool_sv, seg_off, seg_len, seg_w, sp_kind, u_off, u_len, ms) -> void:
+    cfg = ms.flow_cfg
+    st = ms.flow_st
+    theme = ms.theme
+    if cfg.do_draw == 0:
+        return
+    if not _is_visible(y0=st.cur_y, y1=st.cur_y + cfg.line_h, clip_y=cfg.clip_y, clip_h=cfg.clip_h):
+        return
+    clr = _span_color(kind=sp_kind, cfg=cfg, theme=theme)
+    wt = _span_weight(kind=sp_kind, cfg=cfg)
+    style = pab_pack_text_style_ex(tier=cfg.tier, weight=wt, align=ALIGN_LEFT, mono=0)
+    fl = CMD_FLAG_INLINE_START if st.cur_x == cfg.x else CMD_FLAG_INLINE_CONT
+    db_text_styled_range_f(
+        b=mut(b), flags=fl, x=st.cur_x, y=st.cur_y, w=seg_w + 4, h=cfg.line_h,
+        color_argb=clr, text=pool_sv, t_off=seg_off, t_len=seg_len, style=style,
+    )
+    if sp_kind == SPAN_LINK and u_len > 0:
+        db_line_h_f(b=mut(b), flags=CMD_FLAG_INLINE_CONT, x=st.cur_x, y=st.cur_y + cfg.line_h - 3, w=seg_w, thick=1, color_argb=theme.link)
+        ly0 = st.cur_y if st.cur_y > cfg.clip_y else cfg.clip_y
+        ly1 = (st.cur_y + cfg.line_h) if (st.cur_y + cfg.line_h) < (cfg.clip_y + cfg.clip_h) else (cfg.clip_y + cfg.clip_h)
+        if ly1 > ly0:
+            db_link_rect_range_f(
+                b=mut(b), flags=CMD_FLAG_INLINE_CONT, x=st.cur_x, y=ly0, w=seg_w, h=ly1 - ly0,
+                url=pool_sv, u_off=u_off, u_len=u_len, link_flags=1,
+            )
+    if sp_kind == SPAN_STRIKE:
+        db_line_h_f(b=mut(b), flags=CMD_FLAG_INLINE_CONT, x=st.cur_x, y=st.cur_y + cfg.line_h // 2, w=seg_w, thick=1, color_argb=theme.muted)
+
+
+def _draw_code_seg_r(b, pool_sv, seg_off, seg_len, seg_w, pill_x, pill_w, ms) -> void:
+    cfg = ms.flow_cfg
+    st = ms.flow_st
+    theme = ms.theme
+    if cfg.do_draw == 0:
+        return
+    if not _is_visible(y0=st.cur_y, y1=st.cur_y + cfg.line_h, clip_y=cfg.clip_y, clip_h=cfg.clip_h):
+        return
+    pill_fl = CMD_FLAG_INLINE_CODE_START if pill_x == cfg.x else CMD_FLAG_INLINE_CODE_CONT
+    db_fill_rect_f(
+        b=mut(b), flags=pill_fl, x=pill_x, y=st.cur_y + 1, w=pill_w, h=cfg.line_h - 2,
+        color_argb=theme.inline_code_bg, radius=4,
+    )
+    style = pab_pack_text_style_ex(tier=cfg.tier, weight=WEIGHT_NORMAL, align=ALIGN_LEFT, mono=1)
+    db_text_styled_range_f(
+        b=mut(b), flags=CMD_FLAG_INLINE_CODE_TEXT, x=pill_x + 2, y=st.cur_y, w=seg_w + 4, h=cfg.line_h,
+        color_argb=theme.code_fg, text=pool_sv, t_off=seg_off, t_len=seg_len, style=style,
+    )
+
+
+def _draw_file_seg_r(b, pool_sv, seg_off, seg_len, seg_w, pill_x, pill_w, u_off, u_len, line_no, ms) -> void:
+    cfg = ms.flow_cfg
+    st = ms.flow_st
+    theme = ms.theme
+    if cfg.do_draw == 0:
+        return
+    if not _is_visible(y0=st.cur_y, y1=st.cur_y + cfg.line_h, clip_y=cfg.clip_y, clip_h=cfg.clip_h):
+        return
+    pill_fl = CMD_FLAG_INLINE_CODE_START if pill_x == cfg.x else CMD_FLAG_INLINE_CODE_CONT
+    db_fill_rect_f(
+        b=mut(b), flags=pill_fl, x=pill_x, y=st.cur_y + 1, w=pill_w, h=cfg.line_h - 2,
+        color_argb=UI_ACCENT_BG, radius=4,
+    )
+    style = pab_pack_text_style_ex(tier=cfg.tier, weight=WEIGHT_NORMAL, align=ALIGN_LEFT, mono=1)
+    db_text_styled_range_f(
+        b=mut(b), flags=CMD_FLAG_INLINE_CODE_TEXT, x=pill_x + 2, y=st.cur_y, w=seg_w + 4, h=cfg.line_h,
+        color_argb=theme.accent, text=pool_sv, t_off=seg_off, t_len=seg_len, style=style,
+    )
+    if u_len > 0:
+        poff = sb_len(ms.file_pool_sb)
+        _push_range_bytes(sb=mut(ms.file_pool_sb), src=pool_sv, r0=u_off, r1=u_off + u_len)
+        plen = sb_len(ms.file_pool_sb) - poff
+        ms.file_hits.append(MdFileHit(
+            x=pill_x, y=st.cur_y + 1, w=pill_w, h=cfg.line_h - 2,
+            path_off=poff, path_len=plen, line_no=line_no,
+        ))
+
+
+def _wrap_advance(ms) -> void:
+    ms.flow_st.cur_x = ms.flow_cfg.x
+    ms.flow_st.cur_y = ms.flow_st.cur_y + ms.flow_cfg.line_h
+    ms.flow_st.wrapped = 1
+
+
+def _skip_leading_spaces(s, pos, end) -> int:
+    p = pos
+    while p < end and (int(s[p]) & 255) == 32:
+        p = p + 1
+    return p
+
+
+def _flow_code_span_r(b, pool_sv, t_off, t_len, is_file, u_off, u_len, line_no, ms) -> void:
+    end = t_off + t_len
+    pos = t_off
+    while pos < end:
+        if ms.flow_st.wrapped == 1 and ms.flow_st.cur_x == ms.flow_cfg.x:
+            pos = _skip_leading_spaces(s=pool_sv, pos=pos, end=end)
+            if pos >= end:
+                break
+        left_gap = 2 if ms.flow_st.cur_x > ms.flow_cfg.x else 0
+        avail_w = (ms.flow_cfg.x + ms.flow_cfg.w) - ms.flow_st.cur_x - left_gap - 4
+        if avail_w <= 0 and ms.flow_st.cur_x > ms.flow_cfg.x:
+            _wrap_advance(ms=mut(ms))
+            continue
+        if avail_w < 12:
+            avail_w = 12
+        at_start = 1 if ms.flow_st.cur_x == ms.flow_cfg.x else 0
+        end_pos = _find_fit_end_mono(s=pool_sv, pos=pos, n=end, font_px=ms.flow_cfg.font_px, avail_w=avail_w, at_line_start=at_start)
+        if end_pos <= pos:
+            _wrap_advance(ms=mut(ms))
+            continue
+        seg_w = _measure_range_mono_px(s=pool_sv, start=pos, end=end_pos, font_px=ms.flow_cfg.font_px)
+        pill_x = ms.flow_st.cur_x + left_gap
+        pill_w = seg_w + 4
+        if is_file != 0:
+            _draw_file_seg_r(
+                b=mut(b), pool_sv=pool_sv, seg_off=pos, seg_len=end_pos - pos,
+                seg_w=seg_w, pill_x=pill_x, pill_w=pill_w,
+                u_off=u_off, u_len=u_len, line_no=line_no, ms=mut(ms),
+            )
+        else:
+            _draw_code_seg_r(b=mut(b), pool_sv=pool_sv, seg_off=pos, seg_len=end_pos - pos, seg_w=seg_w, pill_x=pill_x, pill_w=pill_w, ms=ms)
+        pos = end_pos
+        if pos < end and (int(pool_sv[pos]) & 255) == 10:
+            pos = pos + 1
+        if pos < end:
+            _wrap_advance(ms=mut(ms))
+        else:
+            ms.flow_st.cur_x = pill_x + pill_w + 2
+            ms.flow_st.wrapped = 0
+
+
+def _trim_draw_end(s, pos, end_pos, end) -> int:
+    d = end_pos
+    if end_pos < end:
+        while d > pos and (int(s[d - 1]) & 255) == 32:
+            d = d - 1
+    return d
+
+
+def _advance_text_cursor_r(s, pos, draw_end, end_pos, end, seg_w, ms) -> int:
+    adv_w = seg_w
+    if end_pos == end and draw_end != end_pos:
+        adv_w = _measure_range_px(s=s, start=pos, end=end_pos, font_px=ms.flow_cfg.font_px)
+    nxt = end_pos
+    if nxt < end and (int(s[nxt]) & 255) == 10:
+        nxt = nxt + 1
+    if nxt < end:
+        _wrap_advance(ms=mut(ms))
+    else:
+        ms.flow_st.cur_x = ms.flow_st.cur_x + adv_w
+        ms.flow_st.wrapped = 0
+    return nxt
+
+
+def _flow_text_span_r(b, pool_sv, idx, ms) -> void:
+    t_off = ms.sp_toff[idx]
+    end = t_off + ms.sp_tlen[idx]
+    sp_kind = ms.sp_kind[idx]
+    u_off = ms.sp_uoff[idx]
+    u_len = ms.sp_ulen[idx]
+    pos = t_off
+    while pos < end:
+        if ms.flow_st.wrapped == 1 and ms.flow_st.cur_x == ms.flow_cfg.x:
+            pos = _skip_leading_spaces(s=pool_sv, pos=pos, end=end)
+            if pos >= end:
+                break
+        avail_w = (ms.flow_cfg.x + ms.flow_cfg.w) - ms.flow_st.cur_x
+        if avail_w <= 0 and ms.flow_st.cur_x > ms.flow_cfg.x:
+            _wrap_advance(ms=mut(ms))
+            continue
+        if avail_w < 12:
+            avail_w = 12
+        at_start = 1 if ms.flow_st.cur_x == ms.flow_cfg.x else 0
+        end_pos = _find_fit_end(s=pool_sv, pos=pos, n=end, font_px=ms.flow_cfg.font_px, avail_w=avail_w, at_line_start=at_start)
+        if end_pos <= pos:
+            _wrap_advance(ms=mut(ms))
+            continue
+        draw_end = _trim_draw_end(s=pool_sv, pos=pos, end_pos=end_pos, end=end)
+        seg_w = _measure_range_px(s=pool_sv, start=pos, end=draw_end, font_px=ms.flow_cfg.font_px)
+        _draw_text_seg_r(b=mut(b), pool_sv=pool_sv, seg_off=pos, seg_len=draw_end - pos, seg_w=seg_w, sp_kind=sp_kind, u_off=u_off, u_len=u_len, ms=ms)
+        pos = _advance_text_cursor_r(s=pool_sv, pos=pos, draw_end=draw_end, end_pos=end_pos, end=end, seg_w=seg_w, ms=mut(ms))
+
+
+def _flow_spans(b, pool_sb, ms) -> int:
+    ns = len(ms.sp_kind)
+    if ns == 0:
+        return ms.flow_cfg.y + ms.flow_cfg.line_h
+    pool_sv = sb_view(pool_sb)
+    ms.flow_st.cur_x = ms.flow_cfg.x
+    ms.flow_st.cur_y = ms.flow_cfg.y
+    ms.flow_st.wrapped = 0
+    for i in range(ns):
+        k = ms.sp_kind[i]
+        if k == SPAN_CODE or k == SPAN_FILE:
+            toff = ms.sp_toff[i]
+            tlen = ms.sp_tlen[i]
+            is_f = 1 if k == SPAN_FILE else 0
+            _flow_code_span_r(
+                b=mut(b), pool_sv=pool_sv, t_off=toff, t_len=tlen,
+                is_file=is_f, u_off=ms.sp_uoff[i], u_len=ms.sp_ulen[i],
+                line_no=ms.sp_line[i], ms=mut(ms),
+            )
+        else:
+            _flow_text_span_r(b=mut(b), pool_sv=pool_sv, idx=i, ms=mut(ms))
+    return ms.flow_st.cur_y + ms.flow_cfg.line_h
+
+
+def _is_fence_r(s, ls, le) -> bool:
+    p = _skip_ws_left(s, ls, le)
+    return p + 3 <= le and _eq3(s=s, i=p, b0=96, b1=96, b2=96)
+
+
+def _is_hr_r(s, ls, le) -> bool:
+    p = _skip_ws_left(s, ls, le)
+    e = _skip_ws_right(s, p, le)
+    if e - p < 3:
+        return False
+    ch = int(s[p]) & 255
+    if ch != 45 and ch != 42 and ch != 95:
+        return False
+    cnt = 0
+    for i in range(p, e):
+        b = int(s[i]) & 255
+        if b == ch:
+            cnt = cnt + 1
+        elif b != 32:
+            return False
+    return cnt >= 3
+
+
+def _heading_level_r(s, ls, le) -> int:
+    p = _skip_ws_left(s, ls, le)
+    lvl = 0
+    while p + lvl < le and lvl < 6 and (int(s[p + lvl]) & 255) == 35:
+        lvl = lvl + 1
+    if lvl == 0:
+        return 0
+    if p + lvl < le and (int(s[p + lvl]) & 255) != 32:
+        return 0
+    return lvl
+
+
+def _is_quote_r(s, ls, le) -> bool:
+    p = _skip_ws_left(s, ls, le)
+    return p < le and (int(s[p]) & 255) == 62
+
+
+def _quote_content_start(s, ls, le) -> int:
+    p = _skip_ws_left(s, ls, le)
+    if p >= le or (int(s[p]) & 255) != 62:
+        return p
+    pos = p + 1
+    if pos < le and (int(s[pos]) & 255) == 32:
+        pos = pos + 1
+    return pos
+
+
+def _count_leading_spaces_r(s, ls, le) -> int:
+    p = ls
+    while p < le and (int(s[p]) & 255) == 32:
+        p = p + 1
+    return p - ls
+
+
+def _list_bullet_kind_r(s, p, le) -> int:
+    n = le - p
+    if n < 2:
+        return 0
+    c0 = int(s[p]) & 255
+    c1 = int(s[p + 1]) & 255
+    if c1 != 32:
+        return 0
+    if c0 != 45 and c0 != 42 and c0 != 43:
+        return 0
+    if n < 6:
+        return 1
+    if (int(s[p + 2]) & 255) != 91 or (int(s[p + 4]) & 255) != 93 or (int(s[p + 5]) & 255) != 32:
+        return 1
+    chk = int(s[p + 3]) & 255
+    if chk == 32:
+        return 2
+    if chk == 120 or chk == 88:
+        return 3
+    return 1
+
+
+def _ordered_dot_pos_r(s, p, le) -> int:
+    i = p
+    while i < le and (int(s[i]) & 255) >= 48 and (int(s[i]) & 255) <= 57:
+        i = i + 1
+    if i == p or i + 1 >= le:
+        return -1
+    if (int(s[i]) & 255) == 46 and (int(s[i + 1]) & 255) == 32:
+        return i
+    return -1
+
+
+def _is_list_r(s, ls, le) -> bool:
+    sp = _count_leading_spaces_r(s, ls, le)
+    p = ls + sp
+    if _list_bullet_kind_r(s, p, le) > 0:
+        return True
+    return _ordered_dot_pos_r(s, p, le) > p
+
+
+def _has_pipe_r(s, ls, le) -> bool:
+    return _find_byte(s=s, i=ls, end=le, b=124) >= 0
+
+
+def _is_table_sep_r(s, ls, le) -> bool:
+    p = _skip_ws_left(s, ls, le)
+    e = _skip_ws_right(s, p, le)
+    if e - p < 3:
+        return False
+    has_pipe = 0
+    dashes = 0
+    for i in range(p, e):
+        c = int(s[i]) & 255
+        if c == 124:
+            has_pipe = 1
+        elif c == 45:
+            dashes = dashes + 1
+        elif c != 58 and c != 32:
+            return False
+    return has_pipe == 1 and dashes >= 3
+
+
+def _is_table_start_idx(src, ms, idx) -> bool:
+    if idx + 1 >= len(ms.line_starts):
+        return False
+    if not _has_pipe_r(src, ms.line_starts[idx], ms.line_ends[idx]):
+        return False
+    return _is_table_sep_r(src, ms.line_starts[idx + 1], ms.line_ends[idx + 1])
+
+
+def _is_block_boundary_idx(src, ms, idx) -> bool:
+    ls = ms.line_starts[idx]
+    le = ms.line_ends[idx]
+    p = _skip_ws_left(src, ls, le)
+    if p >= le:
+        return True
+    if _is_fence_r(src, ls, le) or _is_hr_r(src, ls, le) or _heading_level_r(src, ls, le) > 0:
+        return True
+    if _is_quote_r(src, ls, le) or _is_list_r(src, ls, le):
+        return True
+    return _is_table_start_idx(src, ms, idx)
+
+
+def _count_code_line_wraps(src, cs, ce, inner_w) -> int:
+    if cs >= ce:
+        return 1
+    rows = 0
+    pos = cs
+    while pos < ce and rows < 256:
+        end_pos = _find_fit_end_mono(s=src, pos=pos, n=ce, font_px=12, avail_w=inner_w, at_line_start=1)
+        if end_pos <= pos:
+            break
+        rows = rows + 1
+        pos = end_pos
+        if pos < ce and (int(src[pos]) & 255) == 10:
+            pos = pos + 1
+    return rows if rows > 0 else 1
+
+
+def _count_code_rows_r(src, ms, code_start, code_end, inner_w) -> int:
+    total_rows = 0
+    for k in range(code_start, code_end):
+        total_rows = total_rows + _count_code_line_wraps(src=src, cs=ms.line_starts[k], ce=ms.line_ends[k], inner_w=inner_w)
+    return total_rows if total_rows > 0 else 1
+
+
+def _draw_code_line_wrapped_r(b, src, cs, ce, ly_start, inner_w, box, theme) -> int:
+    cstyle = pab_pack_text_style_ex(tier=0, weight=WEIGHT_NORMAL, align=ALIGN_LEFT, mono=1)
+    if cs >= ce:
+        return ly_start + 18
+    ly = ly_start
+    pos = cs
+    rows = 0
+    while pos < ce and rows < 256:
+        end_pos = _find_fit_end_mono(s=src, pos=pos, n=ce, font_px=12, avail_w=inner_w, at_line_start=1)
+        if end_pos <= pos:
+            break
+        if _is_visible(y0=ly, y1=ly + 18, clip_y=box.clip_y, clip_h=box.clip_h):
+            db_text_styled_range_f(
+                b=mut(b), flags=0, x=box.x + 12, y=ly, w=inner_w, h=18,
+                color_argb=theme.code_fg, text=src, t_off=pos, t_len=end_pos - pos, style=cstyle,
+            )
+        ly = ly + 18
+        rows = rows + 1
+        pos = end_pos
+        if pos < ce and (int(src[pos]) & 255) == 10:
+            pos = pos + 1
+    return ly if rows > 0 else ly_start + 18
+
+
+def _push_code_lines_r(code_pool_sb, src, ms, code_start, code_end) -> int:
+    off = sb_len(code_pool_sb)
+    for k in range(code_start, code_end):
+        if k > code_start:
+            sb_push_byte(mut(code_pool_sb), 10)
+        _push_range_bytes(sb=mut(code_pool_sb), src=src, r0=ms.line_starts[k], r1=ms.line_ends[k])
+    return sb_len(code_pool_sb) - off
+
+
+def _draw_code_header_r(b, ms, y0, hdr_h, lang_off, lang_len, src, code_start, code_end, out_hits, code_pool_sb) -> void:
+    box = ms.sub_box
+    theme = ms.theme
+    db_line_h(b=mut(b), x=box.x + 1, y=y0 + hdr_h, w=box.w - 2, thick=1, color_argb=theme.code_border)
+    lang_w = box.w - 72
+    if lang_w < 20:
+        lang_w = 20
+    lstyle = pab_pack_text_style_ex(tier=0, weight=WEIGHT_BOLD, align=ALIGN_LEFT, mono=1)
+    if lang_len > 0:
+        db_text_styled_range_f(
+            b=mut(b), flags=0, x=box.x + 12, y=y0 + 4, w=lang_w, h=16,
+            color_argb=theme.muted, text=src, t_off=lang_off, t_len=lang_len, style=lstyle,
+        )
+    else:
+        db_text_styled(b=mut(b), x=box.x + 12, y=y0 + 4, w=lang_w, h=16, color_argb=theme.muted, text="code", style=lstyle)
+    bw = 46
+    bh = 18
+    bx = box.x + box.w - 54
+    by = y0 + 3
+    db_fill_rect(b=mut(b), x=bx, y=by, w=bw, h=bh, color_argb=theme.table_hdr_bg, radius=4)
+    db_stroke_rect(b=mut(b), x=bx, y=by, w=bw, h=bh, color_argb=theme.code_border, stroke_w=1)
+    bstyle = pab_pack_text_style_ex(tier=0, weight=WEIGHT_BOLD, align=ALIGN_CENTER, mono=0)
+    db_text_styled(b=mut(b), x=bx, y=by + 2, w=bw, h=14, color_argb=theme.accent, text="Copy", style=bstyle)
+    if _is_visible(y0=by, y1=by + bh, clip_y=box.clip_y, clip_h=box.clip_h):
+        off = sb_len(code_pool_sb)
+        clen = _push_code_lines_r(code_pool_sb=mut(code_pool_sb), src=src, ms=ms, code_start=code_start, code_end=code_end)
+        out_hits.append(MdCodeHit(x=bx, y=by, w=bw, h=bh, code_off=off, code_len=clen))
+
+
+def _render_code_block_ms(b, src, out_hits, code_pool_sb, ms) -> int:
+    start_idx = ms.cur_idx
+    y0 = ms.sub_box.y
+    hls = ms.line_starts[start_idx]
+    hle = ms.line_ends[start_idx]
+    hp = _skip_ws_left(src, hls, hle)
+    l0 = _skip_ws_left(src, hp + 3, hle)
+    l1 = _skip_ws_right(src, l0, hle)
+    code_start = start_idx + 1
+    code_end = code_start
+    nl = len(ms.line_starts)
+    found_close = 0
+    while code_end < nl:
+        if _is_fence_r(src, ms.line_starts[code_end], ms.line_ends[code_end]):
+            found_close = 1
+            break
+        code_end = code_end + 1
+    ms.cur_idx = (code_end + 1) if found_close != 0 else code_end
+    hdr_h = 24
+    inner_w = ms.sub_box.w - 24
+    if inner_w < 40:
+        inner_w = 40
+    total_rows = _count_code_rows_r(src=src, ms=ms, code_start=code_start, code_end=code_end, inner_w=inner_w)
+    block_h = hdr_h + 16 + total_rows * 18
+    vis = ms.sub_box.do_draw == 1 and _is_visible(y0=y0, y1=y0 + block_h, clip_y=ms.sub_box.clip_y, clip_h=ms.sub_box.clip_h)
+    if not vis:
+        return y0 + block_h + 8
+    db_fill_rect(b=mut(b), x=ms.sub_box.x, y=y0, w=ms.sub_box.w, h=block_h, color_argb=ms.theme.code_bg, radius=6)
+    db_stroke_rect(b=mut(b), x=ms.sub_box.x, y=y0, w=ms.sub_box.w, h=block_h, color_argb=ms.theme.code_border, stroke_w=1)
+    _draw_code_header_r(
+        b=mut(b), ms=ms, y0=y0, hdr_h=hdr_h, lang_off=l0, lang_len=l1 - l0,
+        src=src, code_start=code_start, code_end=code_end,
+        out_hits=mut(out_hits), code_pool_sb=mut(code_pool_sb),
+    )
+    ly = y0 + hdr_h + 8
+    for k in range(code_start, code_end):
+        ly = _draw_code_line_wrapped_r(
+            b=mut(b), src=src, cs=ms.line_starts[k], ce=ms.line_ends[k],
+            ly_start=ly, inner_w=inner_w, box=ms.sub_box, theme=ms.theme,
+        )
+    return y0 + block_h + 8
+
+
+def _set_flow_box(cfg, box, x, y, w, do_draw) -> void:
+    cfg.x = x
+    cfg.y = y
+    cfg.w = w
+    cfg.clip_y = box.clip_y
+    cfg.clip_h = box.clip_h
+    cfg.do_draw = do_draw
+
+
+def _set_flow_style(cfg, font_px, tier, line_h, clr, wt) -> void:
+    cfg.font_px = font_px
+    cfg.tier = tier
+    cfg.line_h = line_h
+    cfg.base_color = clr
+    cfg.base_weight = wt
+
+
+def _render_heading_ms(b, src, pool_sb, ms) -> int:
+    idx = ms.cur_idx
+    ls = ms.line_starts[idx]
+    le = ms.line_ends[idx]
+    ms.cur_idx = idx + 1
+    p = _skip_ws_left(src, ls, le)
+    lvl = _heading_level_r(src, ls, le)
+    hs = _skip_ws_left(src, p + lvl, le)
+    he = _skip_ws_right(src, hs, le)
+    font_px = 14
+    tier = 1
+    line_h = 22
+    clr = ms.theme.heading
+    if lvl == 1:
+        font_px = 20
+        tier = 3
+        line_h = 28
+    elif lvl == 2:
+        font_px = 16
+        tier = 2
+        line_h = 24
+        clr = ms.theme.accent
+    y0 = ms.sub_box.y + 4
+    _parse_inline_range(src=src, s_off=hs, s_end=he, pool_sb=mut(pool_sb), ms=mut(ms))
+    _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=ms.sub_box.x, y=y0, w=ms.sub_box.w, do_draw=ms.sub_box.do_draw)
+    _set_flow_style(cfg=mut(ms.flow_cfg), font_px=font_px, tier=tier, line_h=line_h, clr=clr, wt=WEIGHT_BOLD)
+    end_y = _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms))
+    if lvl == 1:
+        rule_y = end_y + 3
+        if ms.sub_box.do_draw == 1 and _is_visible(y0=rule_y, y1=rule_y + 2, clip_y=ms.sub_box.clip_y, clip_h=ms.sub_box.clip_h):
+            db_line_h(b=mut(b), x=ms.sub_box.x, y=rule_y, w=ms.sub_box.w, thick=1, color_argb=ms.theme.rule)
+        return rule_y + 7
+    return end_y + 4
+
+
+def _quote_bar_color_r(src, p, le, theme) -> int:
+    if p + 3 <= le and _eq3(s=src, i=p, b0=91, b1=33, b2=87):
+        return theme.amber
+    if p + 3 <= le and _eq3(s=src, i=p, b0=91, b1=33, b2=67):
+        return theme.amber
+    if p + 3 <= le and _eq3(s=src, i=p, b0=91, b1=33, b2=84):
+        return theme.green
+    return theme.quote_bar
+
+
+def _quote_body_flow_ms(b, src, q_start, q_end, pool_sb, para_sb, ms) -> int:
+    cy = ms.sub_box.y
+    i = q_start
+    while i < q_end:
+        ls0 = _quote_content_start(src, ms.line_starts[i], ms.line_ends[i])
+        le0 = ms.line_ends[i]
+        qt0 = _skip_ws_left(src, ls0, le0)
+        qt1 = _skip_ws_right(src, qt0, le0)
+        if qt1 <= qt0:
+            cy = cy + 6
+            i = i + 1
+            continue
+        first_i = i
+        i = i + 1
+        multi = 0
+        while i < q_end:
+            lsn = _quote_content_start(src, ms.line_starts[i], ms.line_ends[i])
+            len_ = ms.line_ends[i]
+            n0 = _skip_ws_left(src, lsn, len_)
+            n1 = _skip_ws_right(src, n0, len_)
+            if n1 <= n0:
+                break
+            if multi == 0:
+                sb_clear(mut(para_sb))
+                _push_range_bytes(sb=mut(para_sb), src=src, r0=qt0, r1=qt1)
+                multi = 1
+            sb_push_byte(mut(para_sb), 32)
+            _push_range_bytes(sb=mut(para_sb), src=src, r0=n0, r1=n1)
+            i = i + 1
+        if multi == 0:
+            _parse_inline_range(src=src, s_off=qt0, s_end=qt1, pool_sb=mut(pool_sb), ms=mut(ms))
+        else:
+            para_sv = sb_view(para_sb)
+            _parse_inline_range(src=para_sv, s_off=0, s_end=len(para_sv), pool_sb=mut(pool_sb), ms=mut(ms))
+        _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=ms.sub_box.x, y=cy, w=ms.sub_box.w, do_draw=ms.sub_box.do_draw)
+        _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=21, clr=ms.theme.text, wt=WEIGHT_NORMAL)
+        cy = _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms))
+        if i < q_end and first_i >= 0:
+            cy = cy + 4
+    return cy
+
+
+def _render_blockquote_ms(b, src, pool_sb, para_sb, ms) -> int:
+    q_start = ms.cur_idx
+    cur = q_start
+    nl = len(ms.line_starts)
+    while cur < nl:
+        if not _is_quote_r(src, ms.line_starts[cur], ms.line_ends[cur]):
+            break
+        cur = cur + 1
+    ms.cur_idx = cur
+    bar_clr = ms.theme.quote_bar
+    if cur > q_start:
+        qs = _quote_content_start(src, ms.line_starts[q_start], ms.line_ends[q_start])
+        qp = _skip_ws_left(src, qs, ms.line_ends[q_start])
+        bar_clr = _quote_bar_color_r(src=src, p=qp, le=ms.line_ends[q_start], theme=ms.theme)
+    orig_x = ms.sub_box.x
+    orig_y = ms.sub_box.y
+    orig_w = ms.sub_box.w
+    orig_draw = ms.sub_box.do_draw
+    inner_x = orig_x + 14
+    inner_w = orig_w - 22
+    if inner_w < 40:
+        inner_w = 40
+    y0 = orig_y + 2
+    ms.sub_box.x = inner_x
+    ms.sub_box.y = y0 + 6
+    ms.sub_box.w = inner_w
+    ms.sub_box.do_draw = 0
+    end_inner_y = _quote_body_flow_ms(b=mut(b), src=src, q_start=q_start, q_end=cur, pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms))
+    quote_h = (end_inner_y - (y0 + 6)) + 12
+    if quote_h < 28:
+        quote_h = 28
+    if orig_draw == 1 and _is_visible(y0=y0, y1=y0 + quote_h, clip_y=ms.sub_box.clip_y, clip_h=ms.sub_box.clip_h):
+        db_fill_rect(b=mut(b), x=orig_x, y=y0, w=orig_w, h=quote_h, color_argb=ms.theme.quote_bg, radius=4)
+        db_fill_rect(b=mut(b), x=orig_x, y=y0, w=3, h=quote_h, color_argb=bar_clr, radius=2)
+        ms.sub_box.do_draw = 1
+        _ = _quote_body_flow_ms(b=mut(b), src=src, q_start=q_start, q_end=cur, pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms))
+    ms.sub_box.x = orig_x
+    ms.sub_box.y = orig_y
+    ms.sub_box.w = orig_w
+    ms.sub_box.do_draw = orig_draw
+    return y0 + quote_h + 6
+
+
+def _render_list_item_ms(b, src, pool_sb, ms) -> int:
+    idx = ms.cur_idx
+    ls = ms.line_starts[idx]
+    le = ms.line_ends[idx]
+    ms.cur_idx = idx + 1
+    sp = _count_leading_spaces_r(src, ls, le)
+    indent_lvl = sp // 2
+    if indent_lvl > 4:
+        indent_lvl = 4
+    indent_px = indent_lvl * 16
+    p = ls + sp
+    bkind = _list_bullet_kind_r(src, p, le)
+    y0 = ms.sub_box.y
+    if bkind > 0:
+        txt_off = 2 if bkind == 1 else 6
+        bs = _skip_ws_left(src, p + txt_off, le)
+        tx = ms.sub_box.x + indent_px + 20
+        tw = ms.sub_box.w - indent_px - 20
+        if tw < 40:
+            tw = 40
+        if ms.sub_box.do_draw == 1 and _is_visible(y0=y0, y1=y0 + 21, clip_y=ms.sub_box.clip_y, clip_h=ms.sub_box.clip_h):
+            if bkind == 1:
+                db_fill_rect(b=mut(b), x=ms.sub_box.x + indent_px + 6, y=y0 + 8, w=5, h=5, color_argb=ms.theme.accent, radius=2)
+            elif bkind == 2:
+                db_stroke_rect(b=mut(b), x=ms.sub_box.x + indent_px + 2, y=y0 + 4, w=12, h=12, color_argb=ms.theme.muted, stroke_w=1)
+            else:
+                db_fill_rect(b=mut(b), x=ms.sub_box.x + indent_px + 2, y=y0 + 4, w=12, h=12, color_argb=ms.theme.green, radius=2)
+                db_stroke_rect(b=mut(b), x=ms.sub_box.x + indent_px + 2, y=y0 + 4, w=12, h=12, color_argb=ms.theme.accent, stroke_w=1)
+        _parse_inline_range(src=src, s_off=bs, s_end=le, pool_sb=mut(pool_sb), ms=mut(ms))
+        _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=tx, y=y0, w=tw, do_draw=ms.sub_box.do_draw)
+        _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=21, clr=ms.theme.text, wt=WEIGHT_NORMAL)
+        return _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms)) + 3
+    dot_pos = _ordered_dot_pos_r(src, p, le)
+    plen = (dot_pos + 1) - p
+    pw = _measure_range_px(s=src, start=p, end=p + plen, font_px=14) + 6
+    hang_w = pw if pw >= 22 else 22
+    bs = _skip_ws_left(src, dot_pos + 2, le)
+    if ms.sub_box.do_draw == 1 and _is_visible(y0=y0, y1=y0 + 21, clip_y=ms.sub_box.clip_y, clip_h=ms.sub_box.clip_h):
+        pstyle = pab_pack_text_style_ex(tier=1, weight=WEIGHT_BOLD, align=ALIGN_LEFT, mono=0)
+        db_text_styled_range_f(
+            b=mut(b), flags=0, x=ms.sub_box.x + indent_px, y=y0, w=hang_w, h=21,
+            color_argb=ms.theme.accent, text=src, t_off=p, t_len=plen, style=pstyle,
+        )
+    tx = ms.sub_box.x + indent_px + hang_w
+    tw = ms.sub_box.w - indent_px - hang_w
+    if tw < 40:
+        tw = 40
+    _parse_inline_range(src=src, s_off=bs, s_end=le, pool_sb=mut(pool_sb), ms=mut(ms))
+    _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=tx, y=y0, w=tw, do_draw=ms.sub_box.do_draw)
+    _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=21, clr=ms.theme.text, wt=WEIGHT_NORMAL)
+    return _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms)) + 3
+
+
+def _split_pipe_parts(src, ls, le, starts, ends) -> void:
+    starts.clear()
+    ends.clear()
+    cs = _skip_ws_left(src, ls, le)
+    ce = _skip_ws_right(src, cs, le)
+    if ce > cs and (int(src[cs]) & 255) == 124:
+        cs = cs + 1
+    if ce > cs and (int(src[ce - 1]) & 255) == 124:
+        ce = ce - 1
+    ps = cs
+    for i in range(cs, ce):
+        if (int(src[i]) & 255) == 124:
+            starts.append(ps)
+            ends.append(i)
+            ps = i + 1
+    starts.append(ps)
+    ends.append(ce)
+
+
+def _fill_equal_cols(x, w, num_cols, col_x, col_w) -> void:
+    col_x.clear()
+    col_w.clear()
+    avail = w if w > 0 else 0
+    used = 0
+    cx = x
+    for i in range(num_cols):
+        cw = avail // num_cols
+        if i == num_cols - 1:
+            cw = avail - used
+        used = used + cw
+        col_x.append(cx)
+        col_w.append(cw)
+        cx = cx + cw
+
+
+def _measure_tbl_row_ms(b, src, ls, le, is_hdr, pool_sb, ms) -> int:
+    max_h = 20
+    wt = WEIGHT_BOLD if is_hdr else WEIGHT_NORMAL
+    clr = ms.theme.heading if is_hdr else ms.theme.text
+    _split_pipe_parts(src=src, ls=ls, le=le, starts=mut(ms.part_starts), ends=mut(ms.part_ends))
+    nc = ms.tbl_box.num_cols
+    np = len(ms.part_starts)
+    for c in range(nc):
+        cx = ms.col_x[c]
+        cw_full = ms.col_w[c]
+        cw = cw_full - 16
+        if cw < 20:
+            cw = 20
+        if c < np:
+            cs = _skip_ws_left(src, ms.part_starts[c], ms.part_ends[c])
+            ce = _skip_ws_right(src, cs, ms.part_ends[c])
+            _parse_inline_range(src=src, s_off=cs, s_end=ce, pool_sb=mut(pool_sb), ms=mut(ms))
+        else:
+            ms.sp_kind.clear()
+        _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=cx + 8, y=0, w=cw, do_draw=0)
+        _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=20, clr=clr, wt=wt)
+        ch = _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms))
+        if ch > max_h:
+            max_h = ch
+    return max_h + 12
+
+
+def _draw_tbl_row_ms(b, src, ls, le, row_y, row_h, is_hdr, pool_sb, ms) -> void:
+    tbox = ms.tbl_box
+    theme = ms.theme
+    if tbox.do_draw == 0:
+        return
+    if not _is_visible(y0=row_y, y1=row_y + row_h, clip_y=tbox.clip_y, clip_h=tbox.clip_h):
+        return
+    if is_hdr:
+        db_fill_rect(b=mut(b), x=tbox.x, y=row_y, w=tbox.w, h=row_h, color_argb=theme.table_hdr_bg, radius=0)
+        db_line_h(b=mut(b), x=tbox.x, y=row_y, w=tbox.w, thick=1, color_argb=theme.table_border)
+    db_line_h(b=mut(b), x=tbox.x, y=row_y + row_h - 1, w=tbox.w, thick=1, color_argb=theme.table_border)
+    wt = WEIGHT_BOLD if is_hdr else WEIGHT_NORMAL
+    clr = theme.heading if is_hdr else theme.text
+    _split_pipe_parts(src=src, ls=ls, le=le, starts=mut(ms.part_starts), ends=mut(ms.part_ends))
+    nc = tbox.num_cols
+    np = len(ms.part_starts)
+    for c in range(nc):
+        rx = ms.col_x[c]
+        rw = ms.col_w[c]
+        db_fill_rect(b=mut(b), x=rx, y=row_y, w=1, h=row_h, color_argb=theme.table_border, radius=0)
+        cw = rw - 16
+        if cw < 20:
+            cw = 20
+        if c < np:
+            cs = _skip_ws_left(src, ms.part_starts[c], ms.part_ends[c])
+            ce = _skip_ws_right(src, cs, ms.part_ends[c])
+            _parse_inline_range(src=src, s_off=cs, s_end=ce, pool_sb=mut(pool_sb), ms=mut(ms))
+            _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=rx + 8, y=row_y + 6, w=cw, do_draw=1)
+            _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=20, clr=clr, wt=wt)
+            _ = _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms))
+    db_fill_rect(b=mut(b), x=tbox.x + tbox.w - 1, y=row_y, w=1, h=row_h, color_argb=theme.table_border, radius=0)
+
+
+def _render_table_ms(b, src, pool_sb, ms) -> int:
+    start = ms.cur_idx
+    hls = ms.line_starts[start]
+    hle = ms.line_ends[start]
+    _split_pipe_parts(src=src, ls=hls, le=hle, starts=mut(ms.part_starts), ends=mut(ms.part_ends))
+    num_cols = len(ms.part_starts) if len(ms.part_starts) > 0 else 1
+    cur = start + 2
+    nl = len(ms.line_starts)
+    while cur < nl:
+        cls = ms.line_starts[cur]
+        cle = ms.line_ends[cur]
+        cp = _skip_ws_left(src, cls, cle)
+        if cp >= cle or not _has_pipe_r(src, cp, cle):
+            break
+        if _is_fence_r(src, cls, cle) or _heading_level_r(src, cls, cle) > 0 or _is_quote_r(src, cls, cle):
+            break
+        cur = cur + 1
+    ms.cur_idx = cur
+    _fill_equal_cols(x=ms.sub_box.x, w=ms.sub_box.w, num_cols=num_cols, col_x=mut(ms.col_x), col_w=mut(ms.col_w))
+    ms.tbl_box.x = ms.sub_box.x
+    ms.tbl_box.y = ms.sub_box.y + 4
+    ms.tbl_box.w = ms.sub_box.w
+    ms.tbl_box.clip_y = ms.sub_box.clip_y
+    ms.tbl_box.clip_h = ms.sub_box.clip_h
+    ms.tbl_box.do_draw = ms.sub_box.do_draw
+    ms.tbl_box.num_cols = num_cols
+    row_y = ms.tbl_box.y
+    row_h = _measure_tbl_row_ms(b=mut(b), src=src, ls=hls, le=hle, is_hdr=True, pool_sb=mut(pool_sb), ms=mut(ms))
+    _draw_tbl_row_ms(b=mut(b), src=src, ls=hls, le=hle, row_y=row_y, row_h=row_h, is_hdr=True, pool_sb=mut(pool_sb), ms=mut(ms))
+    row_y = row_y + row_h
+    for r in range(start + 2, cur):
+        rls = ms.line_starts[r]
+        rle = ms.line_ends[r]
+        rh = _measure_tbl_row_ms(b=mut(b), src=src, ls=rls, le=rle, is_hdr=False, pool_sb=mut(pool_sb), ms=mut(ms))
+        _draw_tbl_row_ms(b=mut(b), src=src, ls=rls, le=rle, row_y=row_y, row_h=rh, is_hdr=False, pool_sb=mut(pool_sb), ms=mut(ms))
+        row_y = row_y + rh
+    return row_y + 8
+
+
+def _render_paragraph_ms(b, src, pool_sb, para_sb, ms) -> int:
+    p_start = ms.cur_idx
+    cur = p_start
+    nl = len(ms.line_starts)
+    first = 1
+    while cur < nl:
+        if first == 0 and _is_block_boundary_idx(src=src, ms=ms, idx=cur):
+            break
+        first = 0
+        cur = cur + 1
+    ms.cur_idx = cur
+    if cur == p_start + 1:
+        ps = _skip_ws_left(src, ms.line_starts[p_start], ms.line_ends[p_start])
+        pe = _skip_ws_right(src, ps, ms.line_ends[p_start])
+        _parse_inline_range(src=src, s_off=ps, s_end=pe, pool_sb=mut(pool_sb), ms=mut(ms))
+    else:
+        sb_clear(mut(para_sb))
+        for k in range(p_start, cur):
+            ls = _skip_ws_left(src, ms.line_starts[k], ms.line_ends[k])
+            le = _skip_ws_right(src, ls, ms.line_ends[k])
+            if k > p_start:
+                sb_push_byte(mut(para_sb), 32)
+            _push_range_bytes(sb=mut(para_sb), src=src, r0=ls, r1=le)
+        para_sv = sb_view(para_sb)
+        _parse_inline_range(src=para_sv, s_off=0, s_end=len(para_sv), pool_sb=mut(pool_sb), ms=mut(ms))
+    _set_flow_box(cfg=mut(ms.flow_cfg), box=ms.sub_box, x=ms.sub_box.x, y=ms.sub_box.y, w=ms.sub_box.w, do_draw=ms.sub_box.do_draw)
+    _set_flow_style(cfg=mut(ms.flow_cfg), font_px=14, tier=1, line_h=21, clr=ms.theme.text, wt=WEIGHT_NORMAL)
+    return _flow_spans(b=mut(b), pool_sb=pool_sb, ms=mut(ms)) + 6
+
+
+def _split_lines_into(src, starts, ends) -> void:
+    starts.clear()
+    ends.clear()
+    n = len(src)
+    if n == 0:
+        return
+    pos = 0
+    while pos < n:
+        end = _find_byte(s=src, i=pos, end=n, b=10)
+        if end < 0:
+            end = n
+        le = end
+        if le > pos and (int(src[le - 1]) & 255) == 13:
+            le = le - 1
+        starts.append(pos)
+        ends.append(le)
+        if end == n:
+            break
+        pos = end + 1
+    if (int(src[n - 1]) & 255) == 10:
+        starts.append(n)
+        ends.append(n)
+
+
+def md_render_ms_ex(b, src, out_hits, code_pool_sb, out_file_hits, file_pool_sb, pool_sb, para_sb, ms) -> int:
+    ms.file_hits.clear()
+    sb_clear(mut(ms.file_pool_sb))
+    end_y = md_render_ms(
+        b=mut(b), src=src, out_hits=mut(out_hits), code_pool_sb=mut(code_pool_sb),
+        pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms),
+    )
+    if ms.sub_box.do_draw != 0 and len(ms.file_hits) > 0:
+        ms_fp = sb_view(ms.file_pool_sb)
+        for fi in range(len(ms.file_hits)):
+            fh = ms.file_hits[fi]
+            poff = sb_len(file_pool_sb)
+            _push_range_bytes(sb=mut(file_pool_sb), src=ms_fp, r0=fh.path_off, r1=fh.path_off + fh.path_len)
+            plen = sb_len(file_pool_sb) - poff
+            out_file_hits.append(MdFileHit(
+                x=fh.x, y=fh.y, w=fh.w, h=fh.h,
+                path_off=poff, path_len=plen, line_no=fh.line_no,
+            ))
+    return end_y
+
+
+def md_render_ms(b, src, out_hits, code_pool_sb, pool_sb, para_sb, ms) -> int:
+    ms.file_hits.clear()
+    sb_clear(mut(ms.file_pool_sb))
+    x = ms.sub_box.x
+    y = ms.sub_box.y
+    w = ms.sub_box.w
+    clip_y = ms.sub_box.clip_y
+    clip_h = ms.sub_box.clip_h
+    do_draw = ms.sub_box.do_draw
+    if len(src) == 0:
+        return y
+    _split_lines_into(src=src, starts=mut(ms.line_starts), ends=mut(ms.line_ends))
+    nl = len(ms.line_starts)
+    ms.cur_idx = 0
+    cur_y = y
+    while ms.cur_idx < nl:
+        idx = ms.cur_idx
+        ls = ms.line_starts[idx]
+        le = ms.line_ends[idx]
+        tp = _skip_ws_left(src, ls, le)
+        ms.sub_box.y = cur_y
+        if tp >= le:
+            cur_y = cur_y + 6
+            ms.cur_idx = idx + 1
+        elif _is_fence_r(src, ls, le):
+            cur_y = _render_code_block_ms(b=mut(b), src=src, out_hits=mut(out_hits), code_pool_sb=mut(code_pool_sb), ms=mut(ms))
+        elif _is_hr_r(src, ls, le):
+            if do_draw == 1 and _is_visible(y0=cur_y, y1=cur_y + 14, clip_y=clip_y, clip_h=clip_h):
+                db_line_h(b=mut(b), x=x, y=cur_y + 6, w=w, thick=1, color_argb=ms.theme.rule)
+            cur_y = cur_y + 14
+            ms.cur_idx = idx + 1
+        elif _heading_level_r(src, ls, le) > 0:
+            cur_y = _render_heading_ms(b=mut(b), src=src, pool_sb=mut(pool_sb), ms=mut(ms))
+        elif _is_quote_r(src, ls, le):
+            cur_y = _render_blockquote_ms(b=mut(b), src=src, pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms))
+        elif _is_list_r(src, ls, le):
+            cur_y = _render_list_item_ms(b=mut(b), src=src, pool_sb=mut(pool_sb), ms=mut(ms))
+        elif _is_table_start_idx(src, ms, idx):
+            cur_y = _render_table_ms(b=mut(b), src=src, pool_sb=mut(pool_sb), ms=mut(ms))
+        else:
+            cur_y = _render_paragraph_ms(b=mut(b), src=src, pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms))
+    return cur_y
+
+
+def md_render_pooled(b, src, box, theme, out_hits, code_pool_sb, pool_sb, para_sb) -> int:
+    ms = md_scratch_new()
+    ms.theme = theme
+    md_set_box(ms=mut(ms), x=box.x, y=box.y, w=box.w, clip_y=box.clip_y, clip_h=box.clip_h, do_draw=box.do_draw)
+    return md_render_ms(
+        b=mut(b), src=src, out_hits=mut(out_hits), code_pool_sb=mut(code_pool_sb),
+        pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms),
+    )
+
+
+def md_measure_pooled(b, src, w, theme, pool_sb, para_sb, code_pool_sb) -> int:
+    hits = md_hits_empty()
+    ms = md_scratch_new()
+    ms.theme = theme
+    md_set_box(ms=mut(ms), x=0, y=0, w=w, clip_y=0, clip_h=0, do_draw=0)
+    return md_render_ms(
+        b=mut(b), src=src, out_hits=mut(hits), code_pool_sb=mut(code_pool_sb),
+        pool_sb=mut(pool_sb), para_sb=mut(para_sb), ms=mut(ms),
+    )
+
+
+def md_render_with_scratch(b, src, box, theme, out_codes, pool_sb, para_sb) -> int:
+    hits = md_hits_empty()
+    code_pool_sb = sb_new(256)
+    end_y = md_render_pooled(
+        b=mut(b), src=src, box=box, theme=theme, out_hits=mut(hits),
+        code_pool_sb=mut(code_pool_sb), pool_sb=mut(pool_sb), para_sb=mut(para_sb),
+    )
+    if len(hits) > 0:
+        pool_sv = sb_view(code_pool_sb)
+        for i in range(len(hits)):
+            h = hits[i]
+            code_s = str_from_view(span(pool_sv, h.code_off, h.code_len))
+            btn = MdCodeCopyBtn(x=h.x, y=h.y, w=h.w, h=h.h, code=code_s, _pad=0)
+            out_codes.append(btn)
+    return end_y
+
+
+def md_render_with_codes(b, src, box, theme, out_codes) -> int:
+    pool_sb = sb_new(1024)
+    para_sb = sb_new(512)
+    return md_render_with_scratch(
+        b=mut(b), src=src, box=box, theme=theme, out_codes=mut(out_codes),
+        pool_sb=mut(pool_sb), para_sb=mut(para_sb),
+    )
+
+
+def md_render(b, src, box, theme) -> int:
+    empty_code = str_empty()
+    empty_btn = MdCodeCopyBtn(x=0, y=0, w=0, h=0, code=empty_code, _pad=0)
+    codes = [empty_btn] * 0
+    return md_render_with_codes(b=mut(b), src=src, box=box, theme=theme, out_codes=mut(codes))
+
+
+def md_measure_height(src, w, theme) -> int:
+    dummy = db_new(0, 0)
+    box = MdBox(x=0, y=0, w=w, clip_y=0, clip_h=0, do_draw=0)
+    return md_render(b=mut(dummy), src=src, box=box, theme=theme)

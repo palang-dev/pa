@@ -1,0 +1,258 @@
+"""Zero-copy GGUF v2/v3 binary header, KV metadata, and tensor table reader over bytes_view.
+
+All functions are offset-based and allocation-free. A GGUF file is laid out as:
+  magic "GGUF" | u32 version | u64 n_tensors | u64 n_kv | kv[n_kv] | tensor_info[n_tensors] | pad | data
+`gguf_open` walks the metadata once to locate the tensor table and the aligned data start.
+
+Generic open-source reader for the public GGUF container format.
+"""
+
+from libpa.bytes import bytes_f32_at, bytes_i32_at, bytes_i64_at
+
+GGUF_VERSION_MIN = 2
+GGUF_VERSION_MAX = 3
+
+GGUF_T_U8 = 0
+GGUF_T_I8 = 1
+GGUF_T_U16 = 2
+GGUF_T_I16 = 3
+GGUF_T_U32 = 4
+GGUF_T_I32 = 5
+GGUF_T_F32 = 6
+GGUF_T_BOOL = 7
+GGUF_T_STR = 8
+GGUF_T_ARR = 9
+GGUF_T_U64 = 10
+GGUF_T_I64 = 11
+GGUF_T_F64 = 12
+
+GGML_F32 = 0
+GGML_F16 = 1
+GGML_Q4_0 = 2
+GGML_Q4_1 = 3
+GGML_Q5_0 = 6
+GGML_Q5_1 = 7
+GGML_Q8_0 = 8
+GGML_Q8_1 = 9
+GGML_Q2_K = 10
+GGML_Q3_K = 11
+GGML_Q4_K = 12
+GGML_Q5_K = 13
+GGML_Q6_K = 14
+GGML_BF16 = 30
+
+
+@struct
+class GgufFile:
+    ok: int
+    version: int
+    n_tensors: int
+    n_kv: int
+    kv_off: int
+    tinfo_off: int
+    data_off: int
+    alignment: int
+
+
+@struct
+class GgufTensor:
+    found: int
+    ttype: int
+    n_dims: int
+    ne0: int
+    ne1: int
+    ne2: int
+    ne3: int
+    abs_off: int
+    nbytes: int
+    name_off: int
+    name_len: int
+
+
+def gguf_u32(buf, off) -> int:
+    return bytes_i32_at(buf, off) & 4294967295
+
+
+def gguf_u64(buf, off) -> int:
+    return bytes_i64_at(buf, off)
+
+
+def _scalar_size(t) -> int:
+    if t == GGUF_T_U8 or t == GGUF_T_I8 or t == GGUF_T_BOOL:
+        return 1
+    if t == GGUF_T_U16 or t == GGUF_T_I16:
+        return 2
+    if t == GGUF_T_U32 or t == GGUF_T_I32 or t == GGUF_T_F32:
+        return 4
+    if t == GGUF_T_U64 or t == GGUF_T_I64 or t == GGUF_T_F64:
+        return 8
+    return 0
+
+
+def gguf_skip_value(buf, off, t) -> int:
+    """Return the offset just past a value of GGUF type `t` that starts at `off`."""
+    sz = _scalar_size(t)
+    if sz > 0:
+        return off + sz
+    if t == GGUF_T_STR:
+        return off + 8 + gguf_u64(buf, off)
+    et = gguf_u32(buf, off)
+    n = gguf_u64(buf, off + 4)
+    p = off + 12
+    esz = _scalar_size(et)
+    if esz > 0:
+        return p + n * esz
+    for i in range(n):
+        p = gguf_skip_value(buf, p, et)
+    return p
+
+
+def gguf_str_eq(buf, off, s) -> bool:
+    """True if the GGUF string at `off` (u64 len + bytes) equals `s`."""
+    n = gguf_u64(buf, off)
+    if n != len(s):
+        return False
+    for i in range(n):
+        if int(buf[off + 8 + i]) != int(s[i]):
+            return False
+    return True
+
+
+def _kv_next(buf, off) -> int:
+    p = off + 8 + gguf_u64(buf, off)
+    t = gguf_u32(buf, p)
+    return gguf_skip_value(buf, p + 4, t)
+
+
+def _tensor_info_next(buf, off) -> int:
+    p = off + 8 + gguf_u64(buf, off)
+    nd = gguf_u32(buf, p)
+    return p + 4 + nd * 8 + 4 + 8
+
+
+def gguf_open(buf) -> GgufFile:
+    """Parse the GGUF header and return the offsets of the KV and tensor tables."""
+    bad = GgufFile(ok=0, version=0, n_tensors=0, n_kv=0, kv_off=0, tinfo_off=0, data_off=0, alignment=32)
+    if len(buf) < 24:
+        return bad
+    if int(buf[0]) != 71 or int(buf[1]) != 71 or int(buf[2]) != 85 or int(buf[3]) != 70:
+        return bad
+    ver = gguf_u32(buf, 4)
+    if ver < GGUF_VERSION_MIN or ver > GGUF_VERSION_MAX:
+        return bad
+    nt = gguf_u64(buf, 8)
+    nkv = gguf_u64(buf, 16)
+    p = 24
+    align = 32
+    for i in range(nkv):
+        if gguf_str_eq(buf, p, "general.alignment"):
+            align = gguf_u32(buf, p + 8 + 17 + 4)
+        p = _kv_next(buf, p)
+    tinfo = p
+    for i in range(nt):
+        p = _tensor_info_next(buf, p)
+    data = ((p + align - 1) // align) * align
+    return GgufFile(ok=1, version=ver, n_tensors=nt, n_kv=nkv, kv_off=24, tinfo_off=tinfo, data_off=data, alignment=align)
+
+
+def gguf_kv_find(buf, g, key) -> int:
+    """Offset of the u32 value-type field of KV `key`, or -1."""
+    p = g.kv_off
+    for i in range(g.n_kv):
+        if gguf_str_eq(buf, p, key):
+            return p + 8 + gguf_u64(buf, p)
+        p = _kv_next(buf, p)
+    return -1
+
+
+def gguf_kv_u32(buf, g, key, default) -> int:
+    t = gguf_kv_find(buf, g, key)
+    if t < 0:
+        return default
+    return gguf_u32(buf, t + 4)
+
+
+def gguf_kv_f32(buf, g, key, default) -> float:
+    t = gguf_kv_find(buf, g, key)
+    if t < 0:
+        return default
+    return bytes_f32_at(buf, t + 4)
+
+
+def gguf_type_block(ttype) -> int:
+    """Elements per quant block."""
+    if ttype >= GGML_Q4_0 and ttype <= GGML_Q8_1:
+        return 32
+    if ttype >= GGML_Q2_K and ttype <= GGML_Q6_K:
+        return 256
+    return 1
+
+
+def gguf_type_bytes(ttype) -> int:
+    """Bytes per quant block (see `gguf_type_block`)."""
+    if ttype == GGML_F32:
+        return 4
+    if ttype == GGML_F16 or ttype == GGML_BF16:
+        return 2
+    if ttype == GGML_Q4_0:
+        return 18
+    if ttype == GGML_Q4_1:
+        return 20
+    if ttype == GGML_Q5_0:
+        return 22
+    if ttype == GGML_Q5_1:
+        return 24
+    if ttype == GGML_Q8_1:
+        return 36
+    if ttype == GGML_Q8_0:
+        return 34
+    if ttype == GGML_Q2_K:
+        return 84
+    if ttype == GGML_Q3_K:
+        return 110
+    if ttype == GGML_Q4_K:
+        return 144
+    if ttype == GGML_Q5_K:
+        return 176
+    if ttype == GGML_Q6_K:
+        return 210
+    return 0
+
+
+def _tensor_at(buf, g, off) -> GgufTensor:
+    nlen = gguf_u64(buf, off)
+    p = off + 8 + nlen
+    nd = gguf_u32(buf, p)
+    ne0 = 1
+    ne1 = 1
+    ne2 = 1
+    ne3 = 1
+    if nd > 0:
+        ne0 = gguf_u64(buf, p + 4)
+    if nd > 1:
+        ne1 = gguf_u64(buf, p + 12)
+    if nd > 2:
+        ne2 = gguf_u64(buf, p + 20)
+    if nd > 3:
+        ne3 = gguf_u64(buf, p + 28)
+    q = p + 4 + nd * 8
+    tt = gguf_u32(buf, q)
+    rel = gguf_u64(buf, q + 4)
+    nb = (ne0 // gguf_type_block(tt)) * gguf_type_bytes(tt) * ne1 * ne2 * ne3
+    return GgufTensor(found=1, ttype=tt, n_dims=nd, ne0=ne0, ne1=ne1, ne2=ne2, ne3=ne3, abs_off=g.data_off + rel, nbytes=nb, name_off=off + 8, name_len=nlen)
+
+
+def gguf_tensor_nth(buf, g, n) -> GgufTensor:
+    p = g.tinfo_off
+    for i in range(n):
+        p = _tensor_info_next(buf, p)
+    return _tensor_at(buf, g, p)
+
+
+def gguf_tensor_find(buf, g, name) -> GgufTensor:
+    p = g.tinfo_off
+    for i in range(g.n_tensors):
+        if gguf_str_eq(buf, p, name):
+            return _tensor_at(buf, g, p)
+        p = _tensor_info_next(buf, p)
+    return GgufTensor(found=0, ttype=0, n_dims=0, ne0=0, ne1=0, ne2=0, ne3=0, abs_off=0, nbytes=0, name_off=0, name_len=0)

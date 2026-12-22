@@ -1,4 +1,4 @@
-# pa-index v1 | files=45 | symbols=923
+# pa-index v1 | files=52 | symbols=1001
 
 @mod __init__.pa (L1-L3)
   consts: LIBPA_VERSION  # L3-L3
@@ -180,7 +180,25 @@
   def mesh_point_signed_dist(p, tris, indices, nodes, stack) -> float  # L701-L711
   def geom3d_selftest() -> int  # L714-L758
 
-@mod hash.pa (L1-L504)
+@mod gguf.pa (L1-L258)
+  deps: libpa.bytes
+  consts: GGUF_VERSION_MIN, GGUF_VERSION_MAX, GGUF_T_U8, GGUF_T_I8, GGUF_T_U16, GGUF_T_I16, GGUF_T_U32, GGUF_T_I32, GGUF_T_F32, GGUF_T_BOOL, GGUF_T_STR, GGUF_T_ARR (+17 more)  # L12-L42
+  @struct GgufFile { ok: int, version: int, n_tensors: int, n_kv: int, kv_off: int, tinfo_off: int, data_off: int, alignment: int }  # L45-L54
+  @struct GgufTensor { found: int, ttype: int, n_dims: int, ne0: int, ne1: int, ne2: int, ne3: int, abs_off: int, nbytes: int, name_off: int, name_len: int }  # L57-L69
+  def gguf_u32(buf, off) -> int  # L72-L73
+  def gguf_u64(buf, off) -> int  # L76-L77
+  def gguf_skip_value(buf, off, t) -> int  # L92-L107
+  def gguf_str_eq(buf, off, s) -> bool  # L110-L118
+  def gguf_open(buf) -> GgufFile  # L133-L155
+  def gguf_kv_find(buf, g, key) -> int  # L158-L165
+  def gguf_kv_u32(buf, g, key, default) -> int  # L168-L172
+  def gguf_kv_f32(buf, g, key, default) -> float  # L175-L179
+  def gguf_type_block(ttype) -> int  # L182-L188
+  def gguf_type_bytes(ttype) -> int  # L191-L219
+  def gguf_tensor_nth(buf, g, n) -> GgufTensor  # L245-L249
+  def gguf_tensor_find(buf, g, name) -> GgufTensor  # L252-L258
+
+@mod hash.pa (L1-L521)
   def sha256(data) -> Bytes  # L171-L174
   def sha256_hex(data) -> String  # L177-L180
   def hmac_sha256_hex(key, data) -> String  # L183-L210
@@ -191,6 +209,7 @@
   def fnv1a_64(data) -> u64  # L407-L413
   def sha1(data) -> Bytes  # L495-L498
   def sha1_hex(data) -> String  # L501-L504
+  def crc32(data) -> int  # L507-L521
 
 @mod http.pa (L1-L56)
   deps: libpa.bytes
@@ -206,6 +225,20 @@
   def http_text(resp) -> str_view  # L47-L48
   def http_header(resp, name) -> str_view  # L51-L52
   def http_error(resp) -> str_view  # L55-L56
+
+@mod http_server.pa (L1-L235)
+  deps: libpa.bytes, libpa.json, libpa.string
+  @struct HttpReq { method: String, path: String, query: String, headers: String, body: String, header_end: int }  # L12-L19
+  def http_reason_phrase(status) -> str_view  # L22-L55
+  def http_parse_request(raw) -> HttpReq  # L85-L118
+  def http_header_value(headers, name) -> String  # L121-L138
+  def http_content_length(raw) -> int  # L141-L153
+  def http_query_param(query, key) -> String  # L156-L173
+  def http_resp_build(status, content_type, extra_headers, body) -> String  # L200-L206
+  def http_resp_bytes(status, content_type, extra_headers, body_bv) -> Bytes  # L209-L215
+  def http_resp_text(status, body) -> String  # L218-L220
+  def http_resp_json(status, json_body) -> String  # L223-L225
+  def http_resp_err_json(status, msg) -> String  # L228-L235
 
 @mod io.pa (L1-L284)
   def io_enable_sandbox() -> void  # L4-L5
@@ -304,6 +337,14 @@
   def jw_view(jw) -> str_view  # L315-L316
   def jw_to_str(jw) -> String  # L319-L320
   def jw_reset(jw) -> void  # L323-L328
+
+@mod keyvault.pa (L1-L163)
+  deps: libpa.bytes, libpa.crypto, libpa.io, libpa.string
+  def vault_is_safe_name(name) -> bool  # L18-L30
+  def vault_put(vault_dir, name, secret) -> int  # L111-L127
+  def vault_get(vault_dir, name) -> String  # L130-L143
+  def vault_has(vault_dir, name) -> bool  # L146-L151
+  def vault_delete(vault_dir, name) -> int  # L154-L163
 
 @mod map.pa (L1-L21)
   def map_str_int() -> Map[str_view, int]  # L4-L5
@@ -494,6 +535,22 @@
 
 @mod pab_font8x8.pa (L1-L157)
   def glyph_row_bits(cp, row) -> int  # L139-L157
+
+@mod pab_icon.pa (L1-L558)
+  deps: libpa.bytes, libpa.string, libpa.ui_pab
+  consts: PAIC_MAGIC_0, PAIC_MAGIC_1, PAIC_MAGIC_2, PAIC_MAGIC_3, PAIC_VERSION, PAIC_HDR_SIZE, PAIC_ENTRY_SIZE, ICON_STYLE_STROKE, ICON_STYLE_FILL, ICON_STYLE_EVENODD, PATH_OP_MOVE, PATH_OP_LINE (+7 more)  # L7-L37
+  @struct IconPack { valid: int, buf: bytes_view, icon_count: int, hash_buckets: int, entries_off: int, hash_off: int, names_off: int, names_len: int, paths_off: int, paths_len: int, default_style: int, default_stroke: int, name: String, license: String }  # L40-L55
+  def iconpack_empty() -> IconPack  # L58-L74
+  def iconpack_open(buf) -> IconPack  # L98-L142
+  def iconpack_name_at(pack, idx) -> str_view  # L145-L154
+  def iconpack_path_at(pack, idx) -> bytes_view  # L157-L166
+  def iconpack_find(pack, name) -> int  # L169-L183
+  def iconpack_path_by_name(pack, name) -> bytes_view  # L186-L190
+  @struct VecClip { x0: int, y0: int, x1: int, y1: int }  # L193-L198
+  @struct VecEdges { x0: Vec[int], y0: Vec[int], x1: Vec[int], y1: Vec[int] }  # L201-L206
+  @struct PathCursor { bx_fp: int, by_fp: int, bw_fp: int, bh_fp: int, cur_x: int, cur_y: int, sub_x: int, sub_y: int }  # L209-L218
+  @struct AaBrush { x0: int, y0: int, x1: int, y1: int, inner2: int, outer: int, outer2: int, color_argb: int }  # L221-L230
+  def raster_draw_icon_path(s, clip, dpi, cmd, blob) -> void  # L519-L558
 
 @mod pab_raster.pa (L1-L347)
   deps: libpa.bytes, libpa.io, libpa.pab_font8x8, libpa.string, libpa.ui_pab
@@ -937,6 +994,33 @@
   def hit_add_clipped(hits, clip_r, action, param, r) -> void  # L375-L383
   def hit_test(hits, px, py) -> int  # L386-L393
 
+@mod ui_markdown.pa (L1-L1958)
+  deps: libpa.string, libpa.ui_layout, libpa.ui_pab, libpa.ui_tokens
+  consts: SPAN_PLAIN, SPAN_BOLD, SPAN_ITALIC, SPAN_CODE, SPAN_LINK, SPAN_STRIKE, SPAN_BOLD_ITALIC, SPAN_FILE  # L58-L65
+  @struct MdTheme { text: int, muted: int, heading: int, accent: int, code_fg: int, code_bg: int, code_border: int, inline_code_bg: int, quote_bar: int, quote_bg: int, rule: int, table_hdr_bg: int, table_border: int, link: int, green: int, amber: int }  # L68-L85
+  @struct MdBox { x: int, y: int, w: int, clip_y: int, clip_h: int, do_draw: int }  # L88-L95
+  @struct MdCodeCopyBtn { x: int, y: int, w: int, h: int, code: String, _pad: int }  # L98-L105
+  @struct MdCodeHit { x: int, y: int, w: int, h: int, code_off: int, code_len: int }  # L108-L115
+  @struct MdFileHit { x: int, y: int, w: int, h: int, path_off: int, path_len: int, line_no: int }  # L118-L126
+  @struct _MdFlowCfg { x: int, y: int, w: int, font_px: int, tier: int, line_h: int, base_color: int, base_weight: int, clip_y: int, clip_h: int, do_draw: int }  # L129-L141
+  @struct _MdFlowState { cur_x: int, cur_y: int, wrapped: int }  # L144-L148
+  @struct _MdTblBox { x: int, y: int, w: int, clip_y: int, clip_h: int, do_draw: int, num_cols: int }  # L151-L159
+  @struct MdScratch { theme: MdTheme, sub_box: MdBox, flow_cfg: _MdFlowCfg, flow_st: _MdFlowState, tbl_box: _MdTblBox, line_starts: Vec[int], line_ends: Vec[int], sp_kind: Vec[int], sp_toff: Vec[int], sp_tlen: Vec[int], sp_uoff: Vec[int], sp_ulen: Vec[int], sp_line: Vec[int], file_hits: Vec[MdFileHit], file_pool_sb: StrBuf, part_starts: Vec[int], part_ends: Vec[int], col_x: Vec[int], col_w: Vec[int], cur_idx: int, pstart: int, lm0: int, lm1: int }  # L162-L186
+  def md_theme_dark() -> MdTheme  # L189-L207
+  def md_hits_empty() -> Vec[MdCodeHit]  # L210-L212
+  def md_file_hits_empty() -> Vec[MdFileHit]  # L215-L217
+  def md_scratch_new() -> MdScratch  # L220-L248
+  def md_set_box(ms, x, y, w, clip_y, clip_h, do_draw) -> void  # L251-L257
+  def md_is_navigable_url(url) -> bool  # L361-L362
+  def md_render_ms_ex(b, src, out_hits, code_pool_sb, out_file_hits, file_pool_sb, pool_sb, para_sb, ms) -> int  # L1836-L1854
+  def md_render_ms(b, src, out_hits, code_pool_sb, pool_sb, para_sb, ms) -> int  # L1857-L1898
+  def md_render_pooled(b, src, box, theme, out_hits, code_pool_sb, pool_sb, para_sb) -> int  # L1901-L1908
+  def md_measure_pooled(b, src, w, theme, pool_sb, para_sb, code_pool_sb) -> int  # L1911-L1919
+  def md_render_with_scratch(b, src, box, theme, out_codes, pool_sb, para_sb) -> int  # L1922-L1936
+  def md_render_with_codes(b, src, box, theme, out_codes) -> int  # L1939-L1945
+  def md_render(b, src, box, theme) -> int  # L1948-L1952
+  def md_measure_height(src, w, theme) -> int  # L1955-L1958
+
 @mod ui_pab.pa (L1-L808)
   deps: libpa.bytes, libpa.string
   consts: PAB_MAGIC_0, PAB_MAGIC_1, PAB_MAGIC_2, PAB_MAGIC_3, PAB_VERSION, MSG_VIEWPORT, MSG_INPUT, MSG_TEXT_ACTION, BP_COMPACT, BP_MEDIUM, BP_EXPANDED, INPUT_POINTER (+55 more)  # L12-L91
@@ -1040,6 +1124,26 @@
   def axpy_f64(alpha, x, y) -> void  # L139-L144
   def matmul_f64(a, b, c, m, k, n) -> void  # L147-L158
   def find_byte(buf, byte_val, start) -> int  # L161-L169
+
+@mod ws.pa (L1-L172)
+  deps: libpa.bytes, libpa.hash, libpa.net, libpa.string
+  consts: WS_OP_CONT, WS_OP_TEXT, WS_OP_BINARY, WS_OP_CLOSE, WS_OP_PING, WS_OP_PONG  # L11-L16
+  @struct WsFrame { valid: int, opcode: int, fin: int, consumed: int, payload: Bytes }  # L22-L28
+  def ws_accept_key(client_key) -> String  # L47-L53
+  def ws_handshake_response(client_key) -> String  # L56-L65
+  def ws_encode_frame_into(opcode, payload_bv, out_sb) -> void  # L75-L88
+  def ws_encode_frame(opcode, payload_bv) -> Bytes  # L91-L94
+  def ws_decode_frame(buf) -> WsFrame  # L132-L160
+  def ws_send_frame(fd, opcode, payload_bv) -> int  # L163-L172
+
+@mod zip.pa (L1-L234)
+  deps: libpa.bytes, libpa.hash, libpa.io, libpa.time
+  consts: ZIP_MAX_SIZE  # L10-L10
+  @struct ZipEntry { name_len: int, size: int, crc: int, offset: int, dtime: int, ddate: int }  # L19-L26
+  @struct ZipStamp { dtime: int, ddate: int }  # L29-L32
+  def zip_dos_time_now() -> int  # L145-L147
+  def zip_write_entries(out_path, names, payloads) -> int  # L150-L188
+  def zip_write_files(out_path, src_paths, arc_names) -> int  # L191-L234
 
 @mod io/read_file.pa (L1-L317)
   deps: libpa.bytes, libpa.io, libpa.vec
