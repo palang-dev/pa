@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "include": [
+    "/.env*",
+    "/.git/*",
+    "/wp-admin*",
+    "/wp-login.php*"
+  ],
+  "exclude": []
+}

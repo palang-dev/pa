@@ -289,3 +289,57 @@ def test_language_choice_persists_across_page_navigation():
         txt = _read(doc_page)
         assert "syncLangLinks" in txt and "localStorage.getItem('pa_lang')" in txt, doc_page
         assert "pageshow" in txt, doc_page
+
+
+def test_cloudflare_pages_honeypot_worker_and_routes():
+    """Cloudflare Pages honeypot worker + precise _routes.json keep Worker invocations off normal traffic."""
+
+    def glob_to_regex(pattern: str) -> re.Pattern[str]:
+        parts: list[str] = []
+        buf = ""
+        for ch in pattern:
+            if ch == "*":
+                if buf:
+                    parts.append(re.escape(buf))
+                    buf = ""
+                parts.append(".*")
+            else:
+                buf += ch
+        if buf:
+            parts.append(re.escape(buf))
+        return re.compile("".join(parts) + "$")
+
+    def matches_any(path: str, patterns: list[str]) -> bool:
+        return any(glob_to_regex(p).match(path) for p in patterns)
+
+    routes = json.loads(_read("_routes.json"))
+    assert routes.get("version") == 1, routes.get("version")
+    include = routes["include"]
+    exclude = routes.get("exclude", [])
+    assert isinstance(include, list) and include, include
+    assert isinstance(exclude, list), exclude
+    assert len(include) + len(exclude) <= 100, len(include) + len(exclude)
+    for rule in (*include, *exclude):
+        assert isinstance(rule, str) and rule.startswith("/"), rule
+        assert len(rule) <= 100, rule
+
+    for required in ("/.env*", "/.git/*", "/wp-admin*", "/wp-login.php*"):
+        assert required in include, required
+
+    stems = [(rule, rule.rstrip("*")) for rule in include]
+    for i, (rule_a, stem_a) in enumerate(stems):
+        for rule_b, stem_b in stems[i + 1:]:
+            assert not (stem_a.startswith(stem_b) or stem_b.startswith(stem_a)), (rule_a, rule_b)
+
+    for path in ("/", "/index.html", "/styles.css", "/architecture.html", "/zh/index.html"):
+        assert not matches_any(path, include), path
+
+    for path in ("/.env", "/.env.production", "/.git/config", "/wp-admin",
+                 "/wp-admin/index.php", "/wp-login.php"):
+        assert matches_any(path, include), path
+
+    worker = _read("_worker.js")
+    for needle in ("export default", "env.ASSETS.fetch(request)", "FAKE_ENV_GRABBED",
+                   "FAKE_GIT_GRABBED", "FAKE_WP_SUBMIT", "FAKE_WP_VIEW", "418",
+                   "stressed-edge-worker", "noindex, nofollow", "no-store"):
+        assert needle in worker, needle
