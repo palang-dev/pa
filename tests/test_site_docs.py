@@ -291,55 +291,102 @@ def test_language_choice_persists_across_page_navigation():
         assert "pageshow" in txt, doc_page
 
 
-def test_cloudflare_pages_honeypot_worker_and_routes():
-    """Cloudflare Pages honeypot worker + precise _routes.json keep Worker invocations off normal traffic."""
+def _strip_jsonc_line_comments(text: str) -> str:
+    """Drop `//` line comments that live outside JSON string literals."""
+    out: list[str] = []
+    for line in text.splitlines():
+        buf: list[str] = []
+        in_str = False
+        escaped = False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_str:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                i += 1
+                continue
+            if ch == '"':
+                in_str = True
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "/" and line[i:i + 2] == "//":
+                break
+            buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return "\n".join(out)
 
-    def glob_to_regex(pattern: str) -> re.Pattern[str]:
-        parts: list[str] = []
-        buf = ""
-        for ch in pattern:
-            if ch == "*":
-                if buf:
-                    parts.append(re.escape(buf))
-                    buf = ""
-                parts.append(".*")
-            else:
-                buf += ch
-        if buf:
-            parts.append(re.escape(buf))
-        return re.compile("".join(parts) + "$")
 
-    def matches_any(path: str, patterns: list[str]) -> bool:
-        return any(glob_to_regex(p).match(path) for p in patterns)
+def _load_wrangler_jsonc(path: Path) -> dict:
+    raw = path.read_text(encoding="utf-8")
+    direct = json.loads(raw)
+    stripped = json.loads(_strip_jsonc_line_comments(raw))
+    assert stripped == direct, "parsed JSONC should match direct JSON"
+    return direct
 
-    routes = json.loads(_read("_routes.json"))
-    assert routes.get("version") == 1, routes.get("version")
-    include = routes["include"]
-    exclude = routes.get("exclude", [])
-    assert isinstance(include, list) and include, include
-    assert isinstance(exclude, list), exclude
-    assert len(include) + len(exclude) <= 100, len(include) + len(exclude)
-    for rule in (*include, *exclude):
-        assert isinstance(rule, str) and rule.startswith("/"), rule
-        assert len(rule) <= 100, rule
 
+def _rule_prefix(rule: str) -> str:
+    return rule[:-1] if rule.endswith("*") else rule
+
+
+def _matches_any(path: str, patterns: list[str]) -> bool:
+    for pattern in patterns:
+        regex = "^" + ".*".join(re.escape(part) for part in pattern.split("*")) + "$"
+        if re.match(regex, path):
+            return True
+    return False
+
+
+def test_cloudflare_workers_honeypot_and_wrangler_config():
+    """Cloudflare Workers with Static Assets: wrangler.jsonc + run_worker_first route only scanner paths."""
+    cfg_path = ROOT / "wrangler.jsonc"
+    assert cfg_path.exists(), cfg_path
+    cfg = _load_wrangler_jsonc(cfg_path)
+
+    assert cfg["name"] == "pasite", cfg.get("name")
+    assert cfg["main"] == "site/_worker.js", cfg.get("main")
+    assert cfg["compatibility_date"] == "2026-12-01", cfg.get("compatibility_date")
+
+    assets = cfg["assets"]
+    assert assets["directory"] == "./site", assets.get("directory")
+    assert assets["binding"] == "ASSETS", assets.get("binding")
+
+    rules = assets["run_worker_first"]
+    assert isinstance(rules, list) and rules, rules
     for required in ("/.env*", "/.git/*", "/wp-admin*", "/wp-login.php*"):
-        assert required in include, required
+        assert required in rules, required
+    for rule in rules:
+        assert isinstance(rule, str) and rule.startswith("/"), rule
 
-    stems = [(rule, rule.rstrip("*")) for rule in include]
+    stems = [(rule, _rule_prefix(rule)) for rule in rules]
     for i, (rule_a, stem_a) in enumerate(stems):
         for rule_b, stem_b in stems[i + 1:]:
             assert not (stem_a.startswith(stem_b) or stem_b.startswith(stem_a)), (rule_a, rule_b)
 
     for path in ("/", "/index.html", "/styles.css", "/architecture.html", "/zh/index.html"):
-        assert not matches_any(path, include), path
+        assert not _matches_any(path, rules), path
 
     for path in ("/.env", "/.env.production", "/.git/config", "/wp-admin",
                  "/wp-admin/index.php", "/wp-login.php"):
-        assert matches_any(path, include), path
+        assert _matches_any(path, rules), path
+
+    assert not (SITE / "_routes.json").exists(), "legacy Pages _routes.json should be removed"
+
+    assetsignore = SITE / ".assetsignore"
+    assert assetsignore.exists(), assetsignore
+    assert "_worker.js" in [ln.strip() for ln in assetsignore.read_text(encoding="utf-8").splitlines()]
 
     worker = _read("_worker.js")
     for needle in ("export default", "env.ASSETS.fetch(request)", "FAKE_ENV_GRABBED",
                    "FAKE_GIT_GRABBED", "FAKE_WP_SUBMIT", "FAKE_WP_VIEW", "418",
-                   "stressed-edge-worker", "noindex, nofollow", "no-store"):
+                   "stressed-edge-worker", "noindex, nofollow", "no-store",
+                   "Totally Real WordPress", "isSubmit ?"):
         assert needle in worker, needle
+    assert not re.search(r"[\u4e00-\u9fff]", worker), "site/_worker.js should not contain Chinese comments"

@@ -9,7 +9,6 @@ export default {
     const path = url.pathname;
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
-    // 1. 假 .env
     if (/\/\.env(\..+)?$/i.test(path)) {
       console.log("FAKE_ENV_GRABBED", path, ip);
       return new Response(
@@ -32,7 +31,6 @@ export default {
       );
     }
 
-    // 2. 假 .git/config
     if (/\/\.git\/config$/i.test(path)) {
       console.log("FAKE_GIT_GRABBED", path, ip);
       return new Response(
@@ -47,7 +45,6 @@ export default {
       );
     }
 
-    // 3. 假 WordPress 登录页
     if (/\/(wp-admin|wp-login\.php)/i.test(path)) {
       const isSubmit = request.method === "POST";
       console.log(isSubmit ? "FAKE_WP_SUBMIT" : "FAKE_WP_VIEW", path, ip);
@@ -81,7 +78,6 @@ export default {
       });
     }
 
-    // 其他正常请求照旧走静态资源
     return env.ASSETS.fetch(request);
   },
 };
