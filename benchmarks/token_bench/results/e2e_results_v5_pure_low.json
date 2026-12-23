@@ -893,7 +893,7 @@
           },
           "generated_code_tokens": 2959,
           "error_tokens": 113,
-          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"/home/soso/pa/benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
+          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
         },
         {
           "round": 2,
@@ -909,7 +909,7 @@
           },
           "generated_code_tokens": 164,
           "error_tokens": 113,
-          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"/home/soso/pa/benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
+          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
         },
         {
           "round": 3,
@@ -925,7 +925,7 @@
           },
           "generated_code_tokens": 565,
           "error_tokens": 113,
-          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"/home/soso/pa/benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
+          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
         },
         {
           "round": 4,
@@ -941,7 +941,7 @@
           },
           "generated_code_tokens": 24,
           "error_tokens": 113,
-          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"/home/soso/pa/benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
+          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
         },
         {
           "round": 5,
@@ -957,7 +957,7 @@
           },
           "generated_code_tokens": 24,
           "error_tokens": 113,
-          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"/home/soso/pa/benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
+          "error_preview": "STAGE=verify_failed\nTraceback (most recent call last):\n  File \"<string>\", line 20, in <module>\n  File \"benchmarks/token_bench/tasks/t6_raytracer/verify.py\", line 14, in verify\n    assert bad_px <= 3, f\"too many differing channels (>1 LSB): {bad_px}, max={int(np.max(diff))}\"\n           "
         }
       ]
     },

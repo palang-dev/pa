@@ -6,10 +6,10 @@ Empirical comparison of **Pure Python**, **Pa (`--shared --mode prod`)**, **Cyth
 
 ```bash
 # Phase 1: Static deliverable tokens, differential verification, runtime & Prompt Cache model
-/home/soso/pa/.venv/bin/python benchmarks/token_bench/run_bench.py
+.venv/bin/python benchmarks/token_bench/run_bench.py
 
 # Phase 2: End-to-end LLM generation + multi-turn compile/verify self-healing (via agy)
-/home/soso/pa/.venv/bin/python benchmarks/token_bench/run_e2e_llm_bench.py \
+.venv/bin/python benchmarks/token_bench/run_e2e_llm_bench.py \
   --draft-model gemini-4-neon-low --repair-model gemini-4-neon-medium \
   --langs pa,rust_pyo3_skill,cython_skill,rust_pyo3,cython \
   --pa-prefix core --max-rounds 5 --workers 4 --out-tag v6_fair
